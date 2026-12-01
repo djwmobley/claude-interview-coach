@@ -1,10 +1,10 @@
 // @ts-check
 /**
- * Manual-only lockout (Ready to apply list R8, amendments A1, A2, A4). Once a listing has been DISPLAYED
- * to Damian in the Ready list (ready or held, A1), he may apply to it by hand at any moment, so no
- * unattended path may submit to it afterwards: not the scheduled auto-apply select, not the click-time
- * submit gate, not the assisted Easy Apply worker or its draft step. Only Damian lifts it, with the
- * dashboard's explicit "hand back" button, which is logged as a listing event.
+ * Manual-only lockout (Ready to apply list R8, amendments A2, A4). Displaying a listing in the Ready list
+ * no longer writes a lock. A lock row that exists (written by writeManualLocks) still blocks every
+ * unattended path: not the scheduled auto-apply select, not the click-time submit gate, not the assisted
+ * Easy Apply worker or its draft step. Only Damian lifts it, with the dashboard's explicit "hand back"
+ * button, which is logged as a listing event.
  *
  * Matching (lockMatches, A2), any one is enough:
  *   - the same listing, or the same dedup root (rows collapsed by duplicate_of inherit the lock);
@@ -15,7 +15,7 @@
  *     never company/title alone; the same title_norm AND (a shared URL key OR the same usable location).
  *
  * One lock row per listing, ever: writeManualLocks skips a listing that already has ANY lock row (active
- * or released), so a handed-back listing is not re-locked by its own next display. Hand back releases
+ * or released), so a handed-back listing is not re-locked by a later write. Hand back releases
  * every active lock that matches the listing and leaves a released marker row for it.
  */
 import { isUnknownCompany, walkDuplicateRoot } from '../apply/exclusions.js';
