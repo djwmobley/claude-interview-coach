@@ -60,6 +60,15 @@ after(async () => {
   await closePool();
 });
 
+async function seedLock() {
+  await c.query('DELETE FROM ic_manual_only_locks WHERE listing_id = $1', [listingId]);
+  await c.query(
+    `INSERT INTO ic_manual_only_locks (listing_id, root_listing_id, company_norm, title_norm, location_norm, placeholder, url_keys, bucket, created_at)
+     VALUES ($1, $1, $2, 'chief technology officer', 'state-tx', false, ARRAY[]::text[], 'ready_to_apply', now())`,
+    [listingId, `readyroute${process.pid}`],
+  );
+}
+
 /** @param {string} method @param {string} p @param {unknown} [body] */
 async function req(method, p, body) {
   const res = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers: method === 'GET' ? {} : { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
@@ -67,7 +76,7 @@ async function req(method, p, body) {
 }
 
 describe('Ready to apply routes', () => {
-  test('GET: shape, the seeded row is ready, and viewing it writes the manual-only lock (A1)', async () => {
+  test('GET: shape, the seeded row is ready, unlocked, and viewing it writes no lock', async () => {
     const r = await req('GET', '/api/ready-to-apply');
     assert.equal(r.status, 200);
     for (const k of ['ok', 'generatedAt', 'autoSubmitCount', 'ready', 'held', 'excludedCounts', 'counts', 'resumeCounts']) assert.ok(k in r.body, k);
@@ -76,8 +85,20 @@ describe('Ready to apply routes', () => {
     assert.equal(row.channel, 'external_manual');
     assert.equal(row.host, `careers.readyroute${process.pid}.com`);
     assert.ok(row.resume);
-    const locks = await c.query('SELECT 1 FROM ic_manual_only_locks WHERE listing_id = $1 AND released_at IS NULL', [listingId]);
-    assert.equal(locks.rowCount, 1);
+    assert.equal(row.locked, false);
+    const locks = await c.query('SELECT 1 FROM ic_manual_only_locks WHERE listing_id = $1', [listingId]);
+    assert.equal(locks.rowCount, 0);
+  });
+
+  test('GET: a seeded active lock shows locked true', async () => {
+    // The route memoizes the list for 30s; a hand-back (which invalidates the memo) clears the first GET's copy.
+    await seedLock();
+    assert.equal((await req('POST', `/api/ready-to-apply/${listingId}/hand-back`)).status, 200);
+    await seedLock();
+    const r = await req('GET', '/api/ready-to-apply');
+    const row = r.body.ready.find((/** @type {any} */ x) => x.listingId === listingId);
+    assert.ok(row, 'locked row still listed');
+    assert.equal(row.locked, true);
   });
 
   test('resume: 409 READY_RESUME_BUSY while the spawn lock is held; an override flag changes nothing', async () => {
@@ -94,6 +115,7 @@ describe('Ready to apply routes', () => {
   });
 
   test('hand back releases the lock and logs a listing event (R8)', async () => {
+    await seedLock();
     const r = await req('POST', `/api/ready-to-apply/${listingId}/hand-back`);
     assert.equal(r.status, 200);
     assert.equal(r.body.released, 1);

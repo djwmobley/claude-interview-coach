@@ -43,7 +43,7 @@ export const HELD_LABELS = Object.freeze({
   held_awaiting_reprobe: 'awaiting re-probe (no Apply button seen once)',
   held_no_link: 'no usable apply link',
   held_unsafe_link: 'unsafe link withheld',
-  held_markup_drift: 'LinkedIn page markup may have changed; not locked',
+  held_markup_drift: 'LinkedIn page markup may have changed',
   held_auto_stalled: 'auto-apply has not submitted it in 2 morning runs',
   held_stale_application: 'application parked waiting on you',
   held_unknown: 'unclassified',
@@ -64,7 +64,7 @@ export function readyView(res, o) {
       listingId: r.listingId, fit: r.row.fitScore, title: r.row.title, company: r.row.company, source: r.row.source,
       channel: r.channel, channelLabel: CHANNEL_LABELS[/** @type {keyof typeof CHANNEL_LABELS} */ (r.channel)] ?? String(r.channel ?? 'unknown'),
       alsoOn: r.alsoOn, link: r.link, host: r.host, isNew: fl === null || o.now.getTime() - fl < dayMs, firstListedAt: r.row.firstListedAt ?? null,
-      flags: r.flags, flagLabels: r.flags.map((f) => FLAG_LABELS[/** @type {keyof typeof FLAG_LABELS} */ (f)] ?? f), handedBack: Boolean(r.row.handedBack),
+      flags: r.flags, flagLabels: r.flags.map((f) => FLAG_LABELS[/** @type {keyof typeof FLAG_LABELS} */ (f)] ?? f), handedBack: Boolean(r.row.handedBack), locked: Boolean(r.row.locked),
       resume: {
         status: r.resumeEligible ? resume.status : 'skipped_no_description', relPath: resume.relPath ?? null, docId: resume.docId ?? null,
         verdict: resume.reviewVerdict ?? null, lastError: resume.lastError ?? null, attempts: resume.attempts ?? 0, eligible: r.resumeEligible,
@@ -74,7 +74,7 @@ export function readyView(res, o) {
   const held = res.held.map((r) => ({
     listingId: r.listingId, fit: r.row.fitScore, title: r.row.title, company: r.row.company, source: r.row.source, bucket: r.bucket,
     bucketLabel: HELD_LABELS[/** @type {keyof typeof HELD_LABELS} */ (r.bucket)] ?? r.bucket, reason: r.reason, link: r.link, host: r.host,
-    applicationId: r.applicationId, handedBack: Boolean(r.row.handedBack),
+    applicationId: r.applicationId, handedBack: Boolean(r.row.handedBack), locked: Boolean(r.row.locked),
   }));
   const resumeCounts = { ready: 0, pending: 0, failed: 0, gaveUp: 0, noDescription: 0 };
   for (const r of ready) {
@@ -158,7 +158,7 @@ function countsLine(d) {
 /** @param {any} d */
 function driftLine(d) {
   return d.drift && d.drift.tripped
-    ? `[MARKUP DRIFT] ${d.drift.driftRows} of ${d.drift.probedRows} probed LinkedIn pages showed no Apply control; those rows are held and not locked`
+    ? `[MARKUP DRIFT] ${d.drift.driftRows} of ${d.drift.probedRows} probed LinkedIn pages showed no Apply control; those rows are held`
     : null;
 }
 

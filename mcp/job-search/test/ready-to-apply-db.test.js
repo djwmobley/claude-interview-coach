@@ -3,7 +3,7 @@
  * src/core/ready-to-apply.js against the real isolated test DB: classifyReadyList runs the real exclusion
  * gate (T4: blocked employer, an application already submitted, a withdrawn application, applied history,
  * an applied listing outside the universe), and refreshReadyLedger stores the ledger, sets left_at, and
- * writes the manual-only lock only when displaying (A1) and never for held_markup_drift (A9).
+ * stamps first_displayed_at only when displaying; display never writes a manual-only lock.
  */
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -88,19 +88,18 @@ describe('refreshReadyLedger', () => {
     assert.equal(locks.rowCount, 0);
   });
 
-  test('a display refresh stamps first_displayed_at and writes the lock (A1); first_listed_at is stable', async () => {
+  test('a display refresh stamps first_displayed_at and writes no lock; first_listed_at is stable', async () => {
     const later = new Date(NOW.getTime() + 3600000);
     const res = await classifyReadyList(client, { config: CONFIG, exclusionConfig: EXCL, now: later });
     await refreshReadyLedger(client, res, later, { display: true });
     const led = (await client.query('SELECT * FROM ic_ready_to_apply WHERE listing_id = $1', [ids.ready])).rows[0];
     assert.equal(new Date(led.first_listed_at).toISOString(), NOW.toISOString());
     assert.equal(new Date(led.first_displayed_at).toISOString(), later.toISOString());
-    const locks = await client.query('SELECT bucket FROM ic_manual_only_locks WHERE listing_id = $1 AND released_at IS NULL', [ids.ready]);
-    assert.equal(locks.rowCount, 1);
-    assert.equal(locks.rows[0].bucket, 'ready_to_apply');
+    const locks = await client.query('SELECT 1 FROM ic_manual_only_locks WHERE listing_id = $1', [ids.ready]);
+    assert.equal(locks.rowCount, 0);
   });
 
-  test('A9: a held_markup_drift row is never locked on display; a row that leaves gets left_at', async () => {
+  test('A9: a held_markup_drift row is not locked on display; a row that leaves gets left_at', async () => {
     const id = await seed('drift', { manual: null });
     const fake = {
       rows: [{ listingId: id, bucket: 'held_markup_drift', reason: 'markup_drift', channel: null, link: null, host: null, flags: [], alsoOn: [], applicationId: null, resumeEligible: true, row: { listingUrl: null, company: 'x', companyNorm: 'x', titleNorm: 'y' } }],

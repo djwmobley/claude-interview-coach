@@ -36,7 +36,7 @@ import { loadConfig } from './config.js';
 import { DETAIL_MIN_CHARS, ABSENT_LOCATION, LEGACY_UNKNOWN_LOCATION } from './normalize.js';
 import { readyLinkCheck, normalizeTargetKey, UNSAFE_LINK_REASONS } from './ready-link.js';
 import { LIFETIME_PROBE_ATTEMPTS } from './apply-target-persist.js';
-import { isPlaceholderCompany, lockMatches, lockSubjectFromRow, loadActiveManualLocks, writeManualLocks } from './manual-lock.js';
+import { isPlaceholderCompany, lockMatches, lockSubjectFromRow, loadActiveManualLocks } from './manual-lock.js';
 import { withTransaction } from './db.js';
 import { errFields } from './errors.js';
 
@@ -56,8 +56,6 @@ export const READY_CHANNELS = Object.freeze([
   'linkedin_easy', 'linkedin_page', 'indeed_easy', 'indeed_page', 'external_manual', 'ats_manual', 'ats_inferred', 'ats_exact', 'listing_page', 'easy_other',
 ]);
 export const RESUME_STATUSES = Object.freeze(['none', 'queued', 'running', 'ready', 'failed', 'gave_up', 'skipped_no_description']);
-/** Listed buckets that never get a manual-only lock on display (A9). */
-export const NO_LOCK_BUCKETS = Object.freeze(['held_markup_drift']);
 
 /** @param {string} b */
 export function isListedBucket(b) {
@@ -508,13 +506,13 @@ function tracked(/** @type {string} */ b) {
 
 /**
  * Upsert the ledger from a classification, in one transaction (spec 5). `display` (A1): the caller is
- * showing the list to Damian right now (report send, dashboard view): first_displayed_at is stamped and the
- * manual-only lock is written for every listed row that never had one (except NO_LOCK_BUCKETS).
+ * showing the list to Damian right now (report send, dashboard view): first_displayed_at is stamped. Display
+ * writes no manual-only lock; an existing lock still blocks the unattended paths until handed back.
  * @param {import('pg').ClientBase} client
  * @param {Awaited<ReturnType<typeof classifyRows>>} result
  * @param {Date} now
  * @param {{ display?: boolean }} [opts]
- * @returns {Promise<{ upserted: number, left: number, locksWritten: number }>}
+ * @returns {Promise<{ upserted: number, left: number }>}
  */
 export async function refreshReadyLedger(client, result, now, opts = {}) {
   const display = Boolean(opts.display);
@@ -550,20 +548,7 @@ export async function refreshReadyLedger(client, result, now, opts = {}) {
       `UPDATE ic_ready_to_apply SET left_at = $2, updated_at = $2 WHERE left_at IS NULL AND NOT (listing_id = ANY($1::int[]))`,
       [ids, now],
     );
-    let locksWritten = 0;
-    if (display) {
-      const entries = result.rows
-        .filter((r) => isListedBucket(r.bucket) && !NO_LOCK_BUCKETS.includes(r.bucket))
-        .map((r) => ({
-          bucket: r.bucket,
-          subject: lockSubjectFromRow({
-            id: r.listingId, duplicate_of: r.row.duplicateOf, company: r.row.company, company_norm: r.row.companyNorm, title_norm: r.row.titleNorm,
-            location_norm: r.row.locationNorm, urls: [r.row.listingUrl, r.row.applyUrl, r.row.manualApplyUrl, r.row.gmailFinalUrl, r.link],
-          }),
-        }));
-      locksWritten = await writeManualLocks(c, entries, now);
-    }
-    return { upserted, left: left.rowCount ?? 0, locksWritten };
+    return { upserted, left: left.rowCount ?? 0 };
   });
 }
 

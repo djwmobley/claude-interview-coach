@@ -73,7 +73,7 @@ export async function render(container, params, app) {
     return h('div', { className: 'ready-actions' }, [
       confirmButton({ label: 'I applied', confirmLabel: 'Confirm applied', onConfirm: () => { void setStatus(r.listingId, { status: 'applied', note: 'applied from Ready list' }); } }),
       confirmButton({ label: 'Dismiss', confirmLabel: 'Confirm dismiss', onConfirm: () => { void setStatus(r.listingId, { status: 'passed', note: 'dismissed from Ready list' }); } }),
-      confirmButton({ label: 'Hand back', confirmLabel: 'Confirm hand back', onConfirm: () => { void handBack(r.listingId); } }),
+      r.locked ? confirmButton({ label: 'Hand back', confirmLabel: 'Confirm hand back', onConfirm: () => { void handBack(r.listingId); } }) : null,
     ]);
   }
 
