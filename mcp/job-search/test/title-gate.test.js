@@ -119,6 +119,33 @@ describe('title-gate: normalization and matching', () => {
     ]) assert.equal(classifyTitle(t).verdict, 'pass', t);
   });
 
+  // Small-business vCIO roles now pass (vcio is an exec token). Accepted: friction over silent escape.
+  test('level form in a later segment passes', () => {
+    for (const t of [
+      'Digital Lending Platforms Lead, Executive Director',
+      'Business Performance Improvement - Senior Director - Business System Strategy & Transformation',
+      'Data & Analytics - Managing Director',
+      'Capgemini Invent - VP - CIO Advisory',
+      'Technology Risk - Control Enablement and Transformation-Dallas-Vice President',
+      'Digital Capabilities Operationalization Lead - Vice President',
+      'Smart Mobility Hub - Tolling Technology Principal Director',
+      'Sr vCIO',
+      'New Role! - Enterprise Data Management Pioneer! – Senior Director, Product and Technology Partnerships - $250k - $275k Base – Remote, EST/CST',
+    ]) assert.equal(classifyTitle(t).verdict, 'pass', t);
+  });
+
+  test('level form in a later segment: non-levels, reports-to and sub-director forms still drop', () => {
+    for (const t of [
+      'IT Department Lead', 'Member of the Board of Advisors', 'Principal of Technology', 'IT Strategy Consultant',
+      'IDO Delivery Leader', 'Chief Technology Adviser - Higher Ed (virtual)', 'Chief of Digital Transformation, Interim',
+      'Analyst - CIO Advisory', 'Associate, CTO Office', 'Intern - CEO Office', 'Accountant (Reporting directly to VP)',
+      'Associate - Reports directly to the VP', 'Analyst - Assistant Vice-President', 'Director - Non-Executive Director',
+      'Warehouse Associate, reports to VP', 'Director of IT, Reports to CTO', 'Director, Platform (VP track)',
+      'Facility Technician III', 'Cashier, Night',
+    ]) assert.equal(classifyTitle(t).verdict, 'drop', t);
+    assert.equal(classifyTitle('Analyst - CIO Advisory').reason, 'level_unknown');
+  });
+
   test('exported lists are frozen', () => {
     for (const l of [EXEC_TOKENS, NONTECH_TOKENS, TECH_TOKENS]) assert.ok(Object.isFrozen(l));
   });
