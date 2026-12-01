@@ -14,7 +14,7 @@ export function pageStopThreshold(page1Parsed) {
 }
 
 /** @param {unknown} v */
-const normParam = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+const normParam = (v) => String(v ?? '').replace(/["']/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** The closed set of list-page classifications, in priority order. */
 export const LIST_CLASSES = Object.freeze(['login', 'throttle_or_block', 'results', 'explicit_empty', 'end_of_results', 'unhydrated_after_retry', 'unknown']);
@@ -62,7 +62,7 @@ export function classifyLinkedInPage(p) {
   if (p.emptyState) return { classification: 'explicit_empty', reason: 'empty_state_marker' };
   const sh = p.shell;
   const shellPathOk = !!sh && typeof sh.path === 'string' && !LOGIN_PATH.test(sh.path) && /^\/jobs\/search/i.test(sh.path);
-  const sameQuery = !!sh && normParam(sh.keywords) === normParam(p.requested.keywords) && normParam(sh.location) === normParam(p.requested.location);
+  const sameQuery = !!sh && normParam(sh.keywords) === normParam(p.requested.keywords) && (normParam(sh.location) === '' || normParam(sh.location) === normParam(p.requested.location));
   if (p.pageIndex > 1 && p.page1Parsed >= 1 && status === 200 && !!sh && sh.shell === true && shellPathOk && sameQuery) {
     return { classification: 'end_of_results', reason: 'search_shell_no_cards' };
   }

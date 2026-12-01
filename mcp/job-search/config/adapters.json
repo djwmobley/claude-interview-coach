@@ -72,6 +72,7 @@
       ],
       "pathPatterns": [
         "^/jobs/search/?(\\?|$)",
+        "^/jobs/search-results/?(\\?|$)",
         "^/jobs/view/\\d+/?(\\?|$)",
         "^/voyager/api/jobs/jobPostings/\\d+/?$",
         "^/jobs-guest/jobs/api/jobPosting/\\d+/?$"

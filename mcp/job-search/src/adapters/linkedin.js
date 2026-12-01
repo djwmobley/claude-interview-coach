@@ -226,7 +226,7 @@ export const linkedin = defineAdapter({
   dateOrdered: true,
   domains: ['linkedin.com', 'www.linkedin.com'],
   pathPatterns: [
-    '^/jobs/search/?(\\?|$)', '^/jobs/view/\\d+/?(\\?|$)',
+    '^/jobs/search/?(\\?|$)', '^/jobs/search-results/?(\\?|$)', '^/jobs/view/\\d+/?(\\?|$)',
     // Detail-fetch sources A and B (LinkedIn extractor widening item 6b): the logged-in voyager API and
     // the logged-out jobs-guest HTML page, each path-anchored at both ends, digits-only, no query.
     '^/voyager/api/jobs/jobPostings/\\d+/?$', '^/jobs-guest/jobs/api/jobPosting/\\d+/?$',
@@ -262,10 +262,12 @@ export const linkedin = defineAdapter({
     const maxPages = Math.min(3, ctx.maxPages);
     let eorOnPage2 = 0;
     let page1NonEmpty = 0;
+    let pageRepeats = 0;
     for (const term of terms) {
       for (const location of locations) {
         const query = `${term}|${location}`;
         let page1Parsed = 0;
+        const seenIds = new Set();
         for (let pageIndex = 1; pageIndex <= maxPages; pageIndex++) {
           await ctx.reservePage();
           const fetched = await fetchListPage(cap, ctx, listUrl(term, location, days, pageIndex, profile.remote), { pageIndex, page1Parsed, requested: { keywords: term, location } });
@@ -310,16 +312,29 @@ export const linkedin = defineAdapter({
             if (parsed > 0) page1NonEmpty++;
           }
           ctx.log({ evt: 'linkedin_page', query, page_index: pageIndex, deduped_cards: uniqueIds.size, parsed, classification: 'results', reason: 'parsed' });
+          // Page-repeat guard: a page past the first whose every parsed id was already seen for this query is
+          // the same result set served again (not a wall or throttle): yield it, count it, stop paging.
+          const repeated = pageIndex > 1 && parsed > 0 && [...seen].every((id) => seenIds.has(id));
+          for (const id of seen) seenIds.add(id);
           const d = yield { kind: 'batch', query, pageIndex, parsed, status: nav.status, url: nav.url };
+          if (repeated) {
+            pageRepeats++;
+            ctx.log({ evt: 'linkedin_page_repeat', query, page_index: pageIndex, parsed });
+            break;
+          }
           if (stop || (d && d.stopQuery) || parsed < pageStopThreshold(page1Parsed)) break;
         }
       }
     }
+    const throttled = eorOnPage2 >= 3 && eorOnPage2 === page1NonEmpty;
     // Per-run throttle signal: every query that got a non-empty page 1 ended on page 2, and there were at
     // least 3 of them. A real end of results at page 2 for every query is implausible; a soft throttle is not.
-    if (eorOnPage2 >= 3 && eorOnPage2 === page1NonEmpty) {
+    if (throttled) {
       yield { kind: 'warning', code: 'SUSPECTED_THROTTLE', message: `linkedin: ${eorOnPage2} of ${page1NonEmpty} queries ended after the second result set (suspected throttle)` };
-      yield { kind: 'source_stats', stats: { eor_page2: eorOnPage2, page1_nonempty: page1NonEmpty, suspected_throttle: true } };
+    }
+    // One stats event per run (scan-run replaces stats per event), so it carries every field.
+    if (throttled || pageRepeats > 0) {
+      yield { kind: 'source_stats', stats: { eor_page2: eorOnPage2, page1_nonempty: page1NonEmpty, suspected_throttle: throttled, linkedin_page_repeat: pageRepeats } };
     }
   },
   /**

@@ -9,7 +9,7 @@ import { loadConfig } from '../src/core/config.js';
 
 const reg = registryFrom([
   { source: 'greenhouse', domains: ['boards-api.greenhouse.io', 'boards.greenhouse.io'], pathPatterns: ['^/v1/boards/[a-z0-9-]+/jobs(/\\d+)?(\\?|$)', '^/[a-z0-9-]+/jobs/\\d+/?(\\?|$)'] },
-  { source: 'linkedin', domains: ['linkedin.com', 'www.linkedin.com'], pathPatterns: ['^/jobs/search/?(\\?|$)', '^/jobs/view/\\d+/?(\\?|$)', '^/voyager/api/jobs/jobPostings/\\d+/?$', '^/jobs-guest/jobs/api/jobPosting/\\d+/?$'] },
+  { source: 'linkedin', domains: ['linkedin.com', 'www.linkedin.com'], pathPatterns: ['^/jobs/search/?(\\?|$)', '^/jobs/search-results/?(\\?|$)', '^/jobs/view/\\d+/?(\\?|$)', '^/voyager/api/jobs/jobPostings/\\d+/?$', '^/jobs-guest/jobs/api/jobPosting/\\d+/?$'] },
   { source: 'workday', domains: ['myworkdayjobs.com'], pathPatterns: ['^/wday/cxs/[a-z0-9_-]+/[a-z0-9_-]+/jobs(\\?|$)'] },
   { source: 'exec:east57th', domains: ['east57th.com', 'www.east57th.com'], pathPatterns: ['^/opportunities(/.*)?$'] },
 ], ['insecure.example']);
@@ -259,5 +259,24 @@ describe('guardedFetch redirects', () => {
   test('redirect loop stops at MAX_REDIRECTS', async () => {
     const { f } = fakeFetch(Array.from({ length: 10 }, () => ({ status: 302, location: '/v1/boards/a/jobs' })));
     await assert.rejects(guardedFetch('https://boards-api.greenhouse.io/v1/boards/a/jobs', reg, { fetch: /** @type {any} */ (f), lookup: publicLookup }), (e) => e.details.reason === 'too_many_redirects');
+  });
+});
+
+describe('linkedin search-results path', () => {
+  for (const u of ['https://www.linkedin.com/jobs/search-results', 'https://www.linkedin.com/jobs/search-results/', 'https://www.linkedin.com/jobs/search-results/?keywords=CTO&start=25', 'https://www.linkedin.com/jobs/search-results?keywords=CTO']) {
+    test(`accepts ${u}`, () => assert.equal(classifyUrl(u, reg).allowed, true));
+  }
+  for (const u of ['https://www.linkedin.com/jobs/search-resultsX', 'https://www.linkedin.com/jobs/search-results/x', 'https://www.linkedin.com/jobs/search-results.json']) {
+    test(`rejects ${u}`, () => assert.equal(classifyUrl(u, reg).allowed, false));
+  }
+  test('refusal details carry the truncated path and no query', async () => {
+    const long = 'a'.repeat(200);
+    await assert.rejects(guardUrl(`https://www.linkedin.com/login/${long}?secret=1#frag`, reg, { lookup: publicLookup }), (/** @type {any} */ e) => {
+      assert.equal(e.details.reason, 'path_not_matching');
+      assert.equal(e.details.path.length, 120);
+      assert.ok(e.details.path.startsWith('/login/aaa'));
+      assert.ok(!JSON.stringify(e.details).includes('secret'));
+      return true;
+    });
   });
 });
