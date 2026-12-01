@@ -152,7 +152,7 @@ export async function findManualLock(client, listingId, locks) {
 }
 
 /**
- * Write a lock for each entry whose listing has never had one (A1: first display). Returns rows written.
+ * Write a lock for each entry whose listing has never had one. Display no longer calls this (it stamps first_displayed_at only). Returns rows written.
  * @param {import('pg').ClientBase} client
  * @param {Array<{ subject: LockSubject, bucket: string }>} entries
  * @param {Date} now

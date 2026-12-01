@@ -2,9 +2,8 @@
 /**
  * Ready to apply (spec section 10, R4, R7, R8, A1, A10). Every live fit >= floor listing the unattended
  * path cannot submit, sorted by fit, with its apply link (opened in a new tab, host shown beside it) and
- * the tailored resume state. Opening this page is a DISPLAY: the server writes the manual-only lock for
- * every listed row the first time it is shown (A1), so the auto path never submits a job Damian may be
- * applying to by hand. "Hand back" lifts that lock (logged on the listing).
+ * the tailored resume state. Opening this page is a DISPLAY: the server stamps first_displayed_at only and
+ * writes no manual-only lock. "Hand back" lifts an existing lock (logged on the listing).
  *
  * "I applied" and "Dismiss" reuse the existing POST /api/listings/:id/status route (applied / passed);
  * nothing here clicks anything on any site. Section cards with the thin cyan accent, a little color only.
