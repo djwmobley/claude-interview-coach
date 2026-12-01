@@ -3,8 +3,9 @@
  * Dashboard routes for the Ready to apply list (spec section 10, R4, R6, R8, A1, A10).
  *
  *   GET  /api/ready-to-apply                       the list, classified live (memoized 30 s). Viewing it is
- *                                                  a DISPLAY (A1): the ledger is refreshed and every listed
- *                                                  row that never had a manual-only lock gets one.
+ *                                                  a DISPLAY (A1): the ledger is refreshed and first_displayed_at
+ *                                                  is stamped. It writes no lock; hand back releases any
+ *                                                  existing lock.
  *   POST /api/ready-to-apply/:listingId/resume     start a listing-mode resume now (202). Refusals are 409
  *                                                  with a code: READY_RESUME_BUSY (the shared spawn lock is
  *                                                  held), READY_RESUME_CAP (the daily cap, hard ceiling 10,
