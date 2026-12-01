@@ -173,9 +173,28 @@ describe('followIndeedListing', () => {
     assert.equal(gotoRawCalls.length, 0);
   });
 
-  test('external, unknown, a missing or unreadable state: nothing easy-only, no raw navigation', async () => {
+  test('external with an acceptable href returns it as is (query intact) with no raw navigation', async () => {
+    const { browser, gotoRawCalls } = fakeBrowser({ state: { kind: 'external', applyStartUrl: null, href: ATS, easyApplyOnly: false } });
+    assert.deepEqual(await followIndeedListing(browser, VIEW, { sleep, lookup: PUBLIC }), { outcome: 'external', url: ATS });
+    assert.equal(gotoRawCalls.length, 0);
+  });
+
+  test('external with an indeed, redirector, private-host, non-https, or missing href is refused with the acceptance reason', async () => {
+    for (const [href, reason] of /** @type {Array<[any, string]>} */ ([
+      ['https://www.indeed.com/rc/clk?jk=1', 'still_indeed'],
+      ['https://click2apply.net/r/x', 'still_redirector'],
+      ['https://10.0.0.9/x', 'host_ip_literal'],
+      ['http://boards.greenhouse.io/acme/jobs/1', 'scheme_not_https'],
+      [null, 'no_url'],
+    ])) {
+      const { browser, gotoRawCalls } = fakeBrowser({ state: { kind: 'external', applyStartUrl: null, href, easyApplyOnly: false } });
+      assert.deepEqual(await followIndeedListing(browser, VIEW, { sleep, lookup: PUBLIC }), { outcome: 'none', reason }, String(href));
+      assert.equal(gotoRawCalls.length, 0);
+    }
+  });
+
+  test('unknown, a missing or unreadable state: nothing easy-only, no raw navigation', async () => {
     for (const o of [
-      { state: { kind: 'external', applyStartUrl: null, href: ATS, easyApplyOnly: false } },
       { state: { kind: 'unknown', applyStartUrl: null, href: null, easyApplyOnly: false } },
       { state: null },
       { stateThrows: true },

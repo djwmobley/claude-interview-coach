@@ -7,9 +7,10 @@
  *
  * followIndeedListing(browser, url, deps) returns a closed outcome:
  *   - { outcome: 'challenge' }            the viewjob page is an Indeed verification page: the caller halts Indeed
- *   - { outcome: 'external', url }        company_site followed to an accepted employer page (query intact)
+ *   - { outcome: 'external', url }        company_site followed to an accepted employer page (query intact), or an
+ *                                         external viewjob href accepted as is (no follow)
  *   - { outcome: 'easy_only' }            indeed_apply: Indeed's own hosted apply flow
- *   - { outcome: 'none', reason }         anything else (unknown, external href, follow refused/failed); the
+ *   - { outcome: 'none', reason }         anything else (unknown, refused external href, follow refused/failed); the
  *                                         caller records one attempt and sets nothing easy-only
  * A navigation failure on the viewjob page itself THROWS (the caller records no attempt).
  */
@@ -89,7 +90,12 @@ export async function followIndeedListing(browser, url, deps = {}) {
   }
   const kind = state && typeof state.kind === 'string' ? state.kind : 'unknown';
   if (kind === 'indeed_apply') return { outcome: 'easy_only' };
-  if (kind !== 'company_site') return { outcome: 'none', reason: kind === 'external' ? 'external_href' : 'unknown_state' };
+  if (kind === 'external') {
+    // The viewjob page's own apply link already points off Indeed: no follow, same acceptance checks.
+    const direct = await acceptFollowedUrl(state.href, { lookup: deps.lookup });
+    return direct.ok ? { outcome: 'external', url: direct.url } : { outcome: 'none', reason: direct.reason };
+  }
+  if (kind !== 'company_site') return { outcome: 'none', reason: 'unknown_state' };
   if (!isIndeedApplyStartUrl(state.applyStartUrl)) return { outcome: 'none', reason: 'no_applystart_url' };
   const page = browser.probeSession && browser.probeSession.page;
   if (!page || typeof page.gotoRaw !== 'function') return { outcome: 'none', reason: 'no_raw_goto' };

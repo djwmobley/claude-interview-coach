@@ -149,10 +149,36 @@ describe('runPrepare: the other kinds', () => {
     assert.match(client.updates()[0].text, /apply_easy_only = true/);
   });
 
-  test('unknown and external set nothing easy-only; one attempt is recorded and no raw navigation happens', async () => {
+  test('external with an acceptable href persists it with no follow', async () => {
+    const client = fakeClient([row(1)]);
+    const { browser, raw } = fakeBrowser({ state: { kind: 'external', applyStartUrl: null, href: ATS, easyApplyOnly: false } });
+    const { stats } = await prepare(client, config(), browser);
+    assert.equal(stats.attempted, 1);
+    assert.equal(stats.resolved, 1);
+    assert.equal(raw.length, 0);
+    const ups = client.updates();
+    assert.equal(ups.length, 1);
+    assert.ok(ups[0].params.includes(ATS));
+    assert.doesNotMatch(ups[0].text, /apply_easy_only = true/);
+  });
+
+  test('external with an indeed.com or private-host href persists nothing easy-only; one attempt, no follow', async () => {
+    for (const href of ['https://www.indeed.com/rc/clk?jk=1', 'https://10.0.0.9/x']) {
+      const client = fakeClient([row(1)]);
+      const { browser, raw } = fakeBrowser({ state: { kind: 'external', applyStartUrl: null, href, easyApplyOnly: false } });
+      const { stats } = await prepare(client, config(), browser);
+      assert.equal(stats.attempted, 1);
+      assert.equal(raw.length, 0);
+      const ups = client.updates();
+      assert.equal(ups.length, 1);
+      assert.ok(!ups[0].params.includes(href));
+      assert.doesNotMatch(ups[0].text, /apply_easy_only = true/);
+    }
+  });
+
+  test('unknown sets nothing easy-only; one attempt is recorded and no raw navigation happens', async () => {
     for (const state of [
       { kind: 'unknown', applyStartUrl: null, href: null, easyApplyOnly: false },
-      { kind: 'external', applyStartUrl: null, href: ATS, easyApplyOnly: false },
     ]) {
       const client = fakeClient([row(1)]);
       const { browser, raw } = fakeBrowser({ state });

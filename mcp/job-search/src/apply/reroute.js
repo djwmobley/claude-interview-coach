@@ -60,12 +60,12 @@ export const REROUTE_OUTCOMES = Object.freeze(['rerouted', 'parked', 'noted', 'e
 export const REROUTE_DETAILS_PER_PROBE = 2;
 
 /** Labels shown on the dashboard card for each park reason. */
-const PARK_LABELS = Object.freeze({
+export const PARK_LABELS = Object.freeze({
   reroute_submit_disabled: 'This LinkedIn listing applies on the company site. The application was moved to that ATS, but unattended submit is switched off for it. Submit by hand, or switch it on and Resume.',
   reroute_ats_not_allowed: 'This LinkedIn listing applies on a company site whose ATS auto-apply does not submit through. Apply by hand or withdraw.',
   reroute_company_mismatch: 'This LinkedIn listing points to an apply page whose company does not match the listing (or the listing is confidential). Nothing was submitted. Check the posting and apply by hand.',
   reroute_exclusion: 'The company apply page for this listing failed the apply exclusion check. Nothing was submitted. Review before applying.',
-  reroute_unresolved: 'This LinkedIn listing applies on a company site, but the exact apply page could not be resolved. Apply by hand or withdraw.',
+  reroute_unresolved: 'This listing applies on a company site, but the exact apply page could not be resolved. Apply by hand or withdraw.',
   reroute_listing_closed: 'The LinkedIn listing is closed. Withdraw this application.',
   reroute_already_applied: 'LinkedIn shows this job as already applied. If that was you, mark it applied.',
   reroute_unknown_page: 'The LinkedIn job page did not show a recognizable apply control. Nothing was clicked or submitted. Check the posting.',
