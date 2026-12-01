@@ -111,6 +111,16 @@ describe('titleGateBlock: total classification of a row the gate may or may not 
     assert.equal(titleGateBlock({ ...base, status: 'review', hasOpenReview: true }), 'open_review');
     assert.equal(titleGateBlock({ ...base, statusActor: 'dashboard' }), 'human_status', 'null status but a human last touched it');
   });
+  test('level_unknown: recruiter_mail source and human fit block; auto or no fit event does not', () => {
+    assert.equal(titleGateBlock({ ...base, source: 'recruiter_mail' }, 'level_unknown'), 'recruiter_mail');
+    assert.equal(titleGateBlock({ ...base, fitActor: 'dashboard' }, 'level_unknown'), 'human_fit');
+    assert.equal(titleGateBlock({ ...base, fitActor: 'auto' }, 'level_unknown'), null);
+    assert.equal(titleGateBlock({ ...base, fitActor: null }, 'level_unknown'), null);
+    assert.equal(titleGateBlock({ ...base, source: 'recruiter_mail', fitActor: 'dashboard' }, 'director_level'), null, 'other reasons ignore source and fit');
+  });
+  test('a document blocks every reason', () => {
+    for (const r of ['level_unknown', 'director_level', 'non_tech_function']) assert.equal(titleGateBlock({ ...base, hasDocument: true }, r), 'has_document');
+  });
 });
 
 describe('scan ingest: a dropped title is skipped by auto and never queued', () => {

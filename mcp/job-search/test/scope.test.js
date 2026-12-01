@@ -34,7 +34,7 @@ const NO_TERMS = [{ name: 'empty', keywords: [], phrases: [], exclude_terms: [] 
 // ---------------------------------------------------------------------------
 
 describe('scope: scopeOf rules, first match wins', () => {
-  const row = (/** @type {any} */ o) => ({ title: 'Dental Hygienist', status: null, status_actor: null, fit_score: null, prescore: 5, ...o });
+  const row = (/** @type {any} */ o) => ({ title: 'President Dental Hygienist', status: null, status_actor: null, fit_score: null, prescore: 5, ...o });
 
   test('(a) profiles missing or without keywords/phrases -> unknown', () => {
     assert.equal(scopeOf(row({}), null), 'unknown');
@@ -68,9 +68,9 @@ describe('scope: scopeOf rules, first match wins', () => {
   });
   test('(e) titleMatches any profile -> in; a profile without terms never matches everything', () => {
     assert.equal(scopeDetail(row({ title: 'Interim CTO' }), PROFILES).rule, 'title_match');
-    assert.equal(scopeOf(row({ title: 'Dental Hygienist' }), [...PROFILES, ...NO_TERMS]), 'out');
+    assert.equal(scopeOf(row({ title: 'President Dental Hygienist' }), [...PROFILES, ...NO_TERMS]), 'out');
     const second = [{ name: 'b', keywords: ['Hygienist'], phrases: [], exclude_terms: [] }];
-    assert.equal(scopeOf(row({ title: 'Dental Hygienist' }), [...PROFILES, ...second]), 'in', 'ANY profile (F12)');
+    assert.equal(scopeOf(row({ title: 'President Dental Hygienist' }), [...PROFILES, ...second]), 'in', 'ANY profile (F12)');
   });
   test('F0: a title-gate drop verdict overrides F1 (row is out) while a passing exec title stays in', () => {
     for (const t of ['Director of IT', 'EVP Sales', 'Chief Financial Officer']) {
@@ -172,7 +172,7 @@ describe('scope: isExactMatch (B1 + F4 + F10)', () => {
 describe('scope: classify branch 3b-same-source-live-dup', () => {
   const NOW = new Date('2026-10-01T12:00:00Z');
   const OPTS = { trackingParams: DEFAULT_TRACKING_PARAMS, greenhouseBoards: [], aliases: {} };
-  const rec = (/** @type {any} */ o = {}) => normalizeListing({ source: 'zzsrc', url: null, title: 'Dental Hygienist', company: 'Acme Dental', location: 'Houston, TX', description: null, ...o }, OPTS);
+  const rec = (/** @type {any} */ o = {}) => normalizeListing({ source: 'zzsrc', url: null, title: 'President Dental Hygienist', company: 'Acme Dental', location: 'Houston, TX', description: null, ...o }, OPTS);
   let seq = 900000;
   const row = (/** @type {any} */ r, /** @type {any} */ o = {}) => ({
     id: seq++, source: r.source, external_id: r.external_id, url_normalized: r.url_normalized, title: r.title, company: r.company,
@@ -339,8 +339,8 @@ async function openItems(/** @type {number} */ id) {
 
 describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
   test('out-of-scope pair: inserted as new, no open queue row, an already-resolved audit row, scopeSeparated', async () => {
-    const stored = await insertFromRec(makeRec('Dental Hygienist Lead', 'Houston, TX', 'Aardvark'), { prescore: 5 });
-    const rec = makeRec('Dental Hygienist', 'Houston, TX', 'Aardvark');
+    const stored = await insertFromRec(makeRec('President Dental Hygienist Lead', 'Houston, TX', 'Aardvark'), { prescore: 5 });
+    const rec = makeRec('President Dental Hygienist', 'Houston, TX', 'Aardvark');
     const decision = await classify(rec, makePgLookups(client), {});
     assert.equal(decision.reason, 'title_similar_same_company', 'premise');
     const applied = await withTransaction(client, (c) => applyDecision(c, rec, decision, liveCtx()));
@@ -363,8 +363,8 @@ describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
   });
 
   test('candidate in scope (prescore at the floor) -> queued as before', async () => {
-    await insertFromRec(makeRec('Dental Surgeon Lead', 'Houston, TX', 'Bison'), { prescore: 5 });
-    const rec = makeRec('Dental Surgeon', 'Houston, TX', 'Bison');
+    await insertFromRec(makeRec('President Dental Surgeon Lead', 'Houston, TX', 'Bison'), { prescore: 5 });
+    const rec = makeRec('President Dental Surgeon', 'Houston, TX', 'Bison');
     const decision = await classify(rec, makePgLookups(client), {});
     const applied = await withTransaction(client, (c) => applyDecision(c, rec, decision, liveCtx({ prescore: 40 })));
     createdIds.push(applied.id);
@@ -383,15 +383,15 @@ describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
   });
 
   test('unknown signal (candidate prescore null) or no profiles in ctx -> queued', async () => {
-    await insertFromRec(makeRec('Dental Biller Lead', 'Houston, TX', 'Dingo'), { prescore: 5 });
-    const rec1 = makeRec('Dental Biller', 'Houston, TX', 'Dingo');
+    await insertFromRec(makeRec('President Dental Biller Lead', 'Houston, TX', 'Dingo'), { prescore: 5 });
+    const rec1 = makeRec('President Dental Biller', 'Houston, TX', 'Dingo');
     const d1 = await classify(rec1, makePgLookups(client), {});
     assert.equal(d1.reason, 'title_similar_same_company', 'premise');
     const a1 = await withTransaction(client, (c) => applyDecision(c, rec1, d1, liveCtx({ prescore: null })));
     createdIds.push(a1.id);
     assert.ok(a1.queued, 'prescore null -> unknown -> queue');
-    await insertFromRec(makeRec('Dental Biller Lead', 'Houston, TX', 'Emu'), { prescore: 5 });
-    const rec2 = makeRec('Dental Biller', 'Houston, TX', 'Emu');
+    await insertFromRec(makeRec('President Dental Biller Lead', 'Houston, TX', 'Emu'), { prescore: 5 });
+    const rec2 = makeRec('President Dental Biller', 'Houston, TX', 'Emu');
     const d2 = await classify(rec2, makePgLookups(client), {});
     assert.equal(d2.reason, 'title_similar_same_company', 'premise');
     const a2 = await withTransaction(client, (c) => applyDecision(c, rec2, d2, liveCtx({ scopeProfiles: undefined })));
@@ -400,18 +400,18 @@ describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
   });
 
   test('F7: matched row skipped by a human -> queued; skipped by auto -> separated', async () => {
-    const humanSkip = await insertFromRec(makeRec('Dental Courier Lead', 'Houston, TX', 'Falcon'), { status: 'skip', prescore: 5 });
+    const humanSkip = await insertFromRec(makeRec('President Dental Courier Lead', 'Houston, TX', 'Falcon'), { status: 'skip', prescore: 5 });
     await recordEvent(client, { listingId: humanSkip, kind: 'status', toStatus: 'skip', actor: 'dashboard' });
-    const rec1 = makeRec('Dental Courier', 'Houston, TX', 'Falcon');
+    const rec1 = makeRec('President Dental Courier', 'Houston, TX', 'Falcon');
     const d1 = await classify(rec1, makePgLookups(client), {});
     assert.deepEqual(d1.matches, [humanSkip], 'premise');
     const a1 = await withTransaction(client, (c) => applyDecision(c, rec1, d1, liveCtx()));
     createdIds.push(a1.id);
     assert.ok(a1.queued, 'human skip is in scope');
 
-    const autoSkip = await insertFromRec(makeRec('Dental Driver Lead', 'Houston, TX', 'Gecko'), { status: 'skip', prescore: 5 });
+    const autoSkip = await insertFromRec(makeRec('President Dental Driver Lead', 'Houston, TX', 'Gecko'), { status: 'skip', prescore: 5 });
     await recordEvent(client, { listingId: autoSkip, kind: 'status', toStatus: 'skip', actor: 'auto' });
-    const rec2 = makeRec('Dental Driver', 'Houston, TX', 'Gecko');
+    const rec2 = makeRec('President Dental Driver', 'Houston, TX', 'Gecko');
     const d2 = await classify(rec2, makePgLookups(client), {});
     assert.deepEqual(d2.matches, [autoSkip], 'premise');
     // The sticky auto-merge never fires here: its MATCH-TEST needs identical title_norm, and the titles differ.
@@ -422,8 +422,8 @@ describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
   });
 
   test('F2: a match id with no row -> queued', async () => {
-    const stored = await insertFromRec(makeRec('Dental Porter Lead', 'Houston, TX', 'Heron'), { prescore: 5 });
-    const rec = makeRec('Dental Porter', 'Houston, TX', 'Heron');
+    const stored = await insertFromRec(makeRec('President Dental Porter Lead', 'Houston, TX', 'Heron'), { prescore: 5 });
+    const rec = makeRec('President Dental Porter', 'Houston, TX', 'Heron');
     const decision = { branch: '4-ambiguous', outcome: /** @type {const} */ ('ambiguous'), target: null, rootId: null, repostOf: null, inherit: null, reason: 'title_similar_same_company', matches: [stored, 2147480000], queue: true };
     const applied = await withTransaction(client, (c) => applyDecision(c, rec, decision, liveCtx()));
     createdIds.push(applied.id);
@@ -432,9 +432,9 @@ describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
   });
 
   test('A5: status-inheritance and never-gated reasons queue even when every row is out', async () => {
-    const rec0 = makeRec('Dental Janitor', 'Houston, TX', 'Ibis');
+    const rec0 = makeRec('President Dental Janitor', 'Houston, TX', 'Ibis');
     const stale = await insertFromRec(rec0, { status: 'review', prescore: 5, lastSeenDays: 60 });
-    const rec = makeRec('Dental Janitor', 'Houston, TX', 'Ibis');
+    const rec = makeRec('President Dental Janitor', 'Houston, TX', 'Ibis');
     const d = await classify(rec, makePgLookups(client), {});
     assert.equal(d.branch, '3-repost', 'premise');
     assert.equal(d.reason, 'concurrent_review', 'premise');
@@ -443,7 +443,7 @@ describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
     assert.ok(a.queued);
     assert.equal(a.scopeSeparated, false);
 
-    const recU = makeRec('Dental Janitor', 'Houston, TX', 'Ibis');
+    const recU = makeRec('President Dental Janitor', 'Houston, TX', 'Ibis');
     const urlReuse = { branch: '4-ambiguous', outcome: /** @type {const} */ ('ambiguous'), target: null, rootId: null, repostOf: null, inherit: null, reason: 'url_reuse', matches: [stale], queue: true };
     const aU = await withTransaction(client, (c) => applyDecision(c, recU, urlReuse, liveCtx()));
     createdIds.push(aU.id);
@@ -451,8 +451,8 @@ describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
   });
 
   test('B3 live: same title, different eligible non-remote location -> separated by rule location, even in scope', async () => {
-    await insertFromRec(makeRec('Dental Hygienist Supervisor', 'Houston, TX', 'Jackal'), { prescore: 70 });
-    const rec = makeRec('Dental Hygienist Supervisor', 'Dallas, TX', 'Jackal');
+    await insertFromRec(makeRec('President Dental Hygienist Supervisor', 'Houston, TX', 'Jackal'), { prescore: 70 });
+    const rec = makeRec('President Dental Hygienist Supervisor', 'Dallas, TX', 'Jackal');
     const d = await classify(rec, makePgLookups(client), {});
     assert.equal(d.reason, 'title_similar_same_company', 'premise');
     const a = await withTransaction(client, (c) => applyDecision(c, rec, d, liveCtx({ prescore: 70 })));
@@ -465,8 +465,8 @@ describe('scope: live gate in applyDecision (A3/A4/A5, B3, F2, F7)', () => {
 
 describe('scope: live branch 3b (B2, F5)', () => {
   test('exact same-source live match -> duplicate_of the root, status inherited, no queue row', async () => {
-    const root = await insertFromRec(makeRec('Dental Scheduler', 'Austin, TX', 'Koala'), { status: 'new', ext: null });
-    const rec = makeRec('Dental Scheduler', 'Austin, TX', 'Koala');
+    const root = await insertFromRec(makeRec('President Dental Scheduler', 'Austin, TX', 'Koala'), { status: 'new', ext: null });
+    const rec = makeRec('President Dental Scheduler', 'Austin, TX', 'Koala');
     assert.equal(rec.external_id, null, 'premise: generic host carries no external id');
     const d = await classify(rec, makePgLookups(client), {});
     assert.equal(d.branch, '3b-same-source-live-dup');
@@ -480,8 +480,8 @@ describe('scope: live branch 3b (B2, F5)', () => {
   });
 
   test('F5: root status re-read inside the transaction; applied since classify -> falls back to the queued decision', async () => {
-    const root = await insertFromRec(makeRec('Dental Receptionist', 'Austin, TX', 'Lemur'), { ext: null });
-    const rec = makeRec('Dental Receptionist', 'Austin, TX', 'Lemur');
+    const root = await insertFromRec(makeRec('President Dental Receptionist', 'Austin, TX', 'Lemur'), { ext: null });
+    const rec = makeRec('President Dental Receptionist', 'Austin, TX', 'Lemur');
     const d = await classify(rec, makePgLookups(client), {});
     assert.equal(d.branch, '3b-same-source-live-dup', 'premise');
     await client.query("UPDATE ic_job_listings SET status = 'applied' WHERE id = $1", [root]);
@@ -496,10 +496,10 @@ describe('scope: live branch 3b (B2, F5)', () => {
   });
 
   test('F5: match is a duplicate of an applied root -> never silently merged', async () => {
-    const recR = makeRec('Dental Treasurer', 'Austin, TX', 'Marmot');
+    const recR = makeRec('President Dental Treasurer', 'Austin, TX', 'Marmot');
     const root = await insertFromRec(recR, { status: 'applied', ext: null });
     await insertFromRec(recR, { dup: root, ext: null });
-    const rec = makeRec('Dental Treasurer', 'Austin, TX', 'Marmot');
+    const rec = makeRec('President Dental Treasurer', 'Austin, TX', 'Marmot');
     const d = await classify(rec, makePgLookups(client), {});
     assert.equal(d.branch, '4-ambiguous');
     const a = await withTransaction(client, (c) => applyDecision(c, rec, d, liveCtx()));
@@ -508,9 +508,9 @@ describe('scope: live branch 3b (B2, F5)', () => {
   });
 
   test('F4 live: same everything but different external_id -> queued', async () => {
-    const recR = makeRec('Dental Planner', 'Austin, TX', 'Newt');
+    const recR = makeRec('President Dental Planner', 'Austin, TX', 'Newt');
     await insertFromRec(recR, { ext: `${SRC}:one` });
-    const rec = makeRec('Dental Planner', 'Austin, TX', 'Newt');
+    const rec = makeRec('President Dental Planner', 'Austin, TX', 'Newt');
     const d = await classify(rec, makePgLookups(client), {});
     assert.equal(d.reason, 'same_source_hash_within_gap');
     const a = await withTransaction(client, (c) => applyDecision(c, rec, d, liveCtx()));
@@ -561,76 +561,76 @@ describe('scope: backlog bulk mode "scope" (C, F3, F5, F7, F8, F9)', () => {
 
   test('fixture: one item per branch', async () => {
     // out-of-scope pair, different titles, same location
-    cand.out = await insertFromRec(makeRec('Dental Hygienist', 'Houston, TX'), { status: 'review', prescore: 5 });
-    const outMatch = await insertFromRec(makeRec('Dental Assistant', 'Houston, TX'), { prescore: 5 });
+    cand.out = await insertFromRec(makeRec('President Dental Hygienist', 'Houston, TX'), { status: 'review', prescore: 5 });
+    const outMatch = await insertFromRec(makeRec('President Dental Assistant', 'Houston, TX'), { prescore: 5 });
     q.out = await insertQueueItem({ candidateId: cand.out, matches: [outMatch], reason: 'title_similar_same_company' });
     // null prescore -> unknown
-    cand.nullPs = await insertFromRec(makeRec('Dental Clerk', 'Houston, TX'), { status: 'review', prescore: null });
-    const m2 = await insertFromRec(makeRec('Dental Clerk II', 'Houston, TX'), { prescore: 5 });
+    cand.nullPs = await insertFromRec(makeRec('President Dental Clerk', 'Houston, TX'), { status: 'review', prescore: null });
+    const m2 = await insertFromRec(makeRec('President Dental Clerk II', 'Houston, TX'), { prescore: 5 });
     q.nullPs = await insertQueueItem({ candidateId: cand.nullPs, matches: [m2], reason: 'title_similar_same_company' });
     // F3: two open items on one candidate
-    cand.twice = await insertFromRec(makeRec('Dental Tech', 'Houston, TX'), { status: 'review', prescore: 5 });
-    const m3 = await insertFromRec(makeRec('Dental Tech II', 'Houston, TX'), { prescore: 5 });
+    cand.twice = await insertFromRec(makeRec('President Dental Tech', 'Houston, TX'), { status: 'review', prescore: 5 });
+    const m3 = await insertFromRec(makeRec('President Dental Tech II', 'Houston, TX'), { prescore: 5 });
     q.twiceA = await insertQueueItem({ candidateId: cand.twice, matches: [m3], reason: 'title_similar_same_company' });
     q.twiceB = await insertQueueItem({ candidateId: cand.twice, matches: [m3], reason: 'company_similar_same_title' });
     // F3: status_at_create other than review
-    cand.sac = await insertFromRec(makeRec('Dental Aide', 'Houston, TX'), { status: 'review', prescore: 5 });
-    const m4 = await insertFromRec(makeRec('Dental Aide II', 'Houston, TX'), { prescore: 5 });
+    cand.sac = await insertFromRec(makeRec('President Dental Aide', 'Houston, TX'), { status: 'review', prescore: 5 });
+    const m4 = await insertFromRec(makeRec('President Dental Aide II', 'Houston, TX'), { prescore: 5 });
     q.sac = await insertQueueItem({ candidateId: cand.sac, matches: [m4], reason: 'title_similar_same_company', statusAtCreate: 'skip' });
     // B merge: exact same-source root, seen recently
-    const recM = makeRec('Dental Coordinator', 'Austin, TX');
+    const recM = makeRec('President Dental Coordinator', 'Austin, TX');
     const rootM = await insertFromRec(recM, { ext: null });
     cand.merge = await insertFromRec(recM, { status: 'review', ext: null });
     q.merge = await insertQueueItem({ candidateId: cand.merge, matches: [rootM], reason: 'same_source_hash_within_gap' });
     cand.mergeRoot = rootM;
     // B repost: exact root last seen 90 days before the candidate first appeared
-    const recP = makeRec('Dental Office Manager', 'Austin, TX');
+    const recP = makeRec('President Dental Office Manager', 'Austin, TX');
     const rootP = await insertFromRec(recP, { ext: null, lastSeenDays: 90 });
     cand.repost = await insertFromRec(recP, { status: 'review', ext: null, prescore: 5 });
     q.repost = await insertQueueItem({ candidateId: cand.repost, matches: [rootP], reason: 'title_similar_same_company' });
     cand.repostRoot = rootP;
     // F4 backlog: same everything, different external ids, not a gated reason -> left
-    const recF4 = makeRec('Dental Lab Tech', 'Austin, TX');
+    const recF4 = makeRec('President Dental Lab Tech', 'Austin, TX');
     const rootF4 = await insertFromRec(recF4, { ext: `${SRC}:a` });
     cand.f4 = await insertFromRec(recF4, { status: 'review', ext: `${SRC}:b` });
     q.f4 = await insertQueueItem({ candidateId: cand.f4, matches: [rootF4], reason: 'same_source_hash_within_gap' });
     // F5 backlog: match is a duplicate of an applied root (exact) -> B skipped, root in scope -> left scope_in
-    const recF5 = makeRec('Dental Sterilizer', 'Austin, TX');
+    const recF5 = makeRec('President Dental Sterilizer', 'Austin, TX');
     const rootF5 = await insertFromRec(recF5, { status: 'applied', ext: null });
     const dupF5 = await insertFromRec(recF5, { dup: rootF5, ext: null });
     cand.f5 = await insertFromRec(recF5, { status: 'review', ext: null });
     q.f5 = await insertQueueItem({ candidateId: cand.f5, matches: [dupF5], reason: 'title_similar_same_company' });
     // F6 backlog: two roots -> no B; both out -> separated by scope
-    cand.f6 = await insertFromRec(makeRec('Dental Billing Clerk', 'Austin, TX'), { status: 'review' });
-    const r6a = await insertFromRec(makeRec('Dental Billing Clerk I', 'Austin, TX'));
-    const r6b = await insertFromRec(makeRec('Dental Billing Clerk II', 'Austin, TX'));
+    cand.f6 = await insertFromRec(makeRec('President Dental Billing Clerk', 'Austin, TX'), { status: 'review' });
+    const r6a = await insertFromRec(makeRec('President Dental Billing Clerk I', 'Austin, TX'));
+    const r6b = await insertFromRec(makeRec('President Dental Billing Clerk II', 'Austin, TX'));
     q.f6 = await insertQueueItem({ candidateId: cand.f6, matches: [r6a, r6b], reason: 'title_similar_same_company' });
     // F7 backlog: human skip -> left; auto skip -> separated
-    cand.f7h = await insertFromRec(makeRec('Dental Runner', 'Austin, TX'), { status: 'review' });
-    const s7h = await insertFromRec(makeRec('Dental Runner Lead', 'Austin, TX'), { status: 'skip' });
+    cand.f7h = await insertFromRec(makeRec('President Dental Runner', 'Austin, TX'), { status: 'review' });
+    const s7h = await insertFromRec(makeRec('President Dental Runner Lead', 'Austin, TX'), { status: 'skip' });
     await recordEvent(client, { listingId: s7h, kind: 'status', toStatus: 'skip', actor: 'cli' });
     q.f7h = await insertQueueItem({ candidateId: cand.f7h, matches: [s7h], reason: 'title_similar_same_company' });
-    cand.f7a = await insertFromRec(makeRec('Dental Mover', 'Austin, TX'), { status: 'review' });
-    const s7a = await insertFromRec(makeRec('Dental Mover Lead', 'Austin, TX'), { status: 'skip' });
+    cand.f7a = await insertFromRec(makeRec('President Dental Mover', 'Austin, TX'), { status: 'review' });
+    const s7a = await insertFromRec(makeRec('President Dental Mover Lead', 'Austin, TX'), { status: 'skip' });
     await recordEvent(client, { listingId: s7a, kind: 'status', toStatus: 'skip', actor: 'auto' });
     q.f7a = await insertQueueItem({ candidateId: cand.f7a, matches: [s7a], reason: 'title_similar_same_company' });
     // F10 backlog: remote, external ids null -> not exact; same_source reason not gated -> left
-    const recR = normalizeListing({ source: SRC, url: `https://example.test/${SRC}/remote-coder`, title: 'Dental Coder', company: CO, location: 'Houston, TX', remoteDeclared: true, remoteMode: 'remote', description: null }, NOPTS);
+    const recR = normalizeListing({ source: SRC, url: `https://example.test/${SRC}/remote-coder`, title: 'President Dental Coder', company: CO, location: 'Houston, TX', remoteDeclared: true, remoteMode: 'remote', description: null }, NOPTS);
     assert.ok(String(recR.location_norm).startsWith('remote-'), `premise: ${recR.location_norm}`);
     const rootR = await insertFromRec(recR, { ext: null });
     cand.f10 = await insertFromRec(recR, { status: 'review', ext: null });
     q.f10 = await insertQueueItem({ candidateId: cand.f10, matches: [rootR], reason: 'same_source_hash_within_gap' });
     // A5 backlog: status-inheritance reason -> never touched
-    cand.inh = await insertFromRec(makeRec('Dental Greeter', 'Austin, TX'), { status: 'review' });
-    const mInh = await insertFromRec(makeRec('Dental Greeter', 'Austin, TX'));
+    cand.inh = await insertFromRec(makeRec('President Dental Greeter', 'Austin, TX'), { status: 'review' });
+    const mInh = await insertFromRec(makeRec('President Dental Greeter', 'Austin, TX'));
     q.inh = await insertQueueItem({ candidateId: cand.inh, matches: [mInh], reason: 'reopened_skip' });
     // B3 backlog: same title, different location
-    cand.loc = await insertFromRec(makeRec('Dental Hygiene Director', 'Austin, TX'), { status: 'review', prescore: 80 });
-    const mLoc = await insertFromRec(makeRec('Dental Hygiene Director', 'El Paso, TX'), { prescore: 80 });
+    cand.loc = await insertFromRec(makeRec('President Dental Hygiene Director', 'Austin, TX'), { status: 'review', prescore: 80 });
+    const mLoc = await insertFromRec(makeRec('President Dental Hygiene Director', 'El Paso, TX'), { prescore: 80 });
     q.loc = await insertQueueItem({ candidateId: cand.loc, matches: [mLoc], reason: 'title_similar_same_company' });
     // in scope: candidate fit_score 60
-    cand.in = await insertFromRec(makeRec('Dental Strategist', 'Austin, TX'), { status: 'review', fitScore: 60 });
-    const mIn = await insertFromRec(makeRec('Dental Strategist Lead', 'Austin, TX'));
+    cand.in = await insertFromRec(makeRec('President Dental Strategist', 'Austin, TX'), { status: 'review', fitScore: 60 });
+    const mIn = await insertFromRec(makeRec('President Dental Strategist Lead', 'Austin, TX'));
     q.in = await insertQueueItem({ candidateId: cand.in, matches: [mIn], reason: 'title_similar_same_company' });
   });
 

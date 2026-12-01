@@ -27,7 +27,7 @@ const CASES = [
   ['Chief Marketing & Digital Officer', 'pass', null],
   ['VP Finance Systems', 'pass', null],
   ['Chief Clinical Informatics Officer', 'pass', null],
-  ['Chief Marketing Technologist', 'pass', null],
+  ['Chief Marketing Technologist', 'drop', 'level_unknown'], // no 'officer': no exec token, fails closed
   ['Chief Medical Officer, Retail Clinic', 'drop', 'non_tech_function'],
   // HEAD strip leaves "to the president" (an exec token), so no level drop; triage decides.
   ['Executive Assistant to the President', 'pass', null],
@@ -57,7 +57,7 @@ describe('title-gate: normalization and matching', () => {
   });
 
   test('matching is whole-word: "directory" is not director, "pit" is not it', () => {
-    assert.equal(classifyTitle('Directory Services Lead').verdict, 'pass');
+    assert.equal(classifyTitle('Directory Services Lead').reason, 'level_unknown'); // not director_level; no exec token
     assert.equal(classifyTitle('Sales Pit Boss').reason, 'non_tech_function');
   });
 
@@ -98,6 +98,25 @@ describe('title-gate: normalization and matching', () => {
       const r = classifyTitle(/** @type {any} */ (t));
       assert.equal(r.verdict, 'pass');
     }
+  });
+
+  test('fail closed: no exec token drops as level_unknown', () => {
+    for (const t of [
+      'Warehouse General Operative - (Evenings)', 'Facility Technician III', 'Warehouse Order Selector, Night', 'EHS Coordinator',
+      'Outbound Selector', 'Cajero Operativo', 'Warehouse Associate, reports to VP',
+    ]) {
+      const r = classifyTitle(t);
+      assert.deepEqual([r.verdict, r.reason, r.rule], ['drop', 'level_unknown', 'level:unknown'], t);
+    }
+    assert.equal(classifyTitle('Director of IT, Reports to CTO').reason, 'director_level');
+    assert.equal(classifyTitle('Director, Platform (VP track)').reason, 'director_level');
+  });
+
+  test('exec titles still pass', () => {
+    for (const t of [
+      'Vice-President, Technology', 'V.P. Engineering', 'Sr. Director, IT', 'SVP, Digital', 'CHIEF TECHNOLOGY OFFICER', 'Field CTO',
+      'EVP of Technology', 'Chief Digital Officer', 'Managing Director', 'General Manager', 'VP E-Commerce', 'VP Payments Strategy', 'CDAO',
+    ]) assert.equal(classifyTitle(t).verdict, 'pass', t);
   });
 
   test('exported lists are frozen', () => {
