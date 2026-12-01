@@ -45,6 +45,7 @@ export const HEAD_STRIP = Object.freeze(['executive assistant', 'assistant to', 
 export const EXEC_TOKENS = Object.freeze([
   'cto', 'cio', 'cdo', 'cdao', 'cdio', 'ctio', 'cxo', 'caio', 'coo', 'ceo', 'ciso', 'cpo', 'president', 'vp', 'vice president', 'svp', 'evp', 'head of',
   'managing director', 'executive director', 'senior director', 'sr director', 'senior dir', 'sr dir', 'general manager',
+  'vcio', 'principal director',
 ]);
 const CHIEF_OFFICER_RE = /\bchief(\s+[\w&]+){1,4}\s+officer\b/;
 
@@ -102,7 +103,20 @@ function flatten(/** @type {string} */ s) {
   return s.replace(/[^a-z0-9&,\s]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-const HEAD_CUT_RE = /,|\s[-\u2013\u2014]\s|\||\(|\sreports to|\sreporting to/;
+/**
+ * Level-unknown fallback: split the pre-normalized title on , ; | / ( ) spaced hyphens and en/em dashes
+ * (never a bare hyphen); a segment holding one of these level forms passes. C-suite acronyms, chief officer,
+ * president, head of and general manager do not count here; segments starting 'report(s|ing)' are ignored.
+ */
+const SEGMENT_SPLIT_RE = /[,;|/()]|\s-\s|[\u{2013}\u{2014}]/u;
+const SEGMENT_REPORTS_RE = /^(reports?|reporting)\b/;
+export const SEGMENT_LEVEL_TOKENS = Object.freeze([
+  'vp', 'vice president', 'svp', 'evp', 'senior director', 'sr director', 'managing director', 'executive director',
+  'principal director', 'vcio',
+]);
+const SEGMENT_LEVEL_RES = compile(SEGMENT_LEVEL_TOKENS);
+
+const HEAD_CUT_RE =/,|\s[-\u2013\u2014]\s|\||\(|\sreports to|\sreporting to/;
 
 /** @param {Array<[string, RegExp]>} res @param {string} s @returns {string|null} first matching token */
 function firstHit(res, s) {
@@ -134,6 +148,15 @@ export function classifyTitle(title) {
   for (const [, re] of NEUTRAL_RES) techText = techText.replace(new RegExp(re.source, 'g'), ' ');
   const nonTech = firstHit(NONTECH_RES, full);
   if (nonTech && !firstHit(TECH_RES, techText)) return { verdict: 'drop', reason: 'non_tech_function', rule: `function:${nonTech}` };
-  if (!execTok) return { verdict: 'drop', reason: 'level_unknown', rule: 'level:unknown' };
+  if (!execTok) {
+    // Level unknown from HEAD: look for a level form in a later segment ("Lead, Executive Director").
+    for (const seg of pre.split(SEGMENT_SPLIT_RE)) {
+      const s = flatten(seg);
+      if (!s || SEGMENT_REPORTS_RE.test(s) || firstHit(NOT_EXEC_RES, s)) continue;
+      const segTok = firstHit(SEGMENT_LEVEL_RES, s);
+      if (segTok) return { verdict: 'pass', reason: null, rule: `level:${segTok}` };
+    }
+    return { verdict: 'drop', reason: 'level_unknown', rule: 'level:unknown' };
+  }
   return { verdict: 'pass', reason: null, rule: `level:${execTok}` };
 }
