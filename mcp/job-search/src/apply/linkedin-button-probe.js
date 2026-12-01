@@ -60,7 +60,59 @@ export function extractApplyHint(urlStr) {
  * @property {(selector: string) => Promise<{ count: number, name: string }>} inspect how many live elements
  *   the locator matches, and the first one's accessible name (aria-label, else visible text)
  * @property {(selector: string) => Promise<void>} click
+ * @property {(url: string, timeoutMs: number) => Promise<{ finalUrl: string, hops: string[] }>} [gotoRaw] one
+ *   navigation that follows redirects to rest (Indeed company-site follow); never strips the query
  */
+
+/**
+ * gotoRaw over a Playwright-shaped page: page.goto, a framenavigated listener recording MAIN-frame hops only
+ * (iframe navigations are ignored; the listener is always removed), then poll page.url() until it has been
+ * unchanged for `stableMs`, all within `timeoutMs`. Returns the page's final URL with its query intact.
+ * A goto that throws (an abort from a JS redirect, a timeout) does not end the wait: whatever URL the page
+ * rests on is returned and the caller's own acceptance check judges it.
+ * @param {any} page
+ * @param {string} url
+ * @param {number} timeoutMs
+ * @param {{ stableMs?: number, pollMs?: number, now?: () => number, sleep?: (ms: number) => Promise<void> }} [o]
+ * @returns {Promise<{ finalUrl: string, hops: string[] }>}
+ */
+export async function gotoRawOnPage(page, url, timeoutMs, o = {}) {
+  const stableMs = o.stableMs ?? 1000;
+  const pollMs = o.pollMs ?? 250;
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const started = now();
+  const deadline = started + timeoutMs;
+  /** @type {string[]} */
+  const hops = [];
+  const main = page.mainFrame();
+  const onNav = (/** @type {any} */ frame) => {
+    if (frame === main) hops.push(String(frame.url()));
+  };
+  page.on('framenavigated', onNav);
+  try {
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    } catch {
+      /* keep waiting: a superseded or slow navigation still rests somewhere */
+    }
+    let last = String(page.url());
+    let changedAt = now();
+    for (;;) {
+      const t = now();
+      if (t - changedAt >= stableMs || t >= deadline) break;
+      await sleep(Math.max(0, Math.min(pollMs, deadline - t, stableMs - (t - changedAt))));
+      const cur = String(page.url());
+      if (cur !== last) {
+        last = cur;
+        changedAt = now();
+      }
+    }
+    return { finalUrl: String(page.url()), hops };
+  } finally {
+    page.off('framenavigated', onNav);
+  }
+}
 /**
  * @typedef {Object} ButtonProbeSession
  * @property {() => Promise<Array<{ id: unknown, url: string }>>} listTargets every open target/page, `id`

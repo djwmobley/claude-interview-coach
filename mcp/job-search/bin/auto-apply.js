@@ -103,6 +103,7 @@ import { buildProbeRegistryFromAtsApply } from '../src/apply/probe-registry.js';
 import { INTERMEDIARY_HOSTS } from '../src/apply/apply-target.js';
 import { persistApplyTargetForListing, LIFETIME_PROBE_ATTEMPTS } from '../src/core/apply-target-persist.js';
 import { prepareLinkedInListing, openLinkedInProbeBrowser, createLinkedInLiveCheck } from '../src/apply/linkedin-button-prepare.js';
+import { followIndeedListing } from '../src/apply/indeed-follow.js';
 import { reserveBudget, remainingBudget } from '../src/core/budget.js';
 import { selectCandidates, isUsLocation, isHourlyPaySignal, classifyCandidate, countAutoApprovedToday } from '../src/core/auto-apply-select.js';
 import { exclusionConfigPath, loadExclusionConfig, classifyExclusion } from '../src/apply/exclusions.js';
@@ -398,6 +399,8 @@ export async function runPrepare(client, config, opts) {
   const stats = {
     attempted: 0, resolved: 0, unresolved: 0, skipped: 0, skippedByReason: /** @type {Record<string, number>} */ ({}), stoppedBy: /** @type {string|null} */ (null), remaining: 0,
     linkedinTaken: 0, linkedinHalt: /** @type {string|null} */ (null), linkedinBranches: /** @type {Record<string, number>} */ ({}),
+    // Indeed company-site follow: a challenge on any Indeed page halts the remaining Indeed rows for the run.
+    indeedHalt: /** @type {string|null} */ (null), indeedLoads: 0,
     // Unblock Item 3: never-probed rows sort first; the report says how many of them got a probe.
     neverProbedSeen: 0, neverProbedAttempted: 0,
   };
@@ -467,7 +470,9 @@ export async function runPrepare(client, config, opts) {
   const [delayLo, delayHi] = Array.isArray(li?.detailDelayMs) && li.detailDelayMs.length === 2 ? li.detailDelayMs : [3000, 6000];
   const sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const rand = opts.rand ?? Math.random;
-  const reserve = opts.reserveBudget ?? reserveBudget;
+  const indeedDelay = config.adapters?.adapters?.indeed?.delayMs;
+  const [indeedDelayLo, indeedDelayHi] = Array.isArray(indeedDelay) && indeedDelay.length === 2 ? indeedDelay : [4000, 9000];
+  const reserve =opts.reserveBudget ?? reserveBudget;
   const remaining = opts.remainingBudget ?? remainingBudget;
   const prepareLinkedIn = opts.prepareLinkedIn ?? prepareLinkedInListing;
   let breakerChecked = false;
@@ -475,6 +480,7 @@ export async function runPrepare(client, config, opts) {
   for (let i = 0; i < selectedRows.length; i++) {
     const row = selectedRows[i];
     const isLinkedIn = row.source === 'linkedin';
+    const isIndeed = row.source === 'indeed';
     const listing = {
       id: Number(row.id), url: row.url, url_normalized: row.url_normalized,
       apply_probed_at: row.apply_probed_at, probe_attempts: Number(row.probe_attempts ?? 0),
@@ -511,10 +517,14 @@ export async function runPrepare(client, config, opts) {
       continue;
     }
 
-    if (isLinkedIn && !opts.linkedInBrowser) {
+    if ((isLinkedIn || isIndeed) && !opts.linkedInBrowser) {
       // No scan Chrome session available this run: never attempted, retried next run -- and never counted
       // against the time budget or the LinkedIn cap, matching every other pre-filter skip above.
       bumpSkip('no_browser');
+      continue;
+    }
+    if (isIndeed && stats.indeedHalt) {
+      bumpSkip('indeed_halted');
       continue;
     }
 
@@ -559,6 +569,37 @@ export async function runPrepare(client, config, opts) {
     }
     if (isLinkedIn) stats.linkedinTaken++;
 
+    // Indeed company-site follow: every Indeed row starts with a capability goto of its viewjob page (paced
+    // by the indeed adapter's delayMs), then ONE applystart follow. A challenge or a failed viewjob load is
+    // never an attempt; a dry run loads nothing.
+    /** @type {any} */
+    let applyDetail = null;
+    if (isIndeed && !opts.dryRun) {
+      const target = row.url_normalized || row.url;
+      if (!target) {
+        bumpSkip('no_url');
+        continue;
+      }
+      if (stats.indeedLoads > 0) await sleep(indeedDelayLo + Math.floor(rand() * (indeedDelayHi - indeedDelayLo + 1)));
+      stats.indeedLoads++;
+      try {
+        const followed = await followIndeedListing(/** @type {any} */ (opts.linkedInBrowser), target, { sleep: opts.sleep, lookup: opts.lookup, log: opts.log });
+        if (followed.outcome === 'challenge') {
+          stats.indeedHalt = 'challenge';
+          opts.log({ evt: 'auto_apply_prepare_indeed_halted', listing_id: listing.id });
+          bumpSkip('indeed_challenge');
+          continue;
+        }
+        if (followed.outcome === 'external') applyDetail = { externalApplyUrl: followed.url };
+        else if (followed.outcome === 'easy_only') applyDetail = { easyApplyOnly: true };
+        opts.log({ evt: 'auto_apply_prepare_indeed_followed', listing_id: listing.id, outcome: followed.outcome, reason: 'reason' in followed ? followed.reason : null });
+      } catch (err) {
+        bumpSkip(errFields(err).err_code ? String(errFields(err).err_code) : 'probe_error');
+        opts.log({ evt: 'auto_apply_prepare_probe_failed', listing_id: listing.id, ...errFields(err) });
+        continue;
+      }
+    }
+
     stats.attempted++;
     if (!row.apply_probed_at) stats.neverProbedAttempted++;
     try {
@@ -577,7 +618,7 @@ export async function runPrepare(client, config, opts) {
           opts.log({ evt: 'auto_apply_prepare_linkedin_halted', listing_id: listing.id, branch: result.branch });
         }
       } else {
-        result = await persistApplyTargetForListing(client, listing, null, {
+        result = await persistApplyTargetForListing(client, listing, applyDetail, {
           probeRegistry, reprobeAfterHours: config.autoApply.reprobeAfterHours, now: opts.now, dryRun: opts.dryRun, fetch: opts.fetch, lookup: opts.lookup,
         });
       }
@@ -1361,6 +1402,7 @@ async function main() {
         });
         const haltWarning = linkedInHaltWarning(prepareStats.linkedinHalt);
         if (haltWarning) warnings.push(haltWarning);
+        if (prepareStats.indeedHalt) warnings.push({ code: 'INDEED_PROBE_CHALLENGE', severity: 'warning', branch: String(prepareStats.indeedHalt) });
       } finally {
         if (linkedInBrowser) await linkedInBrowser.close();
       }

@@ -247,25 +247,68 @@ export function linkedinGuestJobDetail() {
 }
 
 /**
- * Indeed apply affordance (auto-apply PR B): `{ href, easyApplyOnly }`. Indeed's own Easy Apply
- * ("applystart") flow never navigates to an external href at all, so a same-origin/`indeed.com` href (or
- * no href) is reported as easyApplyOnly; an "Apply on company site" anchor pointing OFF indeed.com is
- * reported as `href` for resolution.
+ * Indeed apply affordance: `{ kind, applyStartUrl, href, easyApplyOnly }`. TOTAL classification, default
+ * `unknown` (any parse failure included). Evidence is bounded regex over the page's script text plus the
+ * `a[data-testid="viewjob-apply"]` control:
+ *   - company_site: that anchor is present, or `applyStartTrackingHref` holds a URL on host www.indeed.com
+ *     with path exactly /applystart. `applyStartUrl` is that URL (query intact), else null.
+ *   - indeed_apply: `indeedApplyBaseUrl` is https on apply.indeed.com AND no `applyStartTrackingHref` key.
+ *   - external: an apply anchor whose href host is not indeed.com or *.indeed.com. `href` is that href.
+ *   - unknown: everything else.
+ * `easyApplyOnly` is true only for indeed_apply. Self-contained: it is serialized into the page.
  */
 export function indeedApplyState() {
-  const anchor = /** @type {HTMLAnchorElement|null} */ (document.querySelector('a[id*="applyButton" i], a.ia-IndeedApplyButton, a[href*="applystart"]'));
-  if (anchor && anchor.href) {
-    let host = '';
-    try {
-      host = new URL(anchor.href, location.href).hostname.toLowerCase();
-    } catch {
-      host = '';
+  /** @type {(kind: string, applyStartUrl?: string|null, href?: string|null) => { kind: string, applyStartUrl: string|null, href: string|null, easyApplyOnly: boolean }} */
+  const out = (kind, applyStartUrl = null, href = null) => ({ kind, applyStartUrl, href, easyApplyOnly: kind === 'indeed_apply' });
+  try {
+    const MAX_SCRIPT_CHARS = 2000000;
+    let text = '';
+    for (const s of Array.from(document.querySelectorAll('script'))) {
+      if (text.length >= MAX_SCRIPT_CHARS) break;
+      text += `${String(s.textContent || '').slice(0, MAX_SCRIPT_CHARS - text.length)}\n`;
     }
-    if (host && host !== 'indeed.com' && !host.endsWith('.indeed.com')) {
-      return { href: anchor.href, easyApplyOnly: false };
+    /** @type {(key: string) => string|null} */
+    const grab = (key) => {
+      const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.){1,2000})"`).exec(text);
+      if (!m) return null;
+      return m[1].replace(/\\u0026/gi, '&').replace(/\\\//g, '/');
+    };
+    /** @type {(raw: string|null) => URL|null} */
+    const parse = (raw) => {
+      if (!raw) return null;
+      try {
+        return new URL(raw);
+      } catch {
+        return null;
+      }
+    };
+    /** @type {(u: URL|null) => boolean} */
+    const isApplyStart = (u) => Boolean(u && u.protocol === 'https:' && u.hostname.toLowerCase() === 'www.indeed.com' && u.port === '' && !u.username && !u.password && u.pathname === '/applystart');
+
+    const anchor = /** @type {HTMLAnchorElement|null} */ (document.querySelector('a[data-testid="viewjob-apply"]'));
+    const hasTrackingKey = /"applyStartTrackingHref"\s*:/.test(text);
+    const tracking = parse(grab('applyStartTrackingHref'));
+    const trackingOk = isApplyStart(tracking);
+    if (anchor || trackingOk) {
+      let start = trackingOk && tracking ? tracking.href : null;
+      if (!start && anchor) {
+        const a = parse(anchor.href || null);
+        if (isApplyStart(a) && a) start = a.href;
+      }
+      return out('company_site', start, null);
     }
+    const base = parse(grab('indeedApplyBaseUrl'));
+    if (base && !hasTrackingKey && base.protocol === 'https:' && base.hostname.toLowerCase() === 'apply.indeed.com') return out('indeed_apply');
+    const legacy = /** @type {HTMLAnchorElement|null} */ (document.querySelector('a[id*="applyButton" i], a.ia-IndeedApplyButton, a[href*="applystart"]'));
+    if (legacy && legacy.href) {
+      const u = parse(legacy.href);
+      const host = u ? u.hostname.toLowerCase() : '';
+      if (u && (u.protocol === 'https:' || u.protocol === 'http:') && host && host !== 'indeed.com' && !host.endsWith('.indeed.com')) return out('external', null, legacy.href);
+    }
+    return out('unknown');
+  } catch {
+    return out('unknown');
   }
-  return { href: null, easyApplyOnly: true };
 }
 
 /**

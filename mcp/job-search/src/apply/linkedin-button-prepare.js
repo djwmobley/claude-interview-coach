@@ -45,7 +45,7 @@ import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '
 import { makeCapability } from '../browser/capability.js';
 import { buildRegistry } from '../core/urlguard.js';
 import { errFields } from '../core/errors.js';
-import { probeLinkedInButtonApply } from './linkedin-button-probe.js';
+import { probeLinkedInButtonApply, gotoRawOnPage } from './linkedin-button-probe.js';
 import { classifyLinkedInApplyState, observeLinkedInPage } from './linkedin-apply-state.js';
 
 /** Hours a challenge or auth wall trips the LinkedIn breaker for (spec v2 B8). */
@@ -73,6 +73,7 @@ export function adaptPlaywrightPage(page) {
         return { count, name: String(name ?? '') };
       },
       click: async (selector) => { await page.locator(selector).click({ timeout: 5000 }); },
+      gotoRaw: (url, timeoutMs) => gotoRawOnPage(page, url, timeoutMs),
     },
     session: {
       listTargets: async () => page.context().pages().map((/** @type {any} */ p) => ({ id: p, url: p.url() })),
@@ -323,7 +324,7 @@ export async function checkLinkedInListingLive(client, listing, deps) {
  * @param {import('../core/config.js').LoadedConfig} config
  * @param {(f: any) => void} log
  * @param {{ reconcile?: boolean }} [opts]
- * @returns {Promise<{ cap: any, probeSession: any, close: () => Promise<void> } | null>}
+ * @returns {Promise<{ cap: any, probeSession: any, capFor: (source: string) => any, close: () => Promise<void> } | null>}
  */
 export async function openLinkedInProbeBrowser(connectSession, env, config, log, opts = {}) {
   try {
@@ -339,6 +340,8 @@ export async function openLinkedInProbeBrowser(connectSession, env, config, log,
       const { page: probePage, session: probeSessionAdapter } = adaptPlaywrightPage(page);
       return {
         cap, probeSession: { page: probePage, session: probeSessionAdapter },
+        // A read-only capability for another scan source on the SAME page (Indeed company-site follow).
+        capFor: (/** @type {string} */ source) => makeCapability(page, { registry: buildRegistry(config), source, signal }),
         close: async () => { await session.closeAll().catch(() => {}); },
       };
     } catch (err) {

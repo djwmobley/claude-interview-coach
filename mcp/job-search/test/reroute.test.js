@@ -356,6 +356,31 @@ describe('rerouteApplication: the total probe-result table (Item 2)', () => {
     assert.equal(h.reserves.length, 0);
   });
 
+  test('a non-LinkedIn listing (Indeed) with no fresh exact target is unresolved: no LinkedIn probe, budget, breaker, or browser; no attempt', async () => {
+    for (const source of ['indeed', 'exec:board']) {
+      const s = await seed({ listing: { source, external_id: `zz-reroute-${process.pid}:${source}:${Math.random()}` } });
+      const { h, deps } = harness({ target: { url: GH_URL(s.n), ats: 'greenhouse', confidence: 'exact' } });
+      let breakerCalls = 0;
+      deps.breakerStatus = async () => { breakerCalls++; return { tripped: false }; };
+      const r = await rerouteApplication(s.id, 'approved', deps);
+      assert.deepEqual([r.outcome, r.reason], ['parked', 'reroute_unresolved'], source);
+      assert.equal(h.prepared, 0, 'prepareLinkedIn never called');
+      assert.equal(h.reserves.length, 0, 'no LinkedIn budget reserved');
+      assert.equal(h.opened, 0, 'no browser opened');
+      assert.equal(breakerCalls, 0, 'the LinkedIn breaker is never read');
+      assert.equal(deps.runBudget.used, 0);
+      assert.equal((await listingRow(s.listingId)).probe_attempts, 0, 'no attempt recorded');
+    }
+  });
+
+  test('a non-LinkedIn listing that already holds a fresh exact target still reroutes (reuse path unchanged)', async () => {
+    const s = await seed({ listing: { source: 'indeed', external_id: `zz-reroute-${process.pid}:indeed-exact`, apply_url: GH_URL(11), apply_ats: 'greenhouse', apply_ats_confidence: 'exact', apply_easy_only: false, apply_probed_at: new Date('2026-10-07T10:00:00Z') } });
+    const { h, deps } = harness();
+    const r = await rerouteApplication(s.id, 'approved', deps);
+    assert.equal(r.outcome, 'rerouted', JSON.stringify(r));
+    assert.equal(h.opened, 0);
+  });
+
   test('A1: the per-application lock held elsewhere -> locked; a row that moved on -> state_changed', async () => {
     const s = await seed();
     const other = await freshClient();

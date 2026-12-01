@@ -189,7 +189,7 @@ export async function rerouteApplication(applicationId, readState, deps) {
     };
 
     const listingOf = async () => (await client.query(
-      `SELECT id, url, url_normalized, company, company_norm, title, title_norm, description, apply_url, apply_ats, apply_ats_confidence,
+      `SELECT id, source, url, url_normalized, company, company_norm, title, title_norm, description, apply_url, apply_ats, apply_ats_confidence,
               apply_easy_only, apply_probed_at, probe_attempts, coalesce(url_normalized, url) AS source_url
          FROM ic_job_listings WHERE id = $1`,
       [app.listing_id],
@@ -208,6 +208,10 @@ export async function rerouteApplication(applicationId, readState, deps) {
     if (exactTarget(listing) && fresh) {
       branch = 'external';
     } else {
+      // Reroute is a LinkedIn Easy Apply -> company ATS mechanism. A listing from any other source (Indeed,
+      // exec boards) with no fresh exact target is unresolved: no LinkedIn probe, no LinkedIn budget, no
+      // LinkedIn breaker, no attempt.
+      if (listing.source !== 'linkedin') return await park('reroute_unresolved', { source: String(listing.source ?? 'unknown') });
       if (deps.dryRun) return result('deferred', 'dry_run');
       if (deps.runBudget.used >= deps.runBudget.max) return result('deferred', 'reroute_cap');
       if (Number(listing.probe_attempts ?? 0) >= LIFETIME_PROBE_ATTEMPTS) return result('deferred', 'lifetime_cap');
