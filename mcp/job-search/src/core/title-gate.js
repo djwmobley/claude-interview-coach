@@ -108,7 +108,7 @@ function flatten(/** @type {string} */ s) {
  * (never a bare hyphen); a segment holding one of these level forms passes. C-suite acronyms, chief officer,
  * president, head of and general manager do not count here; segments starting 'report(s|ing)' are ignored.
  */
-const SEGMENT_SPLIT_RE = /[,;|/()]|\s-\s|[–—]/;
+const SEGMENT_SPLIT_RE = /[,;|/()]|\s-\s|[\u{2013}\u{2014}]/u;
 const SEGMENT_REPORTS_RE = /^(reports?|reporting)\b/;
 export const SEGMENT_LEVEL_TOKENS = Object.freeze([
   'vp', 'vice president', 'svp', 'evp', 'senior director', 'sr director', 'managing director', 'executive director',

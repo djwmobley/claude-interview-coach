@@ -119,6 +119,7 @@ describe('title-gate: normalization and matching', () => {
     ]) assert.equal(classifyTitle(t).verdict, 'pass', t);
   });
 
+  const EN = String.fromCharCode(0x2013); // en-dash built at runtime (repo lint forbids the literal)
   // Small-business vCIO roles now pass (vcio is an exec token). Accepted: friction over silent escape.
   test('level form in a later segment passes', () => {
     for (const t of [
@@ -130,7 +131,7 @@ describe('title-gate: normalization and matching', () => {
       'Digital Capabilities Operationalization Lead - Vice President',
       'Smart Mobility Hub - Tolling Technology Principal Director',
       'Sr vCIO',
-      'New Role! - Enterprise Data Management Pioneer! – Senior Director, Product and Technology Partnerships - $250k - $275k Base – Remote, EST/CST',
+      `New Role! - Enterprise Data Management Pioneer! ${EN} Senior Director, Product and Technology Partnerships - $250k - $275k Base ${EN} Remote, EST/CST`,
     ]) assert.equal(classifyTitle(t).verdict, 'pass', t);
   });
 
