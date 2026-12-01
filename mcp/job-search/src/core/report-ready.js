@@ -27,7 +27,7 @@ export const CHANNEL_LABELS = Object.freeze({
 });
 
 export const FLAG_LABELS = Object.freeze({
-  manual_only: 'manual only (shown on this list)', no_apply_control_seen: 'no Apply button was seen; check the page',
+  manual_only: 'manual only (reserved for you; hand it back on the dashboard to allow auto-apply)', no_apply_control_seen: 'no Apply button was seen; check the page',
   external_target_unknown: 'applies off LinkedIn; target not captured', probe_state_unknown: 'apply target not checked',
   unverified_target: 'unverified target', fit_unverified: 'fit unverified',
 });

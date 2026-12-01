@@ -133,7 +133,7 @@ export async function render(container, params, app) {
       h('section', { className: 'approval-section' }, [
         h('p', { className: 'approval-section__note', text: summary }),
         d.drift && d.drift.tripped ? h('p', { className: 'ready-warn', text: `Markup drift: ${d.drift.driftRows} of ${d.drift.probedRows} probed LinkedIn pages showed no Apply control. Those rows are held.` }) : null,
-        h('p', { className: 'approval-section__note', text: 'Showing a job here makes it manual only: the auto path will not submit it unless you hand it back.' }),
+        h('p', { className: 'approval-section__note', text: 'Auto-apply can still submit these jobs. If you apply to one by hand, mark it applied so auto-apply skips it.' }),
         d.ready.length === 0 ? emptyState({ message: 'Nothing ready to apply right now.' })
           : dataTable({ columns: ['Fit', 'Role', 'Company', 'Channel', 'Apply', 'Resume', 'Actions'], rows: readyRows }),
       ]),
