@@ -86,7 +86,7 @@ export const CLOSED_REASONS = Object.freeze([
   ...EXCLUSION_BRANCHES.filter((b) => b !== 'eligible').map((b) => `exclusion_${b}`),
   // Recruiter-mail listings (source 'recruiter_mail') are never applied to automatically: a human replies.
   'recruiter_mail_source',
-  'duplicate_of', 'director_level', 'non_tech_function',
+  'duplicate_of', 'director_level', 'non_tech_function', 'level_unknown',
   'not_scored', 'below_fit', 'human_fit_override', 'fit_unverified', 'not_us', 'salary_below_floor',
   'active_application', 'no_description', 'apply_target_unresolved', 'easy_apply_only', 'easy_apply_assisted', 'ats_not_allowed',
   'confidence_not_exact', 'hourly_pay', 'manual_only', 'daily_cap', 'eligible',
@@ -106,7 +106,7 @@ export const GATES = Object.freeze([
   { name: 'fit', reasons: Object.freeze(['not_scored', 'below_fit', 'human_fit_override', 'fit_unverified']) },
   { name: 'recruiter_mail_source', reasons: Object.freeze(['recruiter_mail_source']) },
   { name: 'duplicate_of', reasons: Object.freeze(['duplicate_of']) },
-  { name: 'title_gate', reasons: Object.freeze(['director_level', 'non_tech_function']) },
+  { name: 'title_gate', reasons: Object.freeze(['director_level', 'non_tech_function', 'level_unknown']) },
   { name: 'not_us', reasons: Object.freeze(['not_us']) },
   { name: 'salary_below_floor', reasons: Object.freeze(['salary_below_floor']) },
   { name: 'active_application', reasons: Object.freeze(['active_application']) },
@@ -167,7 +167,7 @@ export function computeFunnel(classified) {
  *   made without a description (reason fit_unverified); 'description' or null is trusted as before
  * @property {string|null} [statusActor] actor of the most recent ic_job_events kind='status' row for this
  *   listing, or null when none exists. Left undefined by callers that did not load it, which disables the
- *   title gate (director_level / non_tech_function) for that row; only null and 'auto' are gated.
+ *   title gate (director_level / non_tech_function / level_unknown) for that row; only null and 'auto' are gated.
  * @property {number|null} duplicateOf ic_job_listings.duplicate_of
  * @property {string|null} locationNorm
  * @property {string|null} remoteMode
@@ -212,7 +212,7 @@ export function classifyCandidate(row, ctx) {
   // is never gated.
   if (row.statusActor === null || row.statusActor === 'auto') {
     const gate = classifyTitle(row.title ?? '');
-    if (gate.verdict === 'drop') return /** @type {'director_level'|'non_tech_function'} */ (gate.reason);
+    if (gate.verdict === 'drop') return /** @type {'director_level'|'non_tech_function'|'level_unknown'} */ (gate.reason);
   }
   if (row.fitScore === null || row.fitScore === undefined) return 'not_scored';
   if (row.fitScore < ctx.fitFloor) {

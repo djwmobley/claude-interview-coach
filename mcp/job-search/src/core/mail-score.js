@@ -191,7 +191,8 @@ export function groundMailScore(score, text) {
     out.comp_range = null;
   }
   // Title floor, deterministic: Senior Director and up. Below it the fit is capped, never dropped.
-  if (out.role_title && classifyTitle(out.role_title).verdict === 'drop') {
+  const gate = out.role_title ? classifyTitle(out.role_title) : null;
+  if (gate && gate.verdict === 'drop' && gate.reason !== 'level_unknown') {
     flags.push('below_floor');
     out.fit_score = Math.min(out.fit_score, MAIL_SCORE_CAP);
   }

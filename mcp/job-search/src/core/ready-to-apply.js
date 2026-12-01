@@ -185,7 +185,8 @@ function mapUnsafe(row, reason, ctx) {
     case 'no_description': return out('held_no_description');
     case 'hourly_pay': return out('excluded_hourly_pay', { link: null });
     case 'director_level':
-    case 'non_tech_function': return out('excluded_title_gate', { link: null });
+    case 'non_tech_function':
+    case 'level_unknown': return out('excluded_title_gate', { link: null });
     case 'easy_apply_only': return out('ready_to_apply', { channel: row.source === 'indeed' ? 'indeed_easy' : 'easy_other' });
     case 'easy_apply_assisted':
       if (ctx.includeEasyApply !== false) return out('ready_to_apply', { channel: 'linkedin_easy', flags: row.locked ? ['manual_only'] : [] });

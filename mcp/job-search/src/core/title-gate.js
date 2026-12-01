@@ -2,15 +2,15 @@
 /**
  * Deterministic job-title gate. Pure function, no I/O.
  *
- *   classifyTitle(title) -> { verdict: 'pass'|'drop', reason: null|'director_level'|'non_tech_function', rule }
+ *   classifyTitle(title) -> { verdict: 'pass'|'drop', reason: null|'director_level'|'non_tech_function'|'level_unknown', rule }
  *
  * The candidate is a CTO-level technology executive, so two kinds of listing are dropped before anyone
  * (or any model) spends time on them: plain Director-level roles (Senior Director and above are kept),
  * and roles whose function has nothing to do with technology.
  *
  * It is a TOTAL classification: every input lands on exactly one branch below, first match wins, and an
- * unrecognized or blank title is 'pass' (friction: it flows on to triage, where a human or the model
- * decides). All list matching is whole-word / whole-phrase on the normalized string, never substring.
+ * blank title is 'pass'; a non-blank title with no exec token (level unknown) is 'drop' reason
+ * 'level_unknown' (fail closed: Senior Director and up only). All list matching is whole-word / whole-phrase on the normalized string, never substring.
  *
  * Normalization: lowercase; dotted initials collapsed first (s.v.p. -> svp, v.p. -> vp, sr. -> sr,
  * dir. -> dir); then punctuation other than '&' and ',' becomes a space; whitespace collapsed.
@@ -43,7 +43,7 @@ export const HEAD_STRIP = Object.freeze(['executive assistant', 'assistant to', 
 
 /** Exec-level tokens. 'chief <1-4 words> officer' is handled by CHIEF_OFFICER_RE below. */
 export const EXEC_TOKENS = Object.freeze([
-  'cto', 'cio', 'cdo', 'caio', 'coo', 'ceo', 'ciso', 'cpo', 'president', 'vp', 'vice president', 'svp', 'evp', 'head of',
+  'cto', 'cio', 'cdo', 'cdao', 'cdio', 'ctio', 'cxo', 'caio', 'coo', 'ceo', 'ciso', 'cpo', 'president', 'vp', 'vice president', 'svp', 'evp', 'head of',
   'managing director', 'executive director', 'senior director', 'sr director', 'senior dir', 'sr dir', 'general manager',
 ]);
 const CHIEF_OFFICER_RE = /\bchief(\s+[\w&]+){1,4}\s+officer\b/;
@@ -112,7 +112,7 @@ function firstHit(res, s) {
 
 /**
  * @param {string|null|undefined} title
- * @returns {{ verdict: 'pass'|'drop', reason: null|'director_level'|'non_tech_function', rule: string }}
+ * @returns {{ verdict: 'pass'|'drop', reason: null|'director_level'|'non_tech_function'|'level_unknown', rule: string }}
  */
 export function classifyTitle(title) {
   const pre = preNormalize(String(title ?? ''));
@@ -134,5 +134,6 @@ export function classifyTitle(title) {
   for (const [, re] of NEUTRAL_RES) techText = techText.replace(new RegExp(re.source, 'g'), ' ');
   const nonTech = firstHit(NONTECH_RES, full);
   if (nonTech && !firstHit(TECH_RES, techText)) return { verdict: 'drop', reason: 'non_tech_function', rule: `function:${nonTech}` };
-  return { verdict: 'pass', reason: null, rule: execTok ? `level:${execTok}` : 'level:unknown' };
+  if (!execTok) return { verdict: 'drop', reason: 'level_unknown', rule: 'level:unknown' };
+  return { verdict: 'pass', reason: null, rule: `level:${execTok}` };
 }
