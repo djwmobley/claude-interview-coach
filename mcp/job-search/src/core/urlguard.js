@@ -312,7 +312,7 @@ export async function checkResolvedAddresses(host, lookup = defaultLookup) {
 export async function guardUrl(input, registry, opts = {}) {
   const v = classifyUrl(input, registry, { method: opts.method, source: opts.source });
   if (!v.allowed || !v.url || !v.source) {
-    throw new JobSearchError('URL_REJECTED', `url refused: ${v.reason}`, { details: { reason: v.reason, host: v.url ? v.url.hostname : null } });
+    throw new JobSearchError('URL_REJECTED', `url refused: ${v.reason}`, { details: { reason: v.reason, host: v.url ? v.url.hostname : null, path: v.url ? v.url.pathname.slice(0, 120) : null } });
   }
   const r = await checkResolvedAddresses(v.url.hostname.toLowerCase(), opts.lookup);
   if (!r.ok) throw new JobSearchError('URL_REJECTED', `url refused: ${r.reason}`, { details: { reason: r.reason, host: v.url.hostname } });

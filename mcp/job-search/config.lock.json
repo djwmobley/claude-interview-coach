@@ -1,5 +1,5 @@
 {
-  "sha256": "0b636c938b14ae0ea078fb31383c4fbc9b7fd6bd717c4c21c53e247d1ff2f261",
+  "sha256": "cb22b011f8b89f7cfbd79eac18f52f9ae6f6ec01a8df46ed8e038d32f528d6a2",
   "files": [
     "adapters.json",
     "ats-boards.json",
@@ -16,5 +16,5 @@
     "target-fts-queries.json",
     "target-alert-patterns.json"
   ],
-  "updated_at": "2026-11-13T23:51:42.327Z"
+  "updated_at": "2026-12-01T12:00:00.000Z"
 }

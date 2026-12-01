@@ -271,7 +271,7 @@ describe('suspected throttle (S5)', () => {
     assert.equal(w.length, 1);
     assert.match(w[0].message, /3 of 3/);
     assert.equal(r.stats.length, 1);
-    assert.deepEqual({ ...r.stats[0].stats }, { eor_page2: 3, page1_nonempty: 3, suspected_throttle: true });
+    assert.deepEqual({ ...r.stats[0].stats }, { eor_page2: 3, page1_nonempty: 3, suspected_throttle: true, linkedin_page_repeat: 0 });
   });
   test('2 of 2 does not warn (threshold is 3)', async () => {
     const h = harness([...eor(), ...eor()]);
@@ -415,5 +415,44 @@ describe('extractors', () => {
 describe('listUrl unchanged', () => {
   test('page 2 start offset', () => {
     assert.ok(listUrl('CTO', 'Houston, TX', 7, 2).includes('start=25'));
+  });
+});
+
+describe('search-results landing and page repeat guard', () => {
+  const base = { pageIndex: 2, page1Parsed: 50, deduped: 0, status: 200, finalPath: '/jobs/search-results/', requested: { keywords: 'CTO', location: 'Houston, TX' }, shell: { shell: true, path: '/jobs/search-results/', keywords: 'CTO', location: null }, markers: {}, emptyState: false };
+  test('page-2 end of results on /jobs/search-results/ with no landed location is end_of_results', () => {
+    assert.equal(classifyLinkedInPage(/** @type {any} */ (base)).classification, 'end_of_results');
+  });
+  test('a landed location that differs fails', () => {
+    const c = classifyLinkedInPage(/** @type {any} */ ({ ...base, shell: { ...base.shell, location: 'Austin, TX' } }));
+    assert.equal(c.classification, 'unknown');
+  });
+  test('absent landed keywords still fails', () => {
+    const c = classifyLinkedInPage(/** @type {any} */ ({ ...base, shell: { ...base.shell, keywords: null } }));
+    assert.equal(c.classification, 'unknown');
+  });
+  test('quoted landed keywords match', () => {
+    const c = classifyLinkedInPage(/** @type {any} */ ({ ...base, shell: { ...base.shell, keywords: '"CTO"' } }));
+    assert.equal(c.classification, 'end_of_results');
+  });
+  test('same ids on page 2 stop paging and count one repeat in the stats event', async () => {
+    const a = ids(50);
+    const h = harness([page({ ids: a }), page({ ids: a }), page({ ids: ids(50) })]);
+    const r = await run(h.ctx, ['CTO']);
+    assert.equal(h.gotos.length, 2, 'no page 3 after a repeated page');
+    assert.equal(r.walls.length, 0);
+    assert.equal(r.batches.length, 2);
+    assert.equal((h.sink.logs ?? []).filter((l) => l.evt === 'linkedin_page_repeat').length, 1);
+    assert.equal(r.stats.length, 1);
+    assert.equal(r.stats[0].stats.linkedin_page_repeat, 1);
+    assert.equal(r.stats[0].stats.suspected_throttle, false);
+    assert.equal(r.warnings.length, 0);
+  });
+  test('one new id on page 2 continues paging and emits no stats', async () => {
+    const a = ids(50);
+    const h = harness([page({ ids: a }), page({ ids: [...a.slice(1), ...ids(1)] }), page({ ids: ids(50) })]);
+    const r = await run(h.ctx, ['CTO']);
+    assert.equal(h.gotos.length, 3);
+    assert.equal(r.stats.length, 0);
   });
 });
