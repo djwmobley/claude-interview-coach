@@ -149,7 +149,7 @@ describe('classifyCandidate: one reason per test, closed enum', () => {
 
     test('the title_gate funnel gate claims both reasons, so eliminated + eligible = considered', () => {
       const gate = GATES.find((g) => g.name === 'title_gate');
-      assert.deepEqual([...(gate?.reasons ?? [])], ['director_level', 'non_tech_function']);
+      assert.deepEqual([...(gate?.reasons ?? [])], ['director_level', 'non_tech_function', 'level_unknown']);
       const classified = [
         { row: row({ listingId: 1 }), reason: 'director_level' },
         { row: row({ listingId: 2 }), reason: 'non_tech_function' },
@@ -184,6 +184,7 @@ describe('classifyCandidate: one reason per test, closed enum', () => {
       classifyCandidate(row({ applyConfidence: 'inferred' }), CTX),
       classifyCandidate(row({ salaryPeriod: 'hour' }), CTX),
       classifyCandidate(row({ title: 'Director of IT', statusActor: null }), CTX),
+      classifyCandidate(row({ title: 'Warehouse Order Selector', statusActor: null }), CTX),
       classifyCandidate(row({ title: 'Chief Financial Officer', statusActor: 'auto' }), CTX),
       classifyCandidate(row(), CTX),
     ]);

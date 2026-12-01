@@ -27,7 +27,7 @@ const CASES = [
   ['Chief Marketing & Digital Officer', 'pass', null],
   ['VP Finance Systems', 'pass', null],
   ['Chief Clinical Informatics Officer', 'pass', null],
-  ['Chief Marketing Technologist', 'pass', null],
+  ['Chief Marketing Technologist', 'drop', 'level_unknown'], // no 'officer': no exec token, fails closed
   ['Chief Medical Officer, Retail Clinic', 'drop', 'non_tech_function'],
   // HEAD strip leaves "to the president" (an exec token), so no level drop; triage decides.
   ['Executive Assistant to the President', 'pass', null],
@@ -57,7 +57,7 @@ describe('title-gate: normalization and matching', () => {
   });
 
   test('matching is whole-word: "directory" is not director, "pit" is not it', () => {
-    assert.equal(classifyTitle('Directory Services Lead').verdict, 'pass');
+    assert.equal(classifyTitle('Directory Services Lead').reason, 'level_unknown'); // not director_level; no exec token
     assert.equal(classifyTitle('Sales Pit Boss').reason, 'non_tech_function');
   });
 
