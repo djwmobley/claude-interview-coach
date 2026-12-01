@@ -178,7 +178,7 @@ async function pollActivity() {
 async function pollReviewBadge() {
   const outcome = handleOutcome(await getJson('/api/applications', { state: 'docs_ready' }));
   // Ready to apply list: the Ready badge reads the ledger count only (GET /api/ready-to-apply/count is not
-  // a display and never writes a manual-only lock; only opening the Ready page does).
+  // a display; neither it nor opening the Ready page writes a manual-only lock).
   const readyOutcome = await getJson('/api/ready-to-apply/count');
   let changed = false;
   if (outcome.kind === 'ok') {

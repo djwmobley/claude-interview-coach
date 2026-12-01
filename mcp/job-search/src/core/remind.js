@@ -223,7 +223,7 @@ export async function runRemind(opts) {
 
   // Ready to apply list (spec section 8): classified live at send time, ALWAYS rendered (an error renders
   // as [READY LIST ERROR], never an omitted section), above the auto-apply section. A real send is a
-  // display (A1: the manual-only lock is written for each listed row); a dry run is not.
+  // display (it stamps first_displayed_at only and writes no manual-only lock); a dry run is not.
   const readyData = await collectReadyToApply(opts.client, {
     config, now, display: !opts.dryRun, dashboardUrl: opts.readyDashboardUrl ?? 'http://127.0.0.1:7311/#/ready',
   });
