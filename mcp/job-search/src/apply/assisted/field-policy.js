@@ -133,8 +133,12 @@ export function preResolvePolicy(field, ctx) {
       if (sens === null || (sens && sens.test(question))) return { action: 'park', reason: 'sensitive_prefilled_unsupported', question };
       if (profile.acceptPrefilledNonSensitive) return { action: 'leave_prefilled', question };
     }
-    if (profile.parkUnsupportedRequired && field?.required) return { action: 'park', reason: 'unsupported_required_field', question };
-    return { action: 'resolve', question };
+    // A multiselect search box is fillable by the server when the profile says so (multiselect.js); it
+    // falls through to the consent check and resolution like any other fillable field.
+    if (!(kind === 'multiselect' && profile.multiselectSearch === true)) {
+      if (profile.parkUnsupportedRequired && field?.required) return { action: 'park', reason: 'unsupported_required_field', question };
+      return { action: 'resolve', question };
+    }
   }
   const consent = rx(profile.consentLabel);
   if (consent === null) return { action: 'park', reason: 'consent_policy_unusable', question };

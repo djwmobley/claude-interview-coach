@@ -183,10 +183,11 @@ describe('field policy (A3, A5, A6, clause 4)', () => {
     assert.equal(sensitivePrefillPolicy(f({ filled: false, value: '' }), { action: 'skip_optional' }, '', WORKDAY_PROFILE).ok, true);
     assert.equal(sensitivePrefillPolicy(f({ question: 'Middle Name' }), { action: 'skip_optional' }, '', WORKDAY_PROFILE).ok, true);
   });
-  test('a site-prefilled multiselect is left as is unless sensitive; an empty required one parks', () => {
+  test('a site-prefilled multiselect is left as is unless sensitive; an empty required one resolves (search box) and parks without multiselectSearch', () => {
     assert.equal(preResolvePolicy({ question: 'Country Phone Code*', kind: 'multiselect', required: true, filled: true }, ctx).action, 'leave_prefilled');
     assert.equal(/** @type {any} */ (preResolvePolicy({ question: 'Race/Ethnicity', kind: 'multiselect', required: true, filled: true }, ctx)).reason, 'sensitive_prefilled_unsupported');
-    assert.equal(/** @type {any} */ (preResolvePolicy({ question: 'Country Phone Code*', kind: 'multiselect', required: true, filled: false }, ctx)).reason, 'unsupported_required_field');
+    assert.equal(preResolvePolicy({ question: 'Country Phone Code*', kind: 'multiselect', required: true, filled: false }, ctx).action, 'resolve');
+    assert.equal(/** @type {any} */ (preResolvePolicy({ question: 'Country Phone Code*', kind: 'multiselect', required: true, filled: false }, { ...ctx, profile: { ...ctx.profile, multiselectSearch: false } })).reason, 'unsupported_required_field');
   });
   test('LinkedIn (no policy keys) is unaffected', () => {
     const li = profileForAts('linkedin_easy');

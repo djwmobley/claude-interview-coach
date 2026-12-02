@@ -678,6 +678,64 @@ function pageMain(req, G) {
       HTMLElement.prototype.click.call(cats[0].el);
       return { ok: true, expanded: cats[0].text };
     }
+    case 'ms_query': {
+      // Multiselect search box (multiselect.js): clear the input, then type the query. Refused when any
+      // pill is already present (the caller parks first; this is the in-page backstop).
+      const r = resolveRef(dialog, req.ref);
+      if (!r.el) return { ok: false, reason: r.reason };
+      const ms = multiselectOf(r.el);
+      if (!ms || !(r.el instanceof HTMLInputElement)) return { ok: false, reason: 'not_multiselect' };
+      if (!isVisible(r.el)) return { ok: false, reason: 'not_visible' };
+      const sel = R.multiselect.selectedSelector;
+      if (typeof sel === 'string' && sel && Array.from(ms.querySelectorAll(sel)).some(isVisible)) return { ok: false, reason: 'prefilled_pill' };
+      r.el.focus();
+      setNativeValue(r.el, '');
+      r.el.dispatchEvent(new Event('input', { bubbles: true }));
+      setNativeValue(r.el, String(req.value ?? '').replace(/\r\n|\r|\n/g, ' '));
+      r.el.dispatchEvent(new Event('input', { bubbles: true }));
+      return { ok: true };
+    }
+    case 'ms_rows': {
+      // The visible result rows of one multiselect, classified category or leaf.
+      const r = resolveRef(dialog, req.ref);
+      if (!r.el) return { ok: false, reason: r.reason };
+      const ms = multiselectOf(r.el);
+      if (!ms) return { ok: false, reason: 'not_multiselect' };
+      const M = R.multiselect;
+      if (typeof M.rowSelector !== 'string' || !M.rowSelector) return { ok: false, reason: 'no_row_rule' };
+      const sig = typeof M.categorySignalSelector === 'string' ? M.categorySignalSelector : '';
+      const fcs = (lbRules() || {}).fieldContainerSelector;
+      const scope = (typeof fcs === 'string' && fcs ? ms.closest(fcs) : null) || ms;
+      const rows = Array.from(scope.querySelectorAll(M.rowSelector)).filter(isVisible).map((el) => ({
+        text: clip(textContentOf(el), 300),
+        kind: sig && (el.matches(sig) || el.querySelector(sig)) ? 'category' : 'leaf',
+        expanded: el.getAttribute('aria-expanded') === 'true',
+      }));
+      const selS = M.selectedSelector;
+      const pills = typeof selS === 'string' && selS ? Array.from(ms.querySelectorAll(selS)).filter(isVisible).map((x) => clip(textContentOf(x), 200)) : [];
+      return { ok: true, rows, pills };
+    }
+    case 'ms_click': {
+      // Click ONE row by exact normalized text and kind (leaf = pick, category = expand or collapse).
+      const r = resolveRef(dialog, req.ref);
+      if (!r.el) return { ok: false, reason: r.reason };
+      const ms = multiselectOf(r.el);
+      if (!ms) return { ok: false, reason: 'not_multiselect' };
+      const M = R.multiselect;
+      if (typeof M.rowSelector !== 'string' || !M.rowSelector) return { ok: false, reason: 'no_row_rule' };
+      const sig = typeof M.categorySignalSelector === 'string' ? M.categorySignalSelector : '';
+      const fcs = (lbRules() || {}).fieldContainerSelector;
+      const scope = (typeof fcs === 'string' && fcs ? ms.closest(fcs) : null) || ms;
+      const want = G.normalizeName(String(req.optionText ?? ''));
+      const wantKind = req.rowKind === 'category' ? 'category' : 'leaf';
+      const hits = want ? Array.from(scope.querySelectorAll(M.rowSelector)).filter(isVisible).filter((el) => {
+        const k = sig && (el.matches(sig) || el.querySelector(sig)) ? 'category' : 'leaf';
+        return k === wantKind && G.normalizeName(textContentOf(el)) === want;
+      }) : [];
+      if (hits.length !== 1) return { ok: false, reason: hits.length === 0 ? 'no_exact_option' : 'ambiguous_option' };
+      HTMLElement.prototype.click.call(hits[0]);
+      return { ok: true, clicked: clip(textContentOf(hits[0]), 300) };
+    }
     case 'listbox_commit': {
       // P3, as OBSERVED on the live tenant (2026-10-06, one guest-session pick of "Other"): within one
       // frame the trigger's value attribute AND the field's helper text input both become the chosen
@@ -1108,6 +1166,59 @@ export function createAssistedDriver(deps) {
       if (!openPrompt) return { ok: false, reason: 'no_popup' };
       await pace();
       return promptCall('expand_category', { optionText: categoryText });
+    },
+    /**
+     * Multiselect search box (multiselect.js): clear the input and type `text`.
+     * @param {string} ref @param {string} text
+     */
+    async msQuery(ref, text) {
+      await pace();
+      return call({ op: 'ms_query', ref, value: text });
+    },
+    /**
+     * The result rows under a multiselect's input, waiting on the rows themselves (bounded poll until a
+     * non-empty list reads the same twice), never a fixed sleep. Zero rows after the bound is a valid
+     * answer: { ok: true, rows: [] }.
+     * @param {string} ref
+     * @returns {Promise<{ ok: boolean, reason?: string, rows?: Array<{ text: string, kind: string, expanded: boolean }>, pills?: string[] }>}
+     */
+    async msRows(ref) {
+      let prev = '';
+      let last = { ok: true, rows: [], pills: [] };
+      for (let i = 0; i < POLL_TRIES; i++) {
+        const r = await call({ op: 'ms_rows', ref });
+        if (!r.ok) return { ok: false, reason: r.reason };
+        last = r;
+        const sig = JSON.stringify(r.rows);
+        if (r.rows.length > 0 && sig === prev) return r;
+        prev = sig;
+        await sleep(POLL_MS);
+      }
+      return last;
+    },
+    /**
+     * Click one result row (a leaf to pick it, a category to expand or collapse it) by exact text.
+     * @param {string} ref @param {string} text @param {'leaf'|'category'} rowKind
+     */
+    async msClick(ref, text, rowKind) {
+      await pace();
+      return call({ op: 'ms_click', ref, optionText: text, rowKind });
+    },
+    /**
+     * The visible selected pills of a multiselect, polled until at least one shows (bounded).
+     * @param {string} ref
+     * @returns {Promise<{ ok: boolean, reason?: string, pills?: string[] }>}
+     */
+    async msPills(ref) {
+      let r = { ok: true, pills: /** @type {string[]} */ ([]) };
+      for (let i = 0; i < POLL_TRIES; i++) {
+        const x = await call({ op: 'ms_rows', ref });
+        if (!x.ok) return { ok: false, reason: x.reason };
+        r = x;
+        if (x.pills.length > 0) return x;
+        await sleep(POLL_MS);
+      }
+      return r;
     },
     /**
      * The CDP target id of the tab this driver's session is attached to, read from Chrome (A12), or null.
