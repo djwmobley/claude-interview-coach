@@ -116,6 +116,7 @@ import { connectSession as defaultConnectSession } from '../src/browser/session.
 import { defaultAutoApplySummaryFile, writeAutoApplySummary } from '../src/core/auto-apply-state.js';
 import { waitForScan, localDeadline, defaultQueryLatestScanRun } from '../src/core/scan-wait.js';
 import { launchChrome } from './scan.js';
+import { ensureScanChrome as sharedEnsureScanChrome } from '../src/core/ensure-scan-chrome.js';
 import { runningMarkerPath, writeRunningMarker, deleteRunningMarker } from '../src/core/running-marker.js';
 import { runEasyApplyMorning, defaultMorningDeps } from '../src/apply/easy-apply-morning.js';
 import { markStaleAwaiting, breakerStatus } from '../src/core/easy-apply-state.js';
@@ -710,14 +711,9 @@ export async function openLinkedInBrowser(connectSession, env, config, log) {
  * @returns {Promise<Array<{ code: string, severity: 'warning', [k: string]: any }>>}
  */
 export async function ensureScanChrome(env, log, launchChromeFn = launchChrome) {
-  try {
-    const chrome = await launchChromeFn(env, log);
-    return chrome && chrome.warning ? [chrome.warning] : [];
-  } catch (err) {
-    const f = errFields(err);
-    log({ evt: 'auto_apply_chrome_launch_failed', ...f });
-    return [{ code: 'CHROME_LAUNCH_FAILED', severity: 'warning', err_code: f.err_code, err_message: f.err_message }];
-  }
+  // The implementation now lives in src/core/ensure-scan-chrome.js so runApplyWorker (the chokepoint every
+  // apply path reaches) shares it; behavior here is unchanged.
+  return sharedEnsureScanChrome(env, log, launchChromeFn);
 }
 
 /**

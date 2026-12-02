@@ -166,6 +166,29 @@ describe('runApplyWorker: totality', () => {
     assert.equal(row.pending_question.kind, 'not_automated');
   });
 
+  test('scan Chrome ensure: runs once before the adapter for a browser adapter; skipped for classify-only and unsupported ATS', async () => {
+    const order = [];
+    const ensureScanChrome = async () => { order.push('ensure'); return []; };
+    const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { order.push('run'); return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'x' } }; } } };
+    const id = await seedApprovedApplication();
+    await runApplyWorker(id, baseDeps({ adapters: fakeAdapters, ensureScanChrome }));
+    assert.deepEqual(order, ['ensure', 'run']);
+
+    order.length = 0;
+    const indeedId = await seedApprovedApplication({ atsType: 'indeed_easy', applyUrl: 'https://apply.indeed.com/x' });
+    await runApplyWorker(indeedId, baseDeps({ ensureScanChrome }));
+    const unknownId = await seedApprovedApplication({ atsType: 'unknown', applyUrl: 'https://totally-unrecognized.example.com/x' });
+    await runApplyWorker(unknownId, baseDeps({ ensureScanChrome }));
+    assert.deepEqual(order, []);
+  });
+
+  test('scan Chrome ensure: a launch warning never stops the run', async () => {
+    const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'x' } }; } } };
+    const id = await seedApprovedApplication();
+    const result = await runApplyWorker(id, baseDeps({ adapters: fakeAdapters, ensureScanChrome: async () => [{ code: 'CHROME_LAUNCH_FAILED', err_message: 'nope' }] }));
+    assert.equal(result.status, 'needs_human');
+  });
+
   test('an adapter that throws (no submit_request_sent recorded) fails the application, never assumes ok', async () => {
     const id = await seedApprovedApplication();
     const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { throw new Error('adapter blew up'); } } };
