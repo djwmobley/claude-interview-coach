@@ -205,16 +205,21 @@ export function linkedinGuestJobDetail() {
 
 /**
  * Indeed apply affordance: `{ kind, applyStartUrl, href, easyApplyOnly }`. TOTAL classification, default
- * `unknown` (any parse failure included). Evidence is bounded regex over the page's script text plus the
- * `a[data-testid="viewjob-apply"]` control:
+ * `unknown` (any parse failure included). `listingJk` is the listing's own Indeed job key (passed in because
+ * this runs in the page). Evidence is bounded regex over the page's script text (string values decoded with
+ * JSON.parse) plus the `a[data-testid="viewjob-apply"]` control:
+ *   - expired: the header alert says "has expired" AND script text has "isJobExpired":true AND no apply
+ *     anchor AND the page jk (jk, else vjk, in location.search) equals listingJk. Checked first.
  *   - company_site: that anchor is present, or `applyStartTrackingHref` holds a URL on host www.indeed.com
- *     with path exactly /applystart. `applyStartUrl` is that URL (query intact), else null.
+ *     with path exactly /applystart. `applyStartUrl` is the first such URL whose query jk equals listingJk
+ *     (trimmed, lowercase, non-empty), else null.
  *   - indeed_apply: `indeedApplyBaseUrl` is https on apply.indeed.com AND no `applyStartTrackingHref` key.
  *   - external: an apply anchor whose href host is not indeed.com or *.indeed.com. `href` is that href.
  *   - unknown: everything else.
  * `easyApplyOnly` is true only for indeed_apply. Self-contained: it is serialized into the page.
+ * @param {unknown} [listingJk]
  */
-export function indeedApplyState() {
+export function indeedApplyState(listingJk) {
   /** @type {(kind: string, applyStartUrl?: string|null, href?: string|null) => { kind: string, applyStartUrl: string|null, href: string|null, easyApplyOnly: boolean }} */
   const out = (kind, applyStartUrl = null, href = null) => ({ kind, applyStartUrl, href, easyApplyOnly: kind === 'indeed_apply' });
   try {
@@ -224,11 +229,34 @@ export function indeedApplyState() {
       if (text.length >= MAX_SCRIPT_CHARS) break;
       text += `${String(s.textContent || '').slice(0, MAX_SCRIPT_CHARS - text.length)}\n`;
     }
-    /** @type {(key: string) => string|null} */
-    const grab = (key) => {
-      const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.){1,2000})"`).exec(text);
-      if (!m) return null;
-      return m[1].replace(/\\u0026/gi, '&').replace(/\\\//g, '/');
+    // One decoder for script-JSON string values: every occurrence of "key": "<literal up to 4000 chars>" is
+    // decoded with JSON.parse (so /, &, \" and friends all resolve); a parse failure skips that one.
+    /** @type {(key: string) => string[]} */
+    const grabAll = (key) => {
+      const re = new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.){0,4000}")`, 'g');
+      /** @type {string[]} */
+      const found = [];
+      for (const m of text.matchAll(re)) {
+        try {
+          const v = JSON.parse(m[1]);
+          if (typeof v === 'string') found.push(v);
+        } catch {
+          // skip this occurrence
+        }
+      }
+      return found;
+    };
+    /** @type {(v: unknown) => string} */
+    const norm = (v) => String(v == null ? '' : v).trim().toLowerCase();
+    const wantJk = norm(listingJk);
+    /** Page jk: location.search jk, else vjk. */
+    const pageJk = () => {
+      try {
+        const q = new URLSearchParams(location.search);
+        return norm(q.get('jk') || q.get('vjk'));
+      } catch {
+        return '';
+      }
     };
     /** @type {(raw: string|null) => URL|null} */
     const parse = (raw) => {
@@ -243,19 +271,25 @@ export function indeedApplyState() {
     const isApplyStart = (u) => Boolean(u && u.protocol === 'https:' && u.hostname.toLowerCase() === 'www.indeed.com' && u.port === '' && !u.username && !u.password && u.pathname === '/applystart');
 
     const anchor = /** @type {HTMLAnchorElement|null} */ (document.querySelector('a[data-testid="viewjob-apply"]'));
-    const hasTrackingKey = /"applyStartTrackingHref"\s*:/.test(text);
-    const tracking = parse(grab('applyStartTrackingHref'));
-    const trackingOk = isApplyStart(tracking);
-    if (anchor || trackingOk) {
-      let start = trackingOk && tracking ? tracking.href : null;
-      if (!start && anchor) {
-        const a = parse(anchor.href || null);
-        if (isApplyStart(a) && a) start = a.href;
-      }
-      return out('company_site', start, null);
+
+    // Expired (checked first): ALL four parts, else not expired. The alert inside the desktop header says
+    // "has expired", the script text carries "isJobExpired":true, there is no apply anchor, and the page's own
+    // jk is the listing's jk (so another job's flag on a live page never counts).
+    const alert = document.querySelector('[data-testid="desktop-job-header"] div[data-testid="alert"]');
+    const pjk = pageJk();
+    if (alert && /has expired/i.test(String(alert.textContent || '')) && /"isJobExpired"\s*:\s*true/.test(text) && !anchor && wantJk && pjk && wantJk === pjk) {
+      return out('expired');
     }
-    const base = parse(grab('indeedApplyBaseUrl'));
-    if (base && !hasTrackingKey && base.protocol === 'https:' && base.hostname.toLowerCase() === 'apply.indeed.com') return out('indeed_apply');
+
+    const hasTrackingKey = /"applyStartTrackingHref"\s*:/.test(text);
+    const trackings = grabAll('applyStartTrackingHref').map(parse).filter(isApplyStart);
+    // The URL is the first applystart URL whose jk is the listing's jk; none gives null.
+    const matched = trackings.find((u) => u && wantJk && norm(u.searchParams.get('jk')) === wantJk);
+    if (anchor || trackings.length > 0) {
+      return out('company_site', matched ? matched.href : null, null);
+    }
+    const base = grabAll('indeedApplyBaseUrl').map(parse).find((u) => u && u.protocol === 'https:' && u.hostname.toLowerCase() === 'apply.indeed.com');
+    if (base && !hasTrackingKey) return out('indeed_apply');
     const legacy = /** @type {HTMLAnchorElement|null} */ (document.querySelector('a[id*="applyButton" i], a.ia-IndeedApplyButton, a[href*="applystart"]'));
     if (legacy && legacy.href) {
       const u = parse(legacy.href);

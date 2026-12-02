@@ -9,7 +9,8 @@
  *   - { outcome: 'challenge' }            the viewjob page is an Indeed verification page: the caller halts Indeed
  *   - { outcome: 'external', url }        company_site followed to an accepted employer page (query intact), or an
  *                                         external viewjob href accepted as is (no follow)
- *   - { outcome: 'easy_only' }            indeed_apply: Indeed's own hosted apply flow
+ *   - { outcome: 'expired' }              the posting is expired on Indeed: the caller marks the listing expired
+ *   - { outcome: 'easy_only' }          indeed_apply: Indeed's own hosted apply flow
  *   - { outcome: 'none', reason }         anything else (unknown, refused external href, follow refused/failed); the
  *                                         caller records one attempt and sets nothing easy-only
  * A navigation failure on the viewjob page itself THROWS (the caller records no attempt).
@@ -68,10 +69,34 @@ export async function acceptFollowedUrl(finalUrl, deps = {}) {
 }
 
 /**
+ * The listing's Indeed job key: the jk query of url, then url_normalized, then external_id (an "indeed:"
+ * style prefix stripped). Trimmed; null when none yields one.
+ * @param {{ url?: string|null, url_normalized?: string|null, external_id?: string|null }|null|undefined} listing
+ * @returns {string|null}
+ */
+export function indeedListingJk(listing) {
+  if (!listing) return null;
+  for (const u of [listing.url, listing.url_normalized]) {
+    if (typeof u !== 'string' || !u) continue;
+    try {
+      const jk = (new URL(u).searchParams.get('jk') || '').trim();
+      if (jk) return jk;
+    } catch {
+      // not a URL: try the next source
+    }
+  }
+  if (typeof listing.external_id === 'string') {
+    const jk = listing.external_id.slice(listing.external_id.lastIndexOf(':') + 1).trim();
+    if (jk) return jk;
+  }
+  return null;
+}
+
+/**
  * @param {{ capFor?: (source: string) => any, probeSession?: any }} browser the prepare-phase scan Chrome page
  * @param {string} url the Indeed viewjob URL
- * @param {{ sleep?: (ms: number) => Promise<void>, lookup?: import('../core/urlguard.js').Lookup, log?: (f: any) => void }} [deps]
- * @returns {Promise<{ outcome: 'challenge' } | { outcome: 'external', url: string } | { outcome: 'easy_only' } | { outcome: 'none', reason: string }>}
+ * @param {{ sleep?: (ms: number) => Promise<void>, lookup?: import('../core/urlguard.js').Lookup, log?: (f: any) => void, listing?: { url?: string|null, url_normalized?: string|null, external_id?: string|null }, onKind?: (kind: string) => void }} [deps]
+ * @returns {Promise<{ outcome: 'challenge' } | { outcome: 'expired' } | { outcome: 'external', url: string } | { outcome: 'easy_only' } | { outcome: 'none', reason: string }>}
  */
 export async function followIndeedListing(browser, url, deps = {}) {
   if (typeof browser.capFor !== 'function') throw new Error('no indeed capability');
@@ -84,11 +109,14 @@ export async function followIndeedListing(browser, url, deps = {}) {
   /** @type {any} */
   let state = null;
   try {
-    state = await cap.readJson('indeedApplyState');
+    // The page cannot know which job the listing is: hand it the listing's jk (from the row, else the URL).
+    state = await cap.readJson('indeedApplyState', indeedListingJk(deps.listing ?? { url }));
   } catch {
     state = null;
   }
   const kind = state && typeof state.kind === 'string' ? state.kind : 'unknown';
+  if (deps.onKind) deps.onKind(kind);
+  if (kind === 'expired') return { outcome: 'expired' };
   if (kind === 'indeed_apply') return { outcome: 'easy_only' };
   if (kind === 'external') {
     // The viewjob page's own apply link already points off Indeed: no follow, same acceptance checks.

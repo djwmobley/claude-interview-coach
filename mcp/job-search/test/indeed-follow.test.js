@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { gotoRawOnPage } from '../src/apply/linkedin-button-probe.js';
 import { adaptPlaywrightPage } from '../src/apply/linkedin-button-prepare.js';
-import { isIndeedApplyStartUrl, acceptFollowedUrl, followIndeedListing, FOLLOW_TIMEOUT_MS } from '../src/apply/indeed-follow.js';
+import { isIndeedApplyStartUrl, acceptFollowedUrl, followIndeedListing, indeedListingJk, FOLLOW_TIMEOUT_MS } from '../src/apply/indeed-follow.js';
 
 const PUBLIC = async () => [{ address: '93.184.216.34', family: 4 }];
 const START = 'https://www.indeed.com/applystart?jk=abc&from=vj';
@@ -243,5 +243,53 @@ describe('followIndeedListing', () => {
 
   test('a browser with no capFor throws', async () => {
     await assert.rejects(followIndeedListing({ probeSession: {} }, VIEW, { sleep }), /no indeed capability/);
+  });
+});
+
+describe('indeedListingJk and the listing jk handed to the page extractor', () => {
+  /** @param {any} state */
+  const recorder = (state) => {
+    /** @type {any[]} */
+    const args = [];
+    const cap = {
+      async goto() { return { status: 200, url: VIEW, cfMitigated: null }; },
+      async readJson(/** @type {string} */ name, /** @type {any} */ arg) {
+        if (name === 'indeedChallengeProbe') return { bodyText: 'A normal job page. '.repeat(10) };
+        if (name === 'indeedApplyState') { args.push(arg); return state; }
+        throw new Error(`unexpected ${name}`);
+      },
+    };
+    return { args, browser: { capFor: () => cap, probeSession: { page: {} } } };
+  };
+  test('jk comes from url, then url_normalized, then external_id (a prefix is stripped); trimmed, none gives null', () => {
+    assert.equal(indeedListingJk({ url: 'https://www.indeed.com/viewjob?jk=AbC1', url_normalized: 'https://www.indeed.com/viewjob?jk=zzz', external_id: 'q' }), 'AbC1');
+    assert.equal(indeedListingJk({ url: 'https://www.indeed.com/jobs', url_normalized: 'https://www.indeed.com/viewjob?jk=nn2', external_id: 'q' }), 'nn2');
+    assert.equal(indeedListingJk({ url: null, url_normalized: null, external_id: 'indeed:ee3 ' }), 'ee3');
+    assert.equal(indeedListingJk({ url: null, url_normalized: null, external_id: null }), null);
+    assert.equal(indeedListingJk(null), null);
+  });
+  test('followIndeedListing passes the listing jk as the extractor argument', async () => {
+    const { args, browser } = recorder({ kind: 'unknown', applyStartUrl: null, href: null, easyApplyOnly: false });
+    await followIndeedListing(browser, VIEW, { sleep, listing: { url: VIEW, url_normalized: null, external_id: null } });
+    assert.deepEqual(args, ['abc']);
+  });
+  test('with no listing the jk is read from the viewjob url; with none at all the argument is null', async () => {
+    const a = recorder({ kind: 'unknown' });
+    await followIndeedListing(a.browser, VIEW, { sleep });
+    assert.deepEqual(a.args, ['abc']);
+    const b = recorder({ kind: 'unknown' });
+    await followIndeedListing(b.browser, 'https://www.indeed.com/viewjob', { sleep });
+    assert.deepEqual(b.args, [null]);
+  });
+  test('an expired state returns { outcome: expired } with no raw navigation', async () => {
+    const { browser } = recorder({ kind: 'expired', applyStartUrl: null, href: null, easyApplyOnly: false });
+    assert.deepEqual(await followIndeedListing(browser, VIEW, { sleep }), { outcome: 'expired' });
+  });
+  test('onKind is told the classified kind', async () => {
+    /** @type {string[]} */
+    const kinds = [];
+    const { browser } = recorder({ kind: 'expired' });
+    await followIndeedListing(browser, VIEW, { sleep, onKind: (/** @type {string} */ k) => kinds.push(k) });
+    assert.deepEqual(kinds, ['expired']);
   });
 });

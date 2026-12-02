@@ -401,6 +401,8 @@ export async function runPrepare(client, config, opts) {
     linkedinTaken: 0, linkedinHalt: /** @type {string|null} */ (null), linkedinBranches: /** @type {Record<string, number>} */ ({}),
     // Indeed company-site follow: a challenge on any Indeed page halts the remaining Indeed rows for the run.
     indeedHalt: /** @type {string|null} */ (null), indeedLoads: 0,
+    // Indeed follow summary: how many pages classified as each kind, and how many follows ended in each outcome.
+    indeedKinds: { kinds: /** @type {Record<string, number>} */ ({}), outcomes: /** @type {Record<string, number>} */ ({}) },
     // Unblock Item 3: never-probed rows sort first; the report says how many of them got a probe.
     neverProbedSeen: 0, neverProbedAttempted: 0,
   };
@@ -420,7 +422,7 @@ export async function runPrepare(client, config, opts) {
   const cur = await client.query(
     `SELECT id, url, url_normalized, source, apply_probed_at, probe_attempts, fit_score, location_norm,
             company, company_norm, title, title_norm, description, salary_period, salary_raw,
-            coalesce(url_normalized, url) AS source_url
+            coalesce(url_normalized, url) AS source_url, external_id
      FROM ic_job_listings
      WHERE coalesce(record_kind,'listing') = 'listing' AND duplicate_of IS NULL AND expired_at IS NULL
        AND (status IS NULL OR status IN ('new', 'maybe', 'shortlisted'))
@@ -583,7 +585,24 @@ export async function runPrepare(client, config, opts) {
       if (stats.indeedLoads > 0) await sleep(indeedDelayLo + Math.floor(rand() * (indeedDelayHi - indeedDelayLo + 1)));
       stats.indeedLoads++;
       try {
-        const followed = await followIndeedListing(/** @type {any} */ (opts.linkedInBrowser), target, { sleep: opts.sleep, lookup: opts.lookup, log: opts.log });
+        const followed = await followIndeedListing(/** @type {any} */ (opts.linkedInBrowser), target, {
+          sleep: opts.sleep, lookup: opts.lookup, log: opts.log,
+          listing: { url: row.url, url_normalized: row.url_normalized, external_id: row.external_id },
+          onKind: (kind) => { stats.indeedKinds.kinds[kind] = (stats.indeedKinds.kinds[kind] ?? 0) + 1; },
+        });
+        stats.indeedKinds.outcomes[followed.outcome] = (stats.indeedKinds.outcomes[followed.outcome] ?? 0) + 1;
+        if (followed.outcome === 'expired') {
+          // Same writes as the LinkedIn closed branch: a posting Indeed says is expired is retired, counted as a
+          // probe attempt, and never gets an apply target persisted.
+          await client.query(
+            'UPDATE ic_job_listings SET expired_at = coalesce(expired_at, $2), apply_easy_only = false, apply_probed_at = $2, probe_attempts = probe_attempts + 1 WHERE id = $1',
+            [listing.id, opts.now],
+          );
+          stats.attempted++;
+          if (!row.apply_probed_at) stats.neverProbedAttempted++;
+          opts.log({ evt: 'auto_apply_prepare_indeed_followed', listing_id: listing.id, outcome: 'expired', reason: null });
+          continue;
+        }
         if (followed.outcome === 'challenge') {
           stats.indeedHalt = 'challenge';
           opts.log({ evt: 'auto_apply_prepare_indeed_halted', listing_id: listing.id });
