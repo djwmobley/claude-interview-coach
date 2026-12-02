@@ -68,8 +68,7 @@
         "www.linkedin.com"
       ],
       "pathPatterns": [
-        "^/jobs/search/?(\\?|$)",
-        "^/jobs/search-results/?(\\?|$)",
+        "^/jobs-guest/jobs/api/seeMoreJobPostings/search/?(\\?|$)",
         "^/jobs/view/\\d+/?(\\?|$)",
         "^/voyager/api/jobs/jobPostings/\\d+/?$",
         "^/jobs-guest/jobs/api/jobPosting/\\d+/?$"

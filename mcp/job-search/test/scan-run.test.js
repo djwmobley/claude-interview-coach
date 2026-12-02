@@ -658,7 +658,7 @@ describe('runScan persisted', () => {
           // The fake page has no context()/setExtraHTTPHeaders, so cap.fetchAuthedJson's cookie read
           // fails closed to 'missing' and source A is skipped entirely (covered separately by the
           // capability-level tests); this test is purely about source B's own error classification.
-          if (String(url).includes('/jobs-guest/')) throw new Error('page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at ' + url);
+          if (String(url).includes('/jobs-guest/jobs/api/jobPosting/')) throw new Error('page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at ' + url);
           return realGoto(url);
         };
         return page;
@@ -725,8 +725,13 @@ describe('runScan persisted', () => {
       assert.equal(r.stats.new, 2, JSON.stringify(r.stats));
 
       const gotos = events.filter((e) => e.t === 'goto');
-      assert.equal(gotos.length, 3, `expected 1 list-page nav (one keyword term) + 2 detail navs, got ${JSON.stringify(events)}`);
+      // The guest list pages while a page has li: page 2 serves the same fake cards, the repeat guard ends the query.
+      assert.equal(gotos.length, 4, `expected 2 list-page navs (page 2 is the repeat) + 2 detail navs, got ${JSON.stringify(events)}`);
       assert.equal(events[0].t, 'goto', 'no wait before the very first navigation ever on this key');
+      const listGap = events.slice(1, events.indexOf(gotos[1])).filter((e) => e.t === 'sleep');
+      assert.equal(listGap.length, 1);
+      assert.ok(listGap[0].ms >= 6000 && listGap[0].ms <= 12000, `list-pass gap ${listGap[0].ms}ms outside delayMs [6000,12000]`);
+      gotos.shift();
       const idx = (/** @type {any} */ e) => events.indexOf(e);
       const gapBetween = (/** @type {any} */ a, /** @type {any} */ b) => events.slice(idx(a) + 1, idx(b)).filter((e) => e.t === 'sleep');
 
@@ -767,7 +772,7 @@ describe('runScan persisted', () => {
         const page = await realAttach();
         const realGoto = page.goto.bind(page);
         page.goto = async (/** @type {string} */ url) => {
-          if (String(url).includes('/jobs-guest/')) guestNavCount++;
+          if (String(url).includes('/jobs-guest/jobs/api/jobPosting/')) guestNavCount++;
           return realGoto(url);
         };
         return page;

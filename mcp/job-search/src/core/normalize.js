@@ -355,6 +355,18 @@ export function sourceForHost(host) {
 const INVALID = Object.freeze({ url_normalized: null, external_id: null, kind: /** @type {UrlKind} */ ('invalid'), source: 'manual' });
 
 /**
+ * The one LinkedIn job-id rule: the id is the final 6+ digit run of a /jobs/view/[<slug>-]<id>[/] pathname
+ * (compared case-insensitively). Shared by normalizeUrl and the LinkedIn guest-search adapter so a guest card
+ * and an alert-mail link to one job always produce the same id.
+ * @param {string} pathname
+ * @returns {string|null}
+ */
+export function linkedinViewId(pathname) {
+  const m = /^\/jobs\/view\/(?:[^/]*?-)?(\d{6,})\/?$/.exec(String(pathname).toLowerCase());
+  return m ? m[1] : null;
+}
+
+/**
  * @param {unknown} input
  * @param {NormalizeOptions} [opts]
  * @returns {NormalizedUrl}
@@ -390,10 +402,8 @@ export function normalizeUrl(input, opts) {
 
   // ---- LinkedIn
   if (hostIs(host, 'linkedin.com')) {
-    let id = null;
-    const m = /^\/jobs\/view\/(?:[^/]*?-)?(\d{6,})\/?$/.exec(lpath);
-    if (m) id = m[1];
-    else {
+    let id = linkedinViewId(path);
+    if (!id) {
       const cj = params.get('currentJobId');
       if (cj && /^\d{6,}$/.test(cj)) id = cj;
     }

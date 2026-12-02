@@ -9,7 +9,7 @@ import { loadConfig } from '../src/core/config.js';
 
 const reg = registryFrom([
   { source: 'greenhouse', domains: ['boards-api.greenhouse.io', 'boards.greenhouse.io'], pathPatterns: ['^/v1/boards/[a-z0-9-]+/jobs(/\\d+)?(\\?|$)', '^/[a-z0-9-]+/jobs/\\d+/?(\\?|$)'] },
-  { source: 'linkedin', domains: ['linkedin.com', 'www.linkedin.com'], pathPatterns: ['^/jobs/search/?(\\?|$)', '^/jobs/search-results/?(\\?|$)', '^/jobs/view/\\d+/?(\\?|$)', '^/voyager/api/jobs/jobPostings/\\d+/?$', '^/jobs-guest/jobs/api/jobPosting/\\d+/?$'] },
+  { source: 'linkedin', domains: ['linkedin.com', 'www.linkedin.com'], pathPatterns: ['^/jobs-guest/jobs/api/seeMoreJobPostings/search/?(\\?|$)', '^/jobs/view/\\d+/?(\\?|$)', '^/voyager/api/jobs/jobPostings/\\d+/?$', '^/jobs-guest/jobs/api/jobPosting/\\d+/?$'] },
   { source: 'workday', domains: ['myworkdayjobs.com'], pathPatterns: ['^/wday/cxs/[a-z0-9_-]+/[a-z0-9_-]+/jobs(\\?|$)'] },
   { source: 'exec:east57th', domains: ['east57th.com', 'www.east57th.com'], pathPatterns: ['^/opportunities(/.*)?$'] },
 ], ['insecure.example']);
@@ -262,11 +262,11 @@ describe('guardedFetch redirects', () => {
   });
 });
 
-describe('linkedin search-results path', () => {
-  for (const u of ['https://www.linkedin.com/jobs/search-results', 'https://www.linkedin.com/jobs/search-results/', 'https://www.linkedin.com/jobs/search-results/?keywords=CTO&start=25', 'https://www.linkedin.com/jobs/search-results?keywords=CTO']) {
+describe('linkedin guest search path', () => {
+  for (const u of ['https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search', 'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search/', 'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=CTO&start=25']) {
     test(`accepts ${u}`, () => assert.equal(classifyUrl(u, reg).allowed, true));
   }
-  for (const u of ['https://www.linkedin.com/jobs/search-resultsX', 'https://www.linkedin.com/jobs/search-results/x', 'https://www.linkedin.com/jobs/search-results.json']) {
+  for (const u of ['https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/searchX', 'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search/x', 'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search.json', 'https://www.linkedin.com/jobs/search/?keywords=CTO', 'https://www.linkedin.com/jobs/search-results/?keywords=CTO']) {
     test(`rejects ${u}`, () => assert.equal(classifyUrl(u, reg).allowed, false));
   }
   test('refusal details carry the truncated path and no query', async () => {

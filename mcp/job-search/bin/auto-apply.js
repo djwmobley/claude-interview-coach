@@ -472,7 +472,7 @@ export async function runPrepare(client, config, opts) {
   const rand = opts.rand ?? Math.random;
   const indeedDelay = config.adapters?.adapters?.indeed?.delayMs;
   const [indeedDelayLo, indeedDelayHi] = Array.isArray(indeedDelay) && indeedDelay.length === 2 ? indeedDelay : [4000, 9000];
-  const reserve =opts.reserveBudget ?? reserveBudget;
+  const reserve = opts.reserveBudget ?? reserveBudget;
   const remaining = opts.remainingBudget ?? remainingBudget;
   const prepareLinkedIn = opts.prepareLinkedIn ?? prepareLinkedInListing;
   let breakerChecked = false;

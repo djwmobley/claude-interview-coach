@@ -146,7 +146,7 @@ describe('scan-run.js fit sweep share cap (fix/detail-fit-sweep spec S2)', () =>
         const page = await realAttach();
         const realGoto = page.goto.bind(page);
         page.goto = async (/** @type {string} */ url) => {
-          if (String(url).includes('/jobs-guest/')) guestNavCount++;
+          if (String(url).includes('/jobs-guest/jobs/api/jobPosting/')) guestNavCount++;
           return realGoto(url);
         };
         return page;
