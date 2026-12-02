@@ -109,6 +109,23 @@ export const WORKDAY_RULES = deepFreeze({
      */
     rowSelector: '[data-automation-id="promptOption"], [role="option"]',
     categorySignalSelector: '.wd-icon-chevron-right-small, .wd-icon-chevron-right, [data-automation-id*="chevron" i]',
+    /**
+     * The "How Did You Hear About Us?" source field is browsed, never searched (live SailPoint probe
+     * 2026-12-02): click the list icon, read the document-level popup, pick a category, then a leaf. Every
+     * read is scoped to this field container (an unscoped pill selector also matches the phone field).
+     */
+    source: {
+      fieldSelector: '[data-automation-id="formField-source"]',
+      iconSelector: '[data-automation-id="promptIcon"]',
+      popupSelector: '[data-automation-id="activeListContainer"]',
+      itemSelector: '[data-automation-id="menuItem"]',
+      optionSelector: '[data-automation-id="promptOption"]',
+      typeSelector: '[data-automation-id="promptLeafNode"]',
+      typeAttribute: 'data-uxi-multiselectlistitem-type',
+      categoryType: '2',
+      pillSelector: '[data-automation-id="selectedItem"]',
+      removeSelector: '[data-automation-id="DELETE_charm"]',
+    },
   },
   /** Drop unlabeled, invisible helper inputs inside prompt widgets (live 2026-10-05 probe). */
   skipUnlabeledHidden: true,
@@ -163,6 +180,9 @@ export const WORKDAY_LABEL_POLICY = {
   },
 };
 
+/** Closed list: normalized category labels that mean "job board" in the source picker. */
+export const JOB_BOARD_CATEGORY_ALIASES = Object.freeze(['job board', 'job boards', 'job posting site', 'job posting sites', 'online job board']);
+
 export const WORKDAY_PROMPT = [
   'You are filling ONE Workday application through the assisted_apply tool. It is the only tool you have.',
   'Loop: call assisted_apply with action "snapshot". For every field ref in the current step call action "answer" with that ref (the server picks every value; you never supply one).',
@@ -193,6 +213,8 @@ export const WORKDAY_PROFILE = deepFreeze({
   parkUnsupportedRequired: true,
   /** A multiselect search box is filled by the server from a single bank value (src/apply/assisted/multiselect.js). */
   multiselectSearch: true,
+  /** The source multiselect is browsed by category (source-browse.js); this closed list names the category. */
+  sourceBrowse: { categoryAliases: JOB_BOARD_CATEGORY_ALIASES },
   /**
    * A field the SITE already filled (resume parse, saved draft, tenant default such as Country) that is
    * NOT in a sensitive class and has no bank answer is left as it is and listed on the card (clause 10)

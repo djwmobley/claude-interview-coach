@@ -678,6 +678,64 @@ function pageMain(req, G) {
       HTMLElement.prototype.click.call(cats[0].el);
       return { ok: true, expanded: cats[0].text };
     }
+    case 'ms_src_open':
+    case 'ms_src_pills':
+    case 'ms_src_rows':
+    case 'ms_src_scroll':
+    case 'ms_src_click':
+    case 'ms_src_remove': {
+      // Workday "source" multiselect, browsed (never searched): every op is scoped to the source field's own
+      // container (a pill selector unscoped also matches the phone field) and the document-level popup.
+      const B = R && R.multiselect && typeof R.multiselect.source === 'object' ? R.multiselect.source : null;
+      if (!B) return { ok: false, reason: 'no_source_rule' };
+      const r = resolveRef(dialog, req.ref);
+      if (!r.el) return { ok: false, reason: r.reason };
+      const ms = multiselectOf(r.el);
+      const field = ms ? ms.closest(B.fieldSelector) : null;
+      if (!field) return { ok: false, reason: 'not_source_field' };
+      const pills = Array.from(field.querySelectorAll(B.pillSelector)).filter(isVisible);
+      if (req.op === 'ms_src_open') {
+        const icon = field.querySelector(B.iconSelector);
+        if (!icon || !isVisible(icon)) return { ok: false, reason: 'no_icon' };
+        HTMLElement.prototype.click.call(icon);
+        return { ok: true };
+      }
+      if (req.op === 'ms_src_pills') return { ok: true, pills: pills.map((x) => clip(textContentOf(x), 200)) };
+      if (req.op === 'ms_src_remove') {
+        const rm = pills.length > 0 ? pills[0].querySelector(B.removeSelector) : null;
+        if (!rm) return { ok: pills.length === 0, reason: pills.length === 0 ? undefined : 'no_remove', pills: pills.length };
+        HTMLElement.prototype.click.call(rm);
+        return { ok: true, pills: pills.length };
+      }
+      const popups = Array.from(document.querySelectorAll(B.popupSelector)).filter(isVisible);
+      if (popups.length !== 1) return { ok: false, reason: popups.length === 0 ? 'no_popup' : 'popup_ambiguous' };
+      const popup = popups[0];
+      const sc = [popup, ...Array.from(popup.querySelectorAll('*'))].find((e) => e.scrollHeight > e.clientHeight + 1) || popup;
+      if (req.op === 'ms_src_scroll') {
+        sc.scrollTop = Math.max(0, Number(req.value) || 0);
+        return { ok: true, top: sc.scrollTop };
+      }
+      const items = Array.from(popup.querySelectorAll(B.itemSelector)).filter(isVisible).map((el) => {
+        const opt = el.querySelector(B.optionSelector);
+        const label = clip((opt && opt.getAttribute('data-automation-label')) || textContentOf(el), 300);
+        const typed = el.matches(B.typeSelector) ? el : el.querySelector(B.typeSelector);
+        const t = typed ? typed.getAttribute(B.typeAttribute) : null;
+        const chev = typeof R.multiselect.categorySignalSelector === 'string' && R.multiselect.categorySignalSelector ? Boolean(el.matches(R.multiselect.categorySignalSelector) || el.querySelector(R.multiselect.categorySignalSelector)) : false;
+        return { el, text: label, kind: t === B.categoryType || (t === null && chev) ? 'category' : 'leaf' };
+      });
+      if (req.op === 'ms_src_rows') {
+        return {
+          ok: true, rows: items.map((x) => ({ text: x.text, kind: x.kind })), pills: pills.map((x) => clip(textContentOf(x), 200)),
+          scroll: { top: sc.scrollTop, height: sc.scrollHeight, client: sc.clientHeight },
+        };
+      }
+      const want = G.normalizeName(String(req.optionText ?? ''));
+      const wantKind = req.rowKind === 'category' ? 'category' : 'leaf';
+      const hits = want ? items.filter((x) => x.kind === wantKind && G.normalizeName(x.text) === want) : [];
+      if (hits.length !== 1) return { ok: false, reason: hits.length === 0 ? 'no_exact_option' : 'ambiguous_option' };
+      HTMLElement.prototype.click.call(hits[0].el);
+      return { ok: true, clicked: hits[0].text };
+    }
     case 'ms_query': {
       // Multiselect search box (multiselect.js): clear the input, then type the query. Refused when any
       // pill is already present (the caller parks first; this is the in-page backstop).
@@ -1203,6 +1261,106 @@ export function createAssistedDriver(deps) {
     async msClick(ref, text, rowKind) {
       await pace();
       return call({ op: 'ms_click', ref, optionText: text, rowKind });
+    },
+    /**
+     * Workday source multiselect, browse seam (source-browse.js): open the list, read every top-level or
+     * expanded row (scrolling the virtualized list), click one row, read the pills, remove a pill.
+     * @param {string} ref
+     */
+    async msSrcOpen(ref) {
+      await pace();
+      return call({ op: 'ms_src_open', ref });
+    },
+    /**
+     * All rows currently reachable in the popup: polled until a non-empty list reads the same twice, then
+     * scrolled in client-height steps (bounded) and merged in order. Pills are the field's own.
+     * @param {string} ref
+     * @returns {Promise<{ ok: boolean, reason?: string, rows?: Array<{ text: string, kind: string }>, pills?: string[] }>}
+     */
+    async msSrcRows(ref) {
+      let prev = '';
+      let cur = /** @type {any} */ ({ ok: true, rows: [], pills: [], scroll: { top: 0, height: 0, client: 0 } });
+      for (let i = 0; i < POLL_TRIES; i++) {
+        const r = await call({ op: 'ms_src_rows', ref });
+        if (!r.ok) {
+          if (r.reason === 'no_popup') { await sleep(POLL_MS); continue; }
+          return { ok: false, reason: r.reason };
+        }
+        cur = r;
+        const sig = JSON.stringify(r.rows);
+        if (r.rows.length > 0 && sig === prev) break;
+        prev = sig;
+        await sleep(POLL_MS);
+      }
+      /** @type {Array<{ text: string, kind: string }>} */
+      const rows = [];
+      const add = (/** @type {any[]} */ rs) => { for (const x of rs) if (!rows.some((y) => y.text === x.text && y.kind === x.kind)) rows.push({ text: x.text, kind: x.kind }); };
+      add(cur.rows);
+      const step = Math.max(1, cur.scroll.client);
+      let top = 0;
+      for (let i = 0; i < 30 && top + step < cur.scroll.height; i++) {
+        top += step;
+        const s = await call({ op: 'ms_src_scroll', ref, value: top });
+        if (!s.ok) break;
+        await sleep(POLL_MS);
+        const r = await call({ op: 'ms_src_rows', ref });
+        if (!r.ok) break;
+        add(r.rows);
+        cur = r;
+      }
+      if (top > 0) await call({ op: 'ms_src_scroll', ref, value: 0 });
+      const last = await call({ op: 'ms_src_rows', ref });
+      return { ok: true, rows, pills: last.ok ? last.pills : cur.pills };
+    },
+    /**
+     * Click one row by exact text and kind, scrolling the popup until it renders (bounded).
+     * @param {string} ref @param {string} text @param {'leaf'|'category'} rowKind
+     */
+    async msSrcClick(ref, text, rowKind) {
+      await pace();
+      let r = await call({ op: 'ms_src_click', ref, optionText: text, rowKind });
+      if (r.ok || r.reason !== 'no_exact_option') return r;
+      const base = await call({ op: 'ms_src_rows', ref });
+      if (!base.ok) return r;
+      const step = Math.max(1, base.scroll.client);
+      for (let top = step, i = 0; i < 30 && top - step < base.scroll.height; top += step, i++) {
+        const s = await call({ op: 'ms_src_scroll', ref, value: top });
+        if (!s.ok) break;
+        await sleep(POLL_MS);
+        r = await call({ op: 'ms_src_click', ref, optionText: text, rowKind });
+        if (r.ok || r.reason !== 'no_exact_option') return r;
+      }
+      return r;
+    },
+    /**
+     * The field's pills, polled briefly (bounded) so a click's pill has time to render; returns whatever
+     * is there after the bound (zero pills is a valid answer).
+     * @param {string} ref
+     */
+    async msSrcPills(ref) {
+      let last = /** @type {string[]} */ ([]);
+      for (let i = 0; i < 5; i++) {
+        const x = await call({ op: 'ms_src_pills', ref });
+        if (!x.ok) return { ok: false, reason: x.reason };
+        last = x.pills;
+        if (last.length > 0) break;
+        await sleep(POLL_MS);
+      }
+      return { ok: true, pills: last };
+    },
+    /**
+     * Remove every pill in the source field via its DELETE_charm, then verify zero remain (bounded).
+     * @param {string} ref
+     */
+    async msSrcRemovePills(ref) {
+      for (let i = 0; i < 4; i++) {
+        const r = await call({ op: 'ms_src_remove', ref });
+        if (!r.ok) return { ok: false, reason: r.reason };
+        if (r.pills === 0) return { ok: true };
+        await sleep(POLL_MS);
+      }
+      const r = await call({ op: 'ms_src_remove', ref });
+      return r.ok && r.pills === 0 ? { ok: true } : { ok: false, reason: 'pill_not_removed' };
     },
     /**
      * The visible selected pills of a multiselect, polled until at least one shows (bounded).

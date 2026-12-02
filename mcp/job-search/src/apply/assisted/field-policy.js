@@ -59,20 +59,21 @@ export function sanitizeOptions(raw, profile) {
 
 /**
  * The pending_question fields a parked choice field carries (spec F4), from a lease's park record:
- * `options` (re-sanitized), `field_kind`, and `options_dropped` when any were dropped along the way. An
- * empty object when no option survives, so a text question's pending_question is unchanged.
+ * `options` (re-sanitized), `field_kind` (always, null when the park has no kind), and `options_dropped`
+ * when any were dropped along the way. Without a surviving option only `field_kind` is emitted.
  * @param {any} park
  * @param {any} profile
- * @returns {{ options?: string[], field_kind?: string|null, options_dropped?: number }}
+ * @returns {{ options?: string[], field_kind: string|null, options_dropped?: number }}
  */
 export function pendingOptionFields(park, profile) {
   const pk = park && typeof park === 'object' ? park : {};
-  if (!Array.isArray(pk.options) || pk.options.length === 0) return {};
+  const fieldKind = typeof pk.kind === 'string' ? pk.kind : null;
+  if (!Array.isArray(pk.options) || pk.options.length === 0) return { field_kind: fieldKind };
   const s = sanitizeOptions(pk.options, profile);
-  if (s.options.length === 0) return {};
+  if (s.options.length === 0) return { field_kind: fieldKind };
   const priorDropped = Number.isInteger(pk.options_dropped) && pk.options_dropped > 0 ? pk.options_dropped : 0;
   const dropped = priorDropped + s.dropped;
-  return { options: s.options, field_kind: typeof pk.kind === 'string' ? pk.kind : null, ...(dropped > 0 ? { options_dropped: dropped } : {}) };
+  return { options: s.options, field_kind: fieldKind, ...(dropped > 0 ? { options_dropped: dropped } : {}) };
 }
 
 /** @param {any} spec @returns {RegExp|null|undefined} undefined when absent, null when unusable */
