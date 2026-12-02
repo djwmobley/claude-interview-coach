@@ -39,14 +39,14 @@ const page = (scriptText, body = '') => `<html><head><script>${scriptText}</scri
 describe('indeedApplyState: one fixture per kind', () => {
   test('company_site from the script text: applyStartTrackingHref is unescaped (\\/ and \\u0026) and its query kept', () => {
     installHtml(fixture('company-site.html'));
-    assert.deepEqual(indeedApplyState(), {
+    assert.deepEqual(indeedApplyState('abc123'), {
       kind: 'company_site', applyStartUrl: 'https://www.indeed.com/applystart?jk=abc123&from=vj&tk=1abc', href: null, easyApplyOnly: false,
     });
   });
-  test('company_site from the viewjob-apply anchor alone: applyStartUrl comes from the anchor', () => {
+  test('company_site from the viewjob-apply anchor alone: no tracking URL in the script, so applyStartUrl is null', () => {
     installHtml(fixture('company-site-anchor-only.html'));
-    assert.deepEqual(indeedApplyState(), {
-      kind: 'company_site', applyStartUrl: 'https://www.indeed.com/applystart?jk=def456&from=vj', href: null, easyApplyOnly: false,
+    assert.deepEqual(indeedApplyState('def456'), {
+      kind: 'company_site', applyStartUrl: null, href: null, easyApplyOnly: false,
     });
   });
   test('indeed_apply: indeedApplyBaseUrl on apply.indeed.com and no applyStartTrackingHref; the ONLY easyApplyOnly kind', () => {
@@ -84,7 +84,8 @@ describe('indeedApplyState: the classification is total and fails to unknown', (
     }
   });
   test('the host is compared lowercase', () => {
-    const r = kindOf(page('var d = {"applyStartTrackingHref":"https:\\/\\/WWW.Indeed.COM\\/applystart?jk=1"};'));
+    installHtml(page('var d = {"applyStartTrackingHref":"https:\\/\\/WWW.Indeed.COM\\/applystart?jk=1"};'));
+    const r = indeedApplyState('1');
     assert.equal(r.kind, 'company_site');
     assert.equal(r.applyStartUrl, 'https://www.indeed.com/applystart?jk=1');
   });
@@ -133,6 +134,6 @@ describe('indeedApplyState: the classification is total and fails to unknown', (
     assert.equal(EXTRACTORS.indeedApplyState, indeedApplyState);
     const src = indeedApplyState.toString();
     assert.doesNotMatch(src, /\b(MAX_SCRIPT_CHARS_GLOBAL|EXTRACTORS|classifyUrl|hostMatches)\b/);
-    assert.match(src, /^function indeedApplyState\(\)/);
+    assert.match(src, /^function indeedApplyState\(listingJk\)/);
   });
 });

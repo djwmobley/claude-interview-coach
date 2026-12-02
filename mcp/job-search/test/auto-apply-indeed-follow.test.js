@@ -56,18 +56,21 @@ function fakeBrowser(o = {}) {
   const log = [];
   /** @type {any[]} */
   const raw = [];
+  /** @type {any[]} */
+  const args = [];
   let current = '';
   const cap = {
     async goto(/** @type {string} */ u) { current = u; log.push(`goto:${u}`); return { status: 200, url: u, cfMitigated: null }; },
-    async readJson(/** @type {string} */ name) {
+    async readJson(/** @type {string} */ name, /** @type {any} */ arg) {
       log.push(`read:${name}`);
+      if (name === 'indeedApplyState') args.push(arg);
       if (name === 'indeedChallengeProbe') return o.challengeOn && o.challengeOn.includes(current) ? { challengeCloudflare: true } : { bodyText: 'A normal job page. '.repeat(10) };
       if (name === 'indeedApplyState') return (o.perUrl && o.perUrl[current]) ?? o.state ?? { kind: 'unknown', applyStartUrl: null, href: null, easyApplyOnly: false };
       throw new Error(`unexpected ${name}`);
     },
   };
   return {
-    log, raw,
+    log, raw, args,
     browser: {
       cap: {}, capFor: (/** @type {string} */ s) => { log.push(`capFor:${s}`); return cap; },
       probeSession: { page: { gotoRaw: async (/** @type {string} */ u, /** @type {number} */ t) => { log.push('gotoRaw'); raw.push({ u, t }); return { finalUrl: o.finalUrl ?? ATS, hops: [] }; } }, session: {} },
@@ -254,5 +257,43 @@ describe('runPrepare: pacing, caps, dry run', () => {
     assert.equal(stats.attempted, 1);
     assert.equal(stats.indeedHalt, null);
     assert.equal(client.updates().length, 1);
+  });
+});
+
+describe('runPrepare: expired Indeed postings and the kind summary', () => {
+  const EXPIRED = { kind: 'expired', applyStartUrl: null, href: null, easyApplyOnly: false };
+  test('expired sets expired_at and the probe attempt, never easy-only, and skips persisting an apply target', async () => {
+    const client = fakeClient([row(1)]);
+    const { browser, raw } = fakeBrowser({ state: EXPIRED });
+    const { stats } = await prepare(client, config(), browser);
+    const ups = client.updates();
+    assert.equal(ups.length, 1, 'only the expiry update, no apply-target persist');
+    assert.match(ups[0].text, /expired_at = coalesce\(expired_at, \$2\)/);
+    assert.match(ups[0].text, /apply_easy_only = false/);
+    assert.match(ups[0].text, /apply_probed_at = \$2/);
+    assert.match(ups[0].text, /probe_attempts = probe_attempts \+ 1/);
+    assert.equal(ups[0].params[0], 1);
+    assert.equal(raw.length, 0);
+    assert.equal(stats.attempted, 1);
+    assert.equal(stats.skipped, 0);
+  });
+  test('the listing jk reaches the page extractor', async () => {
+    const client = fakeClient([row(7)]);
+    const { browser, args } = fakeBrowser({ state: EXPIRED });
+    await prepare(client, config(), browser);
+    assert.deepEqual(args, ['k7']);
+  });
+  test('indeedKinds counts per kind and per outcome', async () => {
+    const client = fakeClient([row(1), row(2), row(3)]);
+    const { browser } = fakeBrowser({ perUrl: {
+      'https://www.indeed.com/viewjob?jk=k1': EXPIRED,
+      'https://www.indeed.com/viewjob?jk=k2': COMPANY,
+      'https://www.indeed.com/viewjob?jk=k3': { kind: 'unknown', applyStartUrl: null, href: null, easyApplyOnly: false },
+    } });
+    const { stats } = await prepare(client, config(), browser);
+    assert.deepEqual(stats.indeedKinds, {
+      kinds: { expired: 1, company_site: 1, unknown: 1 },
+      outcomes: { expired: 1, external: 1, none: 1 },
+    });
   });
 });
