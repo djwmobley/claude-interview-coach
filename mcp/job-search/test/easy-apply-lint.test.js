@@ -53,6 +53,7 @@ const FLOW_FILES = [
   path.join('apply', 'assisted', 'guard.js'),
   path.join('apply', 'assisted', 'handoff.js'),
   path.join('apply', 'assisted', 'multiselect.js'),
+  path.join('apply', 'assisted', 'source-browse.js'),
   path.join('apply', 'assisted', 'runner.js'),
   path.join('apply', 'assisted', 'profiles', 'index.js'),
   path.join('apply', 'assisted', 'profiles', 'linkedin.js'),

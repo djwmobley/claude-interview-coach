@@ -1,0 +1,79 @@
+// @ts-check
+/**
+ * Assisted apply: the Workday "How Did You Hear About Us?" source multiselect, BROWSED (never searched).
+ * Pure orchestration over a driver seam (msSrcOpen, msSrcRows, msSrcClick, msSrcPills, msSrcRemovePills).
+ *
+ * Choose the job board first, then the leaf:
+ *   1. open the list; read the top-level rows;
+ *   2. exactly one category whose normalizeText is in the closed alias list, else park;
+ *   3. click it. It normally expands; a pill appearing means it was SELECTED, so the pill is removed,
+ *      zero pills verified, and the field parks (category_selected);
+ *   4. among the leaves, exactly one whose normalizeText equals the listing board, or whose text after the
+ *      LAST " - " does ("Posting Site - Indeed"); zero or several park. The category is already fixed, so no
+ *      cross-category risk;
+ *   5. click the leaf; the pills must be exactly {leaf label}, else remove them, verify zero, and park.
+ * Every park carries the visible labels seen (the caller caps them), so the dashboard can offer them.
+ */
+import { normalizeText } from '../answers.js';
+
+/**
+ * @typedef {{ ok: true, picked: string } | { ok: false, reason: string, labels: string[] }} SourceBrowseResult
+ */
+
+/**
+ * @param {{ driver: any, ref: string, board: string|null, aliases: readonly string[] }} o
+ * @returns {Promise<SourceBrowseResult>}
+ */
+export async function fillSourceBrowse({ driver, ref, board, aliases }) {
+  /** @type {Set<string>} */
+  const seen = new Set();
+  const park = (/** @type {string} */ reason) => /** @type {SourceBrowseResult} */ ({ ok: false, reason, labels: [...seen] });
+  const note = (/** @type {Array<{ text: string }>} */ rows) => { for (const r of rows) if (r.text) seen.add(r.text); };
+  const clean = async (/** @type {string} */ reason) => {
+    const rm = await driver.msSrcRemovePills(ref);
+    return park(rm.ok ? reason : 'pill_cleanup_failed');
+  };
+
+  const opened = await driver.msSrcOpen(ref);
+  if (!opened.ok) return park(opened.reason ?? 'open_failed');
+  const top = await driver.msSrcRows(ref);
+  if (!top.ok) return park(top.reason ?? 'rows_failed');
+  note(top.rows);
+  if ((top.pills ?? []).length > 0) return park('prefilled_pill');
+
+  const allowed = new Set(aliases.map((a) => normalizeText(a)));
+  const cats = top.rows.filter((/** @type {any} */ r) => r.kind === 'category' && allowed.has(normalizeText(r.text)));
+  if (cats.length === 0) return park('no_job_board_category');
+  if (cats.length > 1) return park('ambiguous_category');
+  const cat = cats[0].text;
+
+  const ex = await driver.msSrcClick(ref, cat, 'category');
+  if (!ex.ok) return park(ex.reason ?? 'expand_failed');
+  const afterCat = await driver.msSrcPills(ref);
+  if (!afterCat.ok) return park(afterCat.reason ?? 'pills_failed');
+  if ((afterCat.pills ?? []).length > 0) return clean('category_selected');
+
+  const inner = await driver.msSrcRows(ref);
+  if (!inner.ok) return park(inner.reason ?? 'rows_failed');
+  const leaves = inner.rows.filter((/** @type {any} */ r) => r.kind === 'leaf');
+  note(leaves);
+
+  const nb = normalizeText(board ?? '');
+  const hits = nb ? leaves.filter((/** @type {any} */ r) => {
+    const t = String(r.text);
+    const i = t.lastIndexOf(' - ');
+    return normalizeText(t) === nb || (i >= 0 && normalizeText(t.slice(i + 3)) === nb);
+  }) : [];
+  if (hits.length === 0) return park('no_exact_option');
+  if (hits.length > 1) return park('ambiguous_option');
+  const leaf = hits[0].text;
+
+  const c = await driver.msSrcClick(ref, leaf, 'leaf');
+  if (!c.ok) return park(c.reason ?? 'click_failed');
+  const pr = await driver.msSrcPills(ref);
+  if (!pr.ok) return park(pr.reason ?? 'pills_failed');
+  const pills = (pr.pills ?? []).map((/** @type {string} */ p) => normalizeText(p));
+  if (pills.length === 0) return park('readback_mismatch');
+  if (pills.length !== 1 || pills[0] !== normalizeText(leaf)) return clean('multiselect_extra_pill');
+  return { ok: true, picked: leaf };
+}

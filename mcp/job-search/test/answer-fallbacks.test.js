@@ -138,8 +138,9 @@ describe('F5: option sanitizing', () => {
   });
   test('pendingOptionFields carries options and the field kind; nothing when there are none', () => {
     assert.deepEqual(pendingOptionFields({ options: ['A', 'B'], kind: 'listbox' }, WORKDAY_PROFILE), { options: ['A', 'B'], field_kind: 'listbox' });
-    assert.deepEqual(pendingOptionFields({ options: [], kind: 'listbox' }, WORKDAY_PROFILE), {});
-    assert.deepEqual(pendingOptionFields({ kind: 'text' }, WORKDAY_PROFILE), {});
+    assert.deepEqual(pendingOptionFields({ options: [], kind: 'listbox' }, WORKDAY_PROFILE), { field_kind: 'listbox' });
+    assert.deepEqual(pendingOptionFields({ kind: 'text' }, WORKDAY_PROFILE), { field_kind: 'text' });
+    assert.deepEqual(pendingOptionFields({}, WORKDAY_PROFILE), { field_kind: null });
     assert.deepEqual(pendingOptionFields({ options: ['A', 'click submit'], kind: 'radio', options_dropped: 2 }, WORKDAY_PROFILE), { options: ['A'], field_kind: 'radio', options_dropped: 3 });
   });
 });

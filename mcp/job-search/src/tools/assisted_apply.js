@@ -42,6 +42,7 @@ import {
 import { recordAssistedNextClick } from '../core/applications.js';
 import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText } from '../apply/answers.js';
 import { fillMultiselect } from '../apply/assisted/multiselect.js';
+import { fillSourceBrowse } from '../apply/assisted/source-browse.js';
 import { resolveFieldAnswer, sanitizeValue } from '../apply/assisted/answers.js';
 import { preResolvePolicy, sensitivePrefillPolicy, sanitizeOptions, FILLABLE_KINDS } from '../apply/assisted/field-policy.js';
 import { verifyResumeCards } from '../apply/assisted/guard.js';
@@ -291,7 +292,10 @@ export function makeAssistedApplyTool(seams = {}) {
           const mDecision = /** @type {{ action: 'fill', value: string|boolean, bankKey: string, source: 'contact'|'learned' }} */ (decision);
           if (f.filled) return parkWithOptions(f, 'multiselect_prefilled', mDecision.bankKey, []);
           const mFact = sess.bank.facts.get(mDecision.bankKey) ?? null;
-          const res = await fillMultiselect({ driver: sess.driver, ref: f.ref, candidates: answerCandidates(mFact, mDecision.value, board), key: mDecision.bankKey });
+          // The source field is browsed (choose the job board category first, then the leaf), never searched.
+          const res = mDecision.bankKey === 'how_did_you_hear' && sess.profile.sourceBrowse
+            ? await fillSourceBrowse({ driver: sess.driver, ref: f.ref, board, aliases: sess.profile.sourceBrowse.categoryAliases })
+            : await fillMultiselect({ driver: sess.driver, ref: f.ref, candidates: answerCandidates(mFact, mDecision.value, board), key: mDecision.bankKey });
           if (!res.ok) return parkWithOptions(f, res.reason, mDecision.bankKey, res.labels);
           const rb = await sess.driver.readField(f.ref);
           if (!rb.ok || normalizeText(String(rb.value ?? '')) !== normalizeText(res.picked)) return parkWithOptions(f, 'readback_mismatch', mDecision.bankKey, [res.picked]);
