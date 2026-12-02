@@ -40,7 +40,8 @@ import {
   ASSISTED_LEASE_ENV, validateLease, closeLease, updateLeaseState, tripBreaker,
 } from '../core/easy-apply-state.js';
 import { recordAssistedNextClick } from '../core/applications.js';
-import { parseAnswerBank } from '../apply/answers.js';
+import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText } from '../apply/answers.js';
+import { fillMultiselect } from '../apply/assisted/multiselect.js';
 import { resolveFieldAnswer, sanitizeValue } from '../apply/assisted/answers.js';
 import { preResolvePolicy, sensitivePrefillPolicy, sanitizeOptions, FILLABLE_KINDS } from '../apply/assisted/field-policy.js';
 import { verifyResumeCards } from '../apply/assisted/guard.js';
@@ -125,7 +126,7 @@ export function makeAssistedApplyTool(seams = {}) {
       const lease = await deps.withClient((c) => validateLease(c, leaseToken(), now()));
       let s = sessions.get(lease.id);
       if (!s) {
-        const app = await deps.withClient(async (c) => (await c.query('SELECT id, account_email, resume_doc_id, resume_hash, apply_url, ats_type FROM ic_job_applications WHERE id = $1', [lease.application_id])).rows[0]);
+        const app = await deps.withClient(async (c) => (await c.query('SELECT id, account_email, resume_doc_id, resume_hash, apply_url, ats_type, (SELECT l.source FROM ic_job_listings l WHERE l.id = ic_job_applications.listing_id) AS listing_source FROM ic_job_applications WHERE id = $1', [lease.application_id])).rows[0]);
         // Total: an application whose ats_type has no assisted profile never reaches a driver.
         const profile = profileForAts(app ? app.ats_type : null);
         if (!profile) {
@@ -233,11 +234,13 @@ export function makeAssistedApplyTool(seams = {}) {
           await persist();
           return { ok: true, result: 'leave', reason: 'prefilled_by_site' };
         }
-        if (!FORM_KINDS.includes(f.kind)) return { ok: false, code: 'VALIDATION', message: `ref is a ${f.kind} element, not a form field` };
-        const answerCtx = { bank: sess.bank, accountEmail: sess.app.account_email ?? null, contactLabels: sess.profile.contactLabels };
-        // A listbox's options exist only once it is open, so its value is first resolved as text; it is opened
-        // only when the server has a value to pick.
-        let decision = resolveFieldAnswer({ question: pol.question, kind: f.kind === 'listbox' ? 'text' : f.kind, required: f.required, options: f.options }, answerCtx);
+        const isMulti = f.kind === 'multiselect' && sess.profile.multiselectSearch === true;
+        if (!FORM_KINDS.includes(f.kind) && !isMulti) return { ok: false, code: 'VALIDATION', message: `ref is a ${f.kind} element, not a form field` };
+        const board = boardCandidate(sess.app.listing_source);
+        const answerCtx = { bank: sess.bank, accountEmail: sess.app.account_email ?? null, contactLabels: sess.profile.contactLabels, board };
+        // A listbox's (or multiselect's) options exist only once it is open or searched, so its value is first
+        // resolved as text; it is opened only when the server has a value to pick.
+        let decision = resolveFieldAnswer({ question: pol.question, kind: f.kind === 'listbox' || isMulti ? 'text' : f.kind, required: f.required, options: f.options }, answerCtx);
         const probeWant = decision.action === 'fill' ? (typeof decision.value === 'boolean' ? (decision.value ? 'checked' : '') : sanitizeValue(decision.value)) : '';
         // A5: a value the SITE prefilled in a sensitive class must equal the bank's, or park.
         const sp = sensitivePrefillPolicy({ question: f.question, kind: f.kind, filled: f.filled, value: f.value }, decision, probeWant, sess.profile);
@@ -269,6 +272,25 @@ export function makeAssistedApplyTool(seams = {}) {
           }
           return parkWithOptions(f, decision.reason, decision.bankKey, captured);
         }
+        if (isMulti) {
+          // Multiselect search box: single bank value only (a multi-value fact already parked above as
+          // unsupported_fact_type). A pill already present parks before anything is typed.
+          const mDecision = /** @type {{ action: 'fill', value: string|boolean, bankKey: string, source: 'contact'|'learned' }} */ (decision);
+          if (f.filled) return parkWithOptions(f, 'multiselect_prefilled', mDecision.bankKey, []);
+          const mFact = sess.bank.facts.get(mDecision.bankKey) ?? null;
+          const res = await fillMultiselect({ driver: sess.driver, ref: f.ref, candidates: answerCandidates(mFact, mDecision.value, board), key: mDecision.bankKey });
+          if (!res.ok) return parkWithOptions(f, res.reason, mDecision.bankKey, res.labels);
+          const rb = await sess.driver.readField(f.ref);
+          if (!rb.ok || normalizeText(String(rb.value ?? '')) !== normalizeText(res.picked)) return parkWithOptions(f, 'readback_mismatch', mDecision.bankKey, [res.picked]);
+          sess.ledger = sess.ledger.filter((/** @type {any} */ e) => !(e.step === snap.stepKey && e.ref === f.ref));
+          sess.ledger.push({
+            step: snap.stepKey, ref: f.ref, question: f.question, bank_key: mDecision.bankKey, value: String(rb.value), kind: f.kind, source: mDecision.source, verified: false,
+            ...(res.rank > 1 ? { fallback_used: true, fallback_rank: res.rank } : {}),
+          });
+          sess.visited.add(f.ref);
+          await persist();
+          return { ok: true, result: 'filled', bank_key: mDecision.bankKey };
+        }
         let listboxOpen = false;
         if (f.kind === 'listbox') {
           if (f.filled && collapse(f.value) === collapse(probeWant)) {
@@ -279,9 +301,26 @@ export function makeAssistedApplyTool(seams = {}) {
             listboxOpen = true;
             const lo = await sess.driver.listOptions();
             if (!lo.ok) return stop('fill_refused', { park: { question: f.question, reason: lo.reason, bank_key: decision.bankKey, kind: f.kind } });
+            const firstKey = decision.action === 'fill' ? decision.bankKey : null;
+            const firstValue = decision.action === 'fill' ? decision.value : null;
+            let seen = lo.options;
             decision = resolveFieldAnswer({ question: pol.question, kind: 'select', required: f.required, options: lo.options }, answerCtx);
+            // No leaf matched: expand the ONE category whose text exactly equals a candidate (one level
+            // only) and match its leaves. Nothing there -> park (the session ends, the popup is left).
+            if (decision.action === 'park' && decision.reason === 'no_exact_option' && firstKey && Array.isArray(lo.categories) && lo.categories.length > 0) {
+              const cands = answerCandidates(sess.bank.facts.get(firstKey) ?? null, firstValue, board);
+              const mc = matchCandidates(cands, lo.categories, firstKey);
+              if (mc.ok) {
+                const ex = await sess.driver.expandCategory(mc.selectedOption);
+                const lo2 = ex.ok ? await sess.driver.listOptions() : { ok: false };
+                if (lo2.ok) {
+                  seen = [...new Set([...seen, ...(lo2.options ?? [])])];
+                  decision = resolveFieldAnswer({ question: pol.question, kind: 'select', required: f.required, options: lo2.options ?? [] }, answerCtx);
+                }
+              }
+            }
             if (decision.action !== 'fill') {
-              return parkWithOptions(f, decision.reason, decision.action === 'park' ? decision.bankKey : null, lo.options);
+              return parkWithOptions(f, decision.reason, decision.action === 'park' ? decision.bankKey : null, seen);
             }
           }
         }

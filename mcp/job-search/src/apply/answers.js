@@ -473,11 +473,30 @@ export function candidateValues(fact) {
  * the enum fact's own value, otherwise `value` alone (a boolean's 'yes'/'no' token, a multiselect token).
  * @param {FactEntry|null|undefined} fact
  * @param {unknown} value
+ * @param {string|null} [board] the listing's board (boardCandidate), prepended for how_did_you_hear only
  * @returns {Array<{ value: unknown, rank: number }>}
  */
-export function answerCandidates(fact, value) {
-  if (fact && fact.type === 'enum' && Array.isArray(fact.fallbacks) && fact.fallbacks.length > 0 && value === fact.value) return candidateValues(fact);
-  return [{ value, rank: 1 }];
+export function answerCandidates(fact, value, board = null) {
+  /** @type {Array<{ value: unknown, rank: number }>} */
+  const base = fact && fact.type === 'enum' && Array.isArray(fact.fallbacks) && fact.fallbacks.length > 0 && value === fact.value ? candidateValues(fact) : [{ value, rank: 1 }];
+  // The listing's own job board (closed map, boardCandidate) leads the how_did_you_hear candidates.
+  if (fact && fact.key === 'how_did_you_hear' && typeof board === 'string' && board) return [{ value: board, rank: 1 }, ...base];
+  return base;
+}
+
+/**
+ * The only listing sources that name a board a "how did you hear about us" picker offers: a CLOSED map
+ * (keys compared after normalizeText); anything else is null and adds no candidate.
+ */
+const BOARD_BY_SOURCE = Object.freeze(/** @type {Record<string, string>} */ ({ linkedin: 'LinkedIn', indeed: 'Indeed' }));
+
+/**
+ * @param {unknown} source ic_job_listings.source
+ * @returns {string|null}
+ */
+export function boardCandidate(source) {
+  const k = normalizeText(typeof source === 'string' ? source : '');
+  return k && Object.prototype.hasOwnProperty.call(BOARD_BY_SOURCE, k) ? BOARD_BY_SOURCE[k] : null;
 }
 
 /**

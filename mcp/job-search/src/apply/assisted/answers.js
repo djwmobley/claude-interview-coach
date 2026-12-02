@@ -45,7 +45,7 @@ export function sanitizeValue(v) {
 
 /**
  * @param {{ question: string, kind: string, required: boolean, options: string[] }} field
- * @param {{ bank: import('../answers.js').AnswerBank, accountEmail: string|null, contactLabels?: Readonly<Record<string, string>> }} ctx
+ * @param {{ bank: import('../answers.js').AnswerBank, accountEmail: string|null, contactLabels?: Readonly<Record<string, string>>, board?: string|null }} ctx
  * @returns {FieldAnswer}
  */
 export function resolveFieldAnswer(field, ctx) {
@@ -68,7 +68,7 @@ export function resolveFieldAnswer(field, ctx) {
     let value = fact && typeof fact.value === 'string' && fact.value.trim() ? fact.value.trim() : null;
     if (!value && contactKey === 'email' && typeof ctx.accountEmail === 'string' && ctx.accountEmail.trim()) value = ctx.accountEmail.trim();
     if (!value) return required ? { action: 'park', reason: 'no_bank_fact', bankKey: contactKey } : { action: 'skip_optional', reason: 'no_bank_fact' };
-    return finishValue(contactKey, value, kind, options, 'contact', null, null);
+    return finishValue(contactKey, value, kind, options, 'contact', null, null, null);
   }
 
   const label = ctx.bank.labels.get(norm);
@@ -78,7 +78,7 @@ export function resolveFieldAnswer(field, ctx) {
   if (!fact || fact.value === undefined) return required ? { action: 'park', reason: 'no_bank_fact', bankKey: label.key } : { action: 'skip_optional', reason: 'no_bank_fact' };
   if (fact.type === 'multiselect') return { action: 'park', reason: 'unsupported_fact_type', bankKey: label.key };
   const resolved = fact.type === 'boolean' && label.polarity === 'invert' ? !fact.value : fact.value;
-  return finishValue(label.key, resolved, kind, options, 'learned', fact.type, fact);
+  return finishValue(label.key, resolved, kind, options, 'learned', fact.type, fact, ctx.board ?? null);
 }
 
 /**
@@ -89,9 +89,10 @@ export function resolveFieldAnswer(field, ctx) {
  * @param {'contact'|'learned'} source
  * @param {string|null} factType
  * @param {import('../answers.js').FactEntry|null} fact the bank fact (ranked fallbacks), null for contact values
+ * @param {string|null} board the listing's board candidate (how_did_you_hear only)
  * @returns {FieldAnswer}
  */
-function finishValue(key, value, kind, options, source, factType, fact) {
+function finishValue(key, value, kind, options, source, factType, fact, board) {
   const isBool = factType === 'boolean' || typeof value === 'boolean';
   if (kind === 'checkbox') {
     if (!isBool) return { action: 'park', reason: 'checkbox_needs_boolean_fact', bankKey: key };
@@ -100,7 +101,7 @@ function finishValue(key, value, kind, options, source, factType, fact) {
   const token = isBool ? (value ? 'yes' : 'no') : String(value);
   if (kind === 'select' || kind === 'radio') {
     if (options.length === 0) return { action: 'park', reason: 'no_options', bankKey: key };
-    const candidates = isBool || !fact ? [{ value: token, rank: 1 }] : answerCandidates(fact, value);
+    const candidates = isBool || !fact ? [{ value: token, rank: 1 }] : answerCandidates(fact, value, board);
     const m = matchCandidates(candidates, options, key);
     if (!m.ok) return { action: 'park', reason: 'no_exact_option', bankKey: key };
     return m.rank > 1 ? { action: 'fill', value: m.selectedOption, bankKey: key, source, fallbackRank: m.rank } : { action: 'fill', value: m.selectedOption, bankKey: key, source };

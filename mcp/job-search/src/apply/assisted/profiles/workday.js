@@ -102,6 +102,13 @@ export const WORKDAY_RULES = deepFreeze({
   multiselect: {
     containerSelector: '[data-automation-id="multiSelectContainer"]',
     selectedSelector: '[data-automation-id="selectedItem"]',
+    /**
+     * The search-result rows shown under the container's input after typing (multiselect.js). Tenant ids
+     * vary: these are the listbox rules' option selector plus Workday's promptOption. A row holding the
+     * listbox rules' category signal is a category (it expands), never a value.
+     */
+    rowSelector: '[data-automation-id="promptOption"], [role="option"]',
+    categorySignalSelector: '.wd-icon-chevron-right-small, .wd-icon-chevron-right, [data-automation-id*="chevron" i]',
   },
   /** Drop unlabeled, invisible helper inputs inside prompt widgets (live 2026-10-05 probe). */
   skipUnlabeledHidden: true,
@@ -184,6 +191,8 @@ export const WORKDAY_PROFILE = deepFreeze({
   resumeCheck: 'uploadedItem',
   /** A required field the server cannot fill (custom widget, multiselect, date pair) parks (clause 3). */
   parkUnsupportedRequired: true,
+  /** A multiselect search box is filled by the server from a single bank value (src/apply/assisted/multiselect.js). */
+  multiselectSearch: true,
   /**
    * A field the SITE already filled (resume parse, saved draft, tenant default such as Country) that is
    * NOT in a sensitive class and has no bank answer is left as it is and listed on the card (clause 10)
