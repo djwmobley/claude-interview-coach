@@ -150,7 +150,7 @@ describe('classifyResume(): total classification by pending_question.kind', () =
   test('every named kind maps to its branch; unknown, blank, and missing kinds refuse unknown_kind', () => {
     /** @type {Record<string, string>} */
     const expected = {
-      unrecognized_page: 'approve', captcha: 'approve', assisted_stopped: 'approve', assisted_partial: 'approve', email_verification: 'approve',
+      unrecognized_page: 'approve', captcha: 'approve', assisted_stopped: 'approve', assisted_partial: 'approve', email_verification: 'approve', assisted_auth_lost: 'approve',
       // Unattended submit: a pre-click gate park resumes (nothing was clicked); a click without a seen
       // confirmation never does (spec v2 C11).
       submit_gate: 'approve', submit_unconfirmed: 'submit_unconfirmed', submit_error: 'submit_unconfirmed',
@@ -158,7 +158,7 @@ describe('classifyResume(): total classification by pending_question.kind', () =
       question: 'use_answer', credential: 'use_credential_save', awaiting_submit: 'submit_or_abandon', post_submit_uncertain: 'may_be_submitted',
       blocked: 'blocked_not_resume_failure', abandoned_tab: 'unknown_kind', easy_apply_stopped: 'unknown_kind', zz_never_seen: 'unknown_kind', '': 'unknown_kind',
     };
-    assert.deepEqual([...RESUME_APPROVE_KINDS].sort(), ['assisted_partial', 'assisted_stopped', 'captcha', 'email_verification', 'submit_gate', 'unrecognized_page']);
+    assert.deepEqual([...RESUME_APPROVE_KINDS].sort(), ['assisted_auth_lost', 'assisted_partial', 'assisted_stopped', 'captcha', 'email_verification', 'submit_gate', 'unrecognized_page']);
     for (const [kind, want] of Object.entries(expected)) {
       const out = classifyResume({ state: 'needs_human', pending_question: { kind, label: 'x' }, resume_doc_id: 1 }, ctxOk);
       const got = out.action === 'refuse' ? out.reason : out.action;
@@ -427,6 +427,17 @@ describe('D2: resuming a legacy blocked resume-runner park', () => {
   test('a matching legacy park still honors the in-flight and submit_request_sent refusals', () => {
     const row = blockedRow('docx_exists', 'Resume drafting stopped: docx_exists');
     assert.equal(classifyResume(row, { ...ctxOk, chainRunning: true }).action === 'refuse' && classifyResume(row, { ...ctxOk, chainRunning: true }).reason, 'chain_running');
+    const sent = classifyResume(row, { ...ctxOk, submitRequestSent: true });
+    assert.equal(sent.action === 'refuse' && sent.reason, 'submit_request_sent');
+  });
+
+  test('assisted_auth_lost: resumable, eligible, partial-draft ack still required, submit request still refused', () => {
+    const row = { state: 'needs_human', pending_question: { kind: 'assisted_auth_lost', label: 'x' }, resume_doc_id: 1 };
+    assert.deepEqual(classifyResume(row, ctxOk), { action: 'approve' });
+    assert.equal(resumeEligible(row), true);
+    const noAck = classifyResume(row, { ...ctxOk, partialDraft: true });
+    assert.equal(noAck.action === 'refuse' && noAck.reason, 'partial_draft_ack_required');
+    assert.deepEqual(classifyResume(row, { ...ctxOk, partialDraft: true, acknowledgedPartialDraft: true }), { action: 'approve' });
     const sent = classifyResume(row, { ...ctxOk, submitRequestSent: true });
     assert.equal(sent.action === 'refuse' && sent.reason, 'submit_request_sent');
   });

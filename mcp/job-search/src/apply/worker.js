@@ -143,6 +143,8 @@ export const APPLY_TIMEOUT_MS = 6 * 60 * 1000;
 
 /** Assisted LinkedIn Easy Apply's own budget (spec B4: 15 minutes for this path). */
 export const EASY_APPLY_TIMEOUT_MS = 15 * 60 * 1000;
+/** An auth_lost Workday handoff is re-run once only when at least this much of the worker's clock remains. */
+export const AUTH_RETRY_MIN_REMAINING_MS = 5 * 60 * 1000;
 
 /**
  * True when a thrown error is a unique-index violation (directly, or wrapped by a helper that kept the
@@ -471,21 +473,42 @@ export async function runApplyWorker(applicationId, deps = {}) {
     let result;
     try {
       const wdCfg = workdayAssistedConfig(config);
+      const workdayNowMs = () => (workdayDeps.now ?? (() => new Date()))().getTime();
+      /** @param {number} ttlMs */
+      const runWorkdayHandoff = (ttlMs) => runAssistedHandoff({
+        client, app, profile: assistedProfile, trigger: workdayDeps.trigger ?? easyApplyDeps.trigger ?? 'dashboard', log, now: workdayDeps.now,
+        ttlMs, breakerHours: wdCfg.breakerHours,
+        prelude: () => runPrelude({
+          client, app, controller, adapter: adapters[app.ats_type], outputRoot, bank, env, config, connectSession, progress, log, lookup: deps.lookup, targetMarkerFile, credentials, gmailVerify, sleep,
+        }),
+        // Unattended submit (spec item 2): the scripted post-finish step. The model never reaches it.
+        submitStep: (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }),
+        // The scripted prelude has already used part of the worker's budget; the model gets what is left.
+        runner: workdayDeps.runner ?? createAssistedRunner({
+          profile: assistedProfile, env, logDir: env.JOBSEARCH_LOG_DIR, repoRoot: repoRoot(), spawn: nodeSpawn,
+          timeoutMs: Math.max(60000, ttlMs - 5 * 60000),
+        }),
+      });
+      /** One re-run after an auth_lost stop (see AUTH_RETRY_MIN_REMAINING_MS). The start gate and its daily charge are NOT repeated. */
+      const runWorkdayWithAuthRetry = async () => {
+        const startedMs = workdayNowMs();
+        const totalMs = wdCfg.runTimeoutMinutes * 60000;
+        const first = await runWorkdayHandoff(totalMs);
+        if (first?.outcome !== 'needs_human' || first.pendingQuestion?.kind !== 'assisted_auth_lost') return first;
+        // Resume gate R3: never an automatic re-run after a Next click (the flag, and the durable marker from any attempt).
+        if (first.pendingQuestion.next_clicked === true || await hasAssistedNextClickEver(client, applicationId)) return first;
+        let tenantHost;
+        try { tenantHost = new URL(String(app.apply_url)).hostname.toLowerCase(); } catch { return first; }
+        // A credential store error throws CredentialStoreError, which the catch below parks as credential.
+        const stored = await credentials.read(tenantHost);
+        if (!stored) return first;
+        const remainingMs = totalMs - (workdayNowMs() - startedMs);
+        if (remainingMs < AUTH_RETRY_MIN_REMAINING_MS) return first;
+        log({ evt: 'assisted_auth_retry', application_id: applicationId, remaining_ms: remainingMs });
+        return runWorkdayHandoff(remainingMs);
+      };
       result = assistedKind === 'prelude'
-        ? await runAssistedHandoff({
-          client, app, profile: assistedProfile, trigger: workdayDeps.trigger ?? easyApplyDeps.trigger ?? 'dashboard', log, now: workdayDeps.now,
-          ttlMs: wdCfg.runTimeoutMinutes * 60000, breakerHours: wdCfg.breakerHours,
-          prelude: () => runPrelude({
-            client, app, controller, adapter: adapters[app.ats_type], outputRoot, bank, env, config, connectSession, progress, log, lookup: deps.lookup, targetMarkerFile, credentials, gmailVerify, sleep,
-          }),
-          // Unattended submit (spec item 2): the scripted post-finish step. The model never reaches it.
-          submitStep: (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }),
-          // The scripted prelude has already used part of the worker's budget; the model gets what is left.
-          runner: workdayDeps.runner ?? createAssistedRunner({
-            profile: assistedProfile, env, logDir: env.JOBSEARCH_LOG_DIR, repoRoot: repoRoot(), spawn: nodeSpawn,
-            timeoutMs: Math.max(60000, (wdCfg.runTimeoutMinutes - 5) * 60000),
-          }),
-        })
+        ? await runWorkdayWithAuthRetry()
         : assistedKind === 'linkedin'
         ? await runAssistedEasyApply({
           client, app, config, env, outputRoot, lookup: deps.lookup, log,
@@ -853,6 +876,9 @@ export async function runApplyWorker(applicationId, deps = {}) {
     };
     const prep = await adapter.prepare(cap, ctx);
     if (!prep || prep.outcome !== 'ok') {
+      // Best-effort evidence for the dashboard card: the page is still open here (release closes it later).
+      // Same outputRoot as the dashboard's screenshot route (repoRoot()/output).
+      try { await cap.screenshot(); } catch { /* a missing screenshot never changes the park */ }
       return fail(prep && prep.pendingQuestion ? prep.pendingQuestion : { kind: 'unrecognized_page', label: 'The scripted Workday entry did not finish.', page_url: app.apply_url });
     }
     // A12: exactly one page after prepare (a popup or a second tab means the model could act elsewhere).

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureScanChrome, ensureScanChromeGuarded, acquireLaunchLock, launchLockPath } from '../src/core/ensure-scan-chrome.js';
+import { ensureScanChrome, ensureScanChromeGuarded, acquireLaunchLock, launchLockPath, LAUNCH_LOCK_STALE_MS } from '../src/core/ensure-scan-chrome.js';
 
 const env = { SCAN_CDP_URL: 'http://127.0.0.1:9333', SCAN_PROFILE_DIR: 'C:/x/chrome-scan-profile' };
 const noLog = () => {};
@@ -75,6 +75,20 @@ test('guarded: a lock held past the wait returns a warning without launching', a
   assert.equal(launches, 0);
   assert.equal(w[0].code, 'CHROME_LAUNCH_FAILED');
   assert.equal(w[0].err_code, 'LOCKED');
+});
+
+test('the default stale-lock threshold is 60 seconds', async () => {
+  assert.equal(LAUNCH_LOCK_STALE_MS, 60000);
+  const fsi = fakeFs();
+  fsi.files.set('L', { mtimeMs: 0 });
+  // 61 s old with the default threshold: reclaimed. 59 s old: still held, so the wait runs out.
+  const release = await acquireLaunchLock('L', { fs: fsi, now: () => 61000, sleep: async () => {} });
+  assert.equal(typeof release, 'function');
+  release();
+  fsi.files.set('L', { mtimeMs: 1000 });
+  let t = 60000;
+  const held = await acquireLaunchLock('L', { fs: fsi, now: () => t, sleep: async (ms) => { t += 1; }, waitMs: 5 });
+  assert.equal(held, null);
 });
 
 test('acquireLaunchLock removes a stale lock left by a crashed holder', async () => {

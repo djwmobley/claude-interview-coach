@@ -83,6 +83,7 @@ const ASSISTED_DESCRIPTION = 'Assisted apply for ONE leased application (the ATS
  * @property {import('../apply/answers.js').AnswerBank} [bank]
  * @property {string} [outputRoot]
  * @property {() => Date} [now]
+ * @property {{ info: (fields: any) => void }} [log] test seam for the stop and park logs
  */
 
 /** @param {unknown} s */
@@ -97,6 +98,7 @@ export function makeAssistedApplyTool(seams = {}) {
   const leaseEnv = seams.leaseEnv ?? ASSISTED_LEASE_ENV;
   const leaseToken = seams.leaseToken ?? (() => process.env[leaseEnv]);
   const now = seams.now ?? (() => new Date());
+  const slog = seams.log ?? log;
   const outputRoot = seams.outputRoot ?? path.join(repoRoot(), 'output');
   /** Per-process session cache (one MCP server process per headless run). @type {Map<number, any>} */
   const sessions = new Map();
@@ -158,6 +160,16 @@ export function makeAssistedApplyTool(seams = {}) {
        */
       async function stop(stopReason, o = {}) {
         await persist();
+        // Best-effort evidence for the dashboard card (GET /api/applications/:id/screenshot reads the same
+        // outputRoot: repoRoot()/output). A failure here never changes the stop.
+        let screenshotted = false;
+        if (!(o.finishResult && typeof o.finishResult === 'object' && 'screenshot_rel_path' in o.finishResult)) {
+          try {
+            writeApplicationScreenshot(outputRoot, sess.app.id, await sess.driver.screenshot());
+            screenshotted = true;
+          } catch { /* no screenshot is not a reason to lose the stop */ }
+        }
+        slog.info({ evt: 'assisted_stop', app: sess.app.id, stop_reason: stopReason, screenshot: screenshotted, auth_lost_after_wizard: stopReason === 'auth_lost' ? Boolean(sess.sawWizard) : false });
         if (o.trip) await deps.withClient((c) => tripBreaker(c, { reason: stopReason, applicationId: sess.app.id, hours: 24, now: now(), ats: sess.profile.breakerKey }));
         await deps.withClient((c) => closeLease(c, sess.lease.id, { stopReason, finishResult: o.finishResult ?? (o.park ? { ok: false, park: o.park } : { ok: false, reason: stopReason }) }));
         sessions.delete(sess.lease.id);
@@ -183,6 +195,7 @@ export function makeAssistedApplyTool(seams = {}) {
         if (QUIET_STOP_KINDS.includes(snap.step.kind)) return { stopped: await stop(snap.step.kind) };
         if (snap.stepKey !== sess.snap?.stepKey) sess.visited = new Set();
         sess.snap = snap;
+        sess.sawWizard = true;
         if (snap.fields.some((/** @type {any} */ f) => f.kind === 'file') || snap.resumeCards.length > 0) sess.sawResumeStep = true;
         return { snap };
       }
@@ -393,7 +406,7 @@ export function makeAssistedApplyTool(seams = {}) {
       if (args.action === 'park') {
         const f = snap.fields.find((/** @type {any} */ x) => x.ref === args.ref);
         const suppliedLabel = typeof args.label === 'string' ? args.label.trim().slice(0, 300) : '';
-        log.info({ evt: 'assisted_park_args', app: sess.app.id, ref: args.ref ?? null, found: Boolean(f), kind: f ? f.kind : null, question: f ? String(f.question).slice(0, 200) : null, label: suppliedLabel || null });
+        slog.info({ evt: 'assisted_park_args', app: sess.app.id, ref: args.ref ?? null, found: Boolean(f), kind: f ? f.kind : null, question: f ? String(f.question).slice(0, 200) : null, label: suppliedLabel || null });
         if (!f) {
           // The ref is not in the current snapshot. First miss: tell the model so it re-snapshots and parks
           // with a real ref. Second miss: park with whatever it supplied; the flow maps a park with no

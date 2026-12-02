@@ -54,7 +54,7 @@ import { EASY_APPLY_DEFAULTS } from './easy-apply-policy.js';
 import { walkDuplicateRoot, collectDuplicateTreeIds } from './exclusions.js';
 
 /** Kinds a human Resume moves needs_human -> approved (R1). A named set; nothing else is allowed. */
-export const RESUME_APPROVE_KINDS = Object.freeze(['unrecognized_page', 'captcha', 'assisted_stopped', 'assisted_partial', 'email_verification', SUBMIT_GATE_KIND]);
+export const RESUME_APPROVE_KINDS = Object.freeze(['unrecognized_page', 'captcha', 'assisted_stopped', 'assisted_partial', 'assisted_auth_lost', 'email_verification', SUBMIT_GATE_KIND]);
 
 /**
  * Kinds that mean the final Submit was clicked (or may have been) and never go back toward another

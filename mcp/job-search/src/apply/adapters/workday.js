@@ -97,6 +97,39 @@ async function checkCaptcha(cap, ctx, probeResult) {
   return null;
 }
 
+/** Generic park label when the Sign In click neither reached the wizard nor showed an error. */
+const SIGN_IN_TIMEOUT_LABEL = 'Workday sign-in did not complete';
+/** How long to wait after the Sign In click for the wizard, a gone gate, or an error. */
+export const SIGN_IN_WAIT_MS = 15000;
+const SIGN_IN_POLL_MS = 400;
+
+/**
+ * After the Sign In click, wait up to SIGN_IN_WAIT_MS for exactly one of:
+ *   success    the wizard probe is visible, OR the auth gate is no longer visible (visible state, not attached);
+ *   auth_error errorMessage/alert text that is non-empty, read only while the gate is still visible;
+ *   timeout    neither; pageText then carries only the errorMessage/alert text (non-empty, capped), never the page body.
+ * @param {import('../apply-capability.js').ApplyCapability} cap
+ * @param {any} ctx
+ * @returns {Promise<{ outcome: 'success' | 'auth_error' | 'timeout', pageText?: string }>}
+ */
+async function waitForSignInResult(cap, ctx) {
+  const nowMs = typeof ctx.nowMs === 'function' ? ctx.nowMs : Date.now;
+  const sleep = typeof ctx.sleep === 'function' ? ctx.sleep : (/** @type {number} */ ms) => new Promise((r) => { setTimeout(r, ms); });
+  const deadline = nowMs() + SIGN_IN_WAIT_MS;
+  /** @param {any} el */
+  const textOf = (el) => (el && typeof el.text === 'string' ? el.text.trim() : '');
+  do {
+    if (await cap.waitFor(SELECTORS.wizardProbe, { optional: true, timeoutMs: 200 })) return { outcome: 'success' };
+    const gate = await cap.waitFor(SELECTORS.authGate, { optional: true, timeoutMs: 200 });
+    if (!gate) return { outcome: 'success' };
+    const err = await cap.waitFor(SELECTORS.authError, { optional: true, timeoutMs: 200 });
+    if (textOf(err)) return { outcome: 'auth_error' };
+    await sleep(SIGN_IN_POLL_MS);
+  } while (nowMs() < deadline);
+  const last = textOf(await cap.waitFor(SELECTORS.authError, { optional: true, timeoutMs: 500 })).replace(/\s+/g, ' ').slice(0, 200);
+  return last ? { outcome: 'timeout', pageText: last } : { outcome: 'timeout' };
+}
+
 /**
  * Sign in with an existing stored credential, or create a new tenant account when none is stored.
  * @param {import('../apply-capability.js').ApplyCapability} cap
@@ -118,13 +151,25 @@ async function authenticate(cap, ctx) {
     await cap.fill(SELECTORS.signInEmail, existing.username);
     await cap.fill(SELECTORS.signInPassword, existing.password);
     await cap.click(SELECTORS.signInSubmit);
-    const error = await cap.waitFor(SELECTORS.authError, { optional: true, timeoutMs: 4000 });
-    if (error) {
+    const verdict = await waitForSignInResult(cap, ctx);
+    // One event per sign-in; the outcome only. Never the email, the password, or any field value.
+    ctx.log?.({ evt: 'workday_sign_in', outcome: verdict.outcome });
+    if (verdict.outcome === 'auth_error') {
       return {
         outcome: 'needs_human',
         pendingQuestion: {
           kind: 'credential', target: ctx.credentials.target, username: existing.username,
           label: 'The stored Workday credential was rejected at sign-in. Update the saved password (or the site account) and resume.',
+          page_url: ctx.applyUrl,
+        },
+      };
+    }
+    if (verdict.outcome === 'timeout') {
+      return {
+        outcome: 'needs_human',
+        pendingQuestion: {
+          kind: 'credential', target: ctx.credentials.target, username: existing.username,
+          label: `${SIGN_IN_TIMEOUT_LABEL}${verdict.pageText ? `: ${verdict.pageText}` : '.'} Check the sign-in screenshot, fix the account or password, and resume.`,
           page_url: ctx.applyUrl,
         },
       };

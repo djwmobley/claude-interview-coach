@@ -90,17 +90,17 @@ async function alwaysEligible(/** @type {any} */ client, /** @type {any} */ app)
 }
 
 /**
- * @param {{ pages?: number, unrouteOk?: boolean, closeAllThrows?: boolean, prepare?: (cap: any, ctx: any) => Promise<any>, onRun?: (input: any, h: any) => Promise<any>, adapter?: any }} [o]
+ * @param {{ screenshotThrows?: boolean, pages?: number, unrouteOk?: boolean, closeAllThrows?: boolean, prepare?: (cap: any, ctx: any) => Promise<any>, onRun?: (input: any, h: any) => Promise<any>, adapter?: any }} [o]
  */
 function harness(o = {}) {
   const seq = /** @type {string[]} */ ([]);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wdworker-'));
   const marker = path.join(dir, 'apply-targets.json');
   const h = {
-    seq, marker, routed: false, tracked: /** @type {string[]} */ ([]), ran: 0, prepared: 0, runCalled: 0,
+    seq, marker, dir, routed: false, tracked: /** @type {string[]} */ ([]), ran: 0, prepared: 0, runCalled: 0,
     readMarker: () => JSON.parse(fs.readFileSync(marker, 'utf8')).target_ids,
   };
-  const page = { async goto(/** @type {string} */ u) { seq.push(`goto:${u}`); } };
+  const page = { async goto(/** @type {string} */ u) { seq.push(`goto:${u}`); }, async screenshot() { if (o.screenshotThrows) throw new Error('tab gone'); return Buffer.from('png-bytes'); } };
   const session = {
     async reconcileTargets() { seq.push('reconcileTargets'); return { attempted: 0, closed: 0 }; },
     async reconcile() { return 0; },
@@ -186,6 +186,101 @@ describe('assisted Workday handoff in the worker', () => {
     const lease = (await c.query('SELECT ats, target_id FROM ic_easy_apply_leases WHERE application_id = $1', [id])).rows[0];
     assert.equal(lease.ats, 'workday');
     assert.equal(lease.target_id, 'WD-TAB');
+  });
+
+  test('a prepare park writes a best-effort screenshot under outputRoot/applications/<id>, and a throwing screenshot does not change the park', async () => {
+    const id = await seedApproved();
+    const { h, deps } = harness({ prepare: async () => ({ outcome: 'needs_human', pendingQuestion: { kind: 'credential', target: 't', username: 'u', label: 'x', page_url: null } }) });
+    const r = await runApplyWorker(id, deps());
+    assert.equal(r.status, 'needs_human');
+    const shots = fs.readdirSync(path.join(h.dir, 'applications', String(id))).filter((f) => f.endsWith('.png'));
+    assert.equal(shots.length, 1);
+
+    const id2 = await seedApproved();
+    const bad = harness({ screenshotThrows: true, prepare: async () => ({ outcome: 'needs_human', pendingQuestion: { kind: 'credential', target: 't', username: 'u', label: 'x', page_url: null } }) });
+    assert.equal((await runApplyWorker(id2, bad.deps())).status, 'needs_human');
+    assert.equal(fs.existsSync(path.join(bad.h.dir, 'applications', String(id2))), false);
+  });
+
+  describe('auth_lost re-run', () => {
+    const CRED = { read: async () => ({ username: 'me@example.com', password: 'pw' }), write: async () => {}, generatePassword: () => 'x' };
+    /** Close the lease the way the tool does when the page signed the session out. */
+    async function closeAuthLost(/** @type {any} */ input, /** @type {{ nextClick?: boolean }} */ o = {}) {
+      const parsed = /** @type {any} */ (parseLeaseToken(input.leaseToken));
+      if (o.nextClick) await recordAssistedNextClick(c, parsed.applicationId);
+      const lease = (await c.query('SELECT id FROM ic_easy_apply_leases WHERE application_id = $1 ORDER BY id DESC LIMIT 1', [parsed.applicationId])).rows[0];
+      await closeLease(c, Number(lease.id), { stopReason: 'auth_lost' });
+      return { exitCode: 0 };
+    }
+    async function finish(/** @type {any} */ input) {
+      const parsed = /** @type {any} */ (parseLeaseToken(input.leaseToken));
+      const lease = (await c.query('SELECT id FROM ic_easy_apply_leases WHERE application_id = $1 ORDER BY id DESC LIMIT 1', [parsed.applicationId])).rows[0];
+      await closeLease(c, Number(lease.id), { stopReason: 'finished', finishResult: { ok: true, screenshot_rel_path: null, ledger: [], prefilled_unledgered: [] } });
+      return { exitCode: 0 };
+    }
+    const budgetUses = async () => Number((await c.query(`SELECT coalesce(sum(pages), 0) AS n FROM ic_scan_budget WHERE source = 'workday_assisted'`)).rows[0].n);
+
+    test('one auth_lost then a clean finish: re-run once, logged, and the daily charge is not repeated', async () => {
+      const id = await seedApproved();
+      /** @type {any[]} */
+      const logs = [];
+      let n = 0;
+      const { h, deps } = harness({ onRun: async (input) => (++n === 1 ? closeAuthLost(input) : finish(input)) });
+      /** @type {any} */ (h).appId = id;
+      const r = await runApplyWorker(id, deps({ credentials: CRED, log: (/** @type {any} */ f) => logs.push(f) }));
+      assert.equal(r.status, 'awaiting_submit', JSON.stringify(r));
+      assert.equal(h.ran, 2);
+      assert.equal(h.prepared, 2);
+      assert.equal(logs.filter((l) => l.evt === 'assisted_auth_retry').length, 1);
+      assert.equal(await budgetUses(), 1, 'workdayStartGate charged once');
+    });
+
+    test('a second auth_lost parks as assisted_auth_lost (no third run)', async () => {
+      const id = await seedApproved();
+      const { h, deps } = harness({ onRun: async (input) => closeAuthLost(input) });
+      const r = await runApplyWorker(id, deps({ credentials: CRED }));
+      assert.equal(r.status, 'needs_human');
+      assert.equal(h.ran, 2);
+      assert.equal((await getApplication(c, id)).pending_question.kind, 'assisted_auth_lost');
+    });
+
+    test('never after a Next click (resume gate R3)', async () => {
+      const id = await seedApproved();
+      const { h, deps } = harness({ onRun: async (input) => closeAuthLost(input, { nextClick: true }) });
+      const r = await runApplyWorker(id, deps({ credentials: CRED }));
+      assert.equal(r.status, 'needs_human');
+      assert.equal(h.ran, 1);
+      const pq = (await getApplication(c, id)).pending_question;
+      assert.equal(pq.kind, 'assisted_auth_lost');
+      assert.equal(pq.next_clicked, true);
+    });
+
+    test('never without a stored credential', async () => {
+      const id = await seedApproved();
+      const { h, deps } = harness({ onRun: async (input) => closeAuthLost(input) });
+      const r = await runApplyWorker(id, deps());
+      assert.equal(r.status, 'needs_human');
+      assert.equal(h.ran, 1);
+    });
+
+    test('never with under 5 minutes left on the worker clock', async () => {
+      const id = await seedApproved();
+      let skew = 0;
+      const { h, deps } = harness({ onRun: async (input) => { skew = 11 * 60000; return closeAuthLost(input); } });
+      const base = deps({ credentials: CRED });
+      const r = await runApplyWorker(id, { ...base, workday: { ...base.workday, now: () => new Date(Date.now() + skew) } });
+      assert.equal(r.status, 'needs_human');
+      assert.equal(h.ran, 1);
+    });
+
+    test('a credential store error on the re-run check parks as credential (PR 137 path)', async () => {
+      const id = await seedApproved();
+      const { h, deps } = harness({ onRun: async (input) => closeAuthLost(input) });
+      const r = await runApplyWorker(id, deps({ credentials: { read: async () => { throw new Error('vault locked'); }, write: async () => {}, generatePassword: () => 'x' } }));
+      assert.equal(r.status, 'needs_human');
+      assert.equal(h.ran, 1);
+      assert.equal((await getApplication(c, id)).pending_question.kind, 'credential');
+    });
   });
 
   test('a failed unroute parks instead of reporting awaiting_submit, and closes the tab (A9)', async () => {

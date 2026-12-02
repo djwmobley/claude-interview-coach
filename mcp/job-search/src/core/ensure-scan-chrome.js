@@ -25,7 +25,7 @@ import path from 'node:path';
 import { errFields } from './errors.js';
 import { probeDevToolsProtocol } from './chrome-launch.js';
 
-export const LAUNCH_LOCK_STALE_MS = 3 * 60 * 1000;
+export const LAUNCH_LOCK_STALE_MS = 60 * 1000;
 export const LAUNCH_LOCK_WAIT_MS = 90 * 1000;
 export const LAUNCH_LOCK_POLL_MS = 500;
 
