@@ -123,6 +123,7 @@ export const WORKDAY_RULES = deepFreeze({
       typeSelector: '[data-automation-id="promptLeafNode"]',
       typeAttribute: 'data-uxi-multiselectlistitem-type',
       categoryType: '2',
+      backSelector: '[data-automation-id="backButton"]',
       pillSelector: '[data-automation-id="selectedItem"]',
       removeSelector: '[data-automation-id="DELETE_charm"]',
     },
