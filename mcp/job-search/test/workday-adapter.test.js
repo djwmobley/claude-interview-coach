@@ -421,8 +421,19 @@ describe('workday prepare stops at the wizard (assisted Workday PR-2, spec v1 cl
     assert.equal(cap.calls.some((c) => c[0] === 'upload' || c[0] === 'select'), false);
   });
 
-  test('wizard never appears after sign-in -> needs_human (unrecognized_page)', async () => {
+  test('gate stays up and the wizard never appears after sign-in -> needs_human (credential, sign-in did not complete)', async () => {
     const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: EL } });
+    const ctx = makeCtx({ credential: { username: 'jordan@example.com', password: 'pw' } });
+    let t = 0;
+    Object.assign(ctx, { nowMs: () => t, sleep: async (/** @type {number} */ ms) => { t += ms; } });
+    const result = await workday.prepare(cap, ctx);
+    assert.equal(result.outcome, 'needs_human');
+    assert.equal(/** @type {any} */ (result).pendingQuestion.kind, 'credential');
+    assert.match(/** @type {any} */ (result).pendingQuestion.label, /^Workday sign-in did not complete/);
+  });
+
+  test('gate gone but the wizard never appears -> needs_human (unrecognized_page, the existing 20 s wizard park)', async () => {
+    const cap = makeFakeCap({ waitFor: (fake) => ({ [SELECTORS.authGate]: () => (fake.calls.some((c) => c[0] === 'click' && c[1] === SELECTORS.signInSubmit) ? null : EL) }) });
     const result = await workday.prepare(cap, makeCtx({ credential: { username: 'jordan@example.com', password: 'pw' } }));
     assert.equal(result.outcome, 'needs_human');
     assert.equal(/** @type {any} */ (result).pendingQuestion.kind, 'unrecognized_page');
@@ -503,5 +514,73 @@ describe('workday adapter: posting gone (closed)', () => {
     const cap = makeFakeCap({ waitFor: { [SELECTORS.closedMessage]: GONE, [SELECTORS.entryProbe]: null, [SELECTORS.authGate]: EL } });
     const result = await workday.prepare(cap, makeCtx({ credential: null }));
     assert.notEqual(/** @type {any} */ (result).pendingQuestion?.kind, 'posting_closed');
+  });
+});
+
+describe('workday sign-in verification after the Sign In click', () => {
+  const CRED = { username: 'jordan@example.com', password: 'stored-pw-never-logged' };
+  /** A fake clock the ctx sleeps advance, so the 15 s wait costs no real time. */
+  function clockedCtx() {
+    const ctx = makeCtx({ credential: CRED });
+    let t = 0;
+    return Object.assign(ctx, { nowMs: () => t, sleep: async (/** @type {number} */ ms) => { t += ms; ctx._sleeps.push(ms); } });
+  }
+  const signInEvents = (/** @type {any} */ ctx) => ctx._events.filter((/** @type {any} */ e) => e.evt === 'workday_sign_in');
+
+  test('success: wizard probe present -> ok, one workday_sign_in event with outcome success and no email or password', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: EL, [SELECTORS.wizardProbe]: EL } });
+    const ctx = clockedCtx();
+    assert.equal((await workday.prepare(cap, ctx)).outcome, 'ok');
+    assert.deepEqual(signInEvents(ctx), [{ evt: 'workday_sign_in', outcome: 'success' }]);
+    const logged = JSON.stringify(ctx._events);
+    assert.ok(!logged.includes(CRED.password) && !logged.includes(CRED.username));
+  });
+
+  test('success: the auth gate is no longer visible after the click, even when the wizard probe is slow', async () => {
+    const cap = makeFakeCap({
+      waitFor: (fake) => {
+        const clicked = fake.calls.some((c) => c[0] === 'click' && c[1] === SELECTORS.signInSubmit);
+        return {
+          [SELECTORS.authGate]: () => (clicked ? null : EL),
+          // The poll asks with a 200 ms probe (absent); the later wizard confirmation asks with a longer one.
+          [SELECTORS.wizardProbe]: (o) => (o.timeoutMs === 200 ? null : EL),
+        };
+      },
+    });
+    const ctx = clockedCtx();
+    assert.equal((await workday.prepare(cap, ctx)).outcome, 'ok');
+    assert.equal(signInEvents(ctx)[0].outcome, 'success');
+  });
+
+  test('auth_error: non-empty errorMessage text while the gate is still visible parks as a rejected credential', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: EL, [SELECTORS.authError]: { tagName: 'div', text: 'Invalid email or password' } } });
+    const ctx = clockedCtx();
+    const result = /** @type {any} */ (await workday.prepare(cap, ctx));
+    assert.equal(result.outcome, 'needs_human');
+    assert.equal(result.pendingQuestion.kind, 'credential');
+    assert.match(result.pendingQuestion.label, /rejected at sign-in/);
+    assert.deepEqual(signInEvents(ctx), [{ evt: 'workday_sign_in', outcome: 'auth_error' }]);
+  });
+
+  test('an EMPTY errorMessage never counts: the wait runs out and parks as timeout with the generic label', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: EL, [SELECTORS.authError]: { tagName: 'div', text: '   ' } } });
+    const ctx = clockedCtx();
+    const result = /** @type {any} */ (await workday.prepare(cap, ctx));
+    assert.equal(result.outcome, 'needs_human');
+    assert.equal(result.pendingQuestion.kind, 'credential');
+    assert.equal(result.pendingQuestion.target, 'ic-jobsearch/acme.wd5.myworkdayjobs.com');
+    assert.match(result.pendingQuestion.label, /^Workday sign-in did not complete\./);
+    assert.deepEqual(signInEvents(ctx), [{ evt: 'workday_sign_in', outcome: 'timeout' }]);
+    assert.ok(ctx._sleeps.reduce((/** @type {number} */ a, /** @type {number} */ b) => a + b, 0) >= 15000, 'waited the full 15 s on the fake clock');
+  });
+
+  test('timeout: only errorMessage or alert text, when non-empty, is appended to the label', async () => {
+    const cap = makeFakeCap({
+      waitFor: { [SELECTORS.authGate]: EL, [SELECTORS.authError]: (o) => ({ tagName: 'div', text: o.timeoutMs === 500 ? 'Account locked, try later' : '' }) },
+    });
+    const ctx = clockedCtx();
+    const result = /** @type {any} */ (await workday.prepare(cap, ctx));
+    assert.match(result.pendingQuestion.label, /^Workday sign-in did not complete: Account locked, try later /);
+    assert.ok(!JSON.stringify(result).includes(CRED.password));
   });
 });

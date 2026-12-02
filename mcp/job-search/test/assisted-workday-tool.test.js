@@ -271,6 +271,34 @@ describe('assisted_apply, Workday profile, fake driver', () => {
     }
   });
 
+  test('a stop writes a best-effort screenshot under outputRoot and logs auth_lost_after_wizard (false before any wizard snapshot, true after)', async () => {
+    for (const afterWizard of [false, true]) {
+      const s = await setup();
+      const out = fs.mkdtempSync(path.join(os.tmpdir(), 'wdtool-shot-'));
+      /** @type {any[]} */
+      const logs = [];
+      const drv = fakeDriver([step({}), step({ step: { kind: 'auth_lost' } })]);
+      const t = makeAssistedApplyTool({ leaseToken: () => s.token, openDriver: async () => ({ driver: drv, close: async () => {} }), bank: BANK, outputRoot: out, log: { info: (f) => logs.push(f) } });
+      if (afterWizard) { await t.handler({ action: 'snapshot' }, deps); drv.i = 1; }
+      else drv.i = 1;
+      const r = await t.handler({ action: 'snapshot' }, deps);
+      assert.equal(r.stop_reason, 'auth_lost');
+      const dir = path.join(out, 'applications', String(s.appId));
+      assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.png')).length, 1, 'screenshot under the dashboard resolver root');
+      const stop = logs.find((l) => l.evt === 'assisted_stop');
+      assert.equal(stop.auth_lost_after_wizard, afterWizard);
+      await client.query(`UPDATE ic_job_applications SET state = 'withdrawn' WHERE id = $1`, [s.appId]);
+    }
+  });
+
+  test('a driver whose screenshot throws still stops cleanly', async () => {
+    const s = await setup();
+    const drv = fakeDriver([step({ step: { kind: 'auth_lost' } })]);
+    drv.screenshot = async () => { throw new Error('tab gone'); };
+    const r = await toolFor(drv, s).handler({ action: 'snapshot' }, deps);
+    assert.equal(r.stop_reason, 'auth_lost');
+  });
+
   test('an application-sent page trips the WORKDAY breaker only', async () => {
     const s = await setup();
     const r = await toolFor(fakeDriver([step({ step: { kind: 'sent' } })]), s).handler({ action: 'snapshot' }, deps);
