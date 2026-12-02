@@ -509,6 +509,38 @@ describe('indeed.js: applystart is easy-only', () => {
   });
 });
 
+describe('indeed.js: the classified indeedApplyState shape ({ kind, applyStartUrl, href, easyApplyOnly })', () => {
+  const VIEW = { url: 'https://www.indeed.com/viewjob?jk=abc123', source: 'indeed' };
+  const run = async (/** @type {any} */ state) => indeed.fetchDetail(VIEW, baseCtx({ capFor: async () => fakeCap({ indeedApplyState: state, readJsonLd: [], bodyText: 'A great role at Acme.' }) }));
+
+  test('company_site: not easy-only, and the indeed applystart URL is never surfaced as the employer page', async () => {
+    const r = await run({ kind: 'company_site', applyStartUrl: 'https://www.indeed.com/applystart?jk=abc123', href: null, easyApplyOnly: false });
+    assert.equal(r.easyApplyOnly, false);
+    assert.equal(r.externalApplyUrl, null);
+  });
+
+  test('indeed_apply is the only easy-only kind', async () => {
+    const r = await run({ kind: 'indeed_apply', applyStartUrl: null, href: null, easyApplyOnly: true });
+    assert.equal(r.easyApplyOnly, true);
+    assert.equal(r.externalApplyUrl, null);
+  });
+
+  test('external: the off-indeed href is surfaced', async () => {
+    const r = await run({ kind: 'external', applyStartUrl: null, href: 'https://boards.greenhouse.io/acme/jobs/123', easyApplyOnly: false });
+    assert.equal(r.easyApplyOnly, false);
+    assert.equal(r.externalApplyUrl, 'https://boards.greenhouse.io/acme/jobs/123');
+  });
+
+  test('unknown, an unreadable state, and a throwing extractor all default to NOT easy-only', async () => {
+    assert.equal((await run({ kind: 'unknown', applyStartUrl: null, href: null, easyApplyOnly: false })).easyApplyOnly, false);
+    assert.equal((await run(null)).easyApplyOnly, false);
+    const throwing = { async goto() {}, async readJson(/** @type {string} */ name) { if (name === 'indeedApplyState') throw new Error('boom'); return name === 'readJsonLd' ? [] : 'text'; } };
+    const r = await indeed.fetchDetail(VIEW, baseCtx({ capFor: async () => throwing }));
+    assert.equal(r.easyApplyOnly, false);
+    assert.equal(r.externalApplyUrl, null);
+  });
+});
+
 describe('greenhouse.js / workday.js / dayforce.js: own listing URL surfaced as externalApplyUrl', () => {
   test('greenhouse: externalApplyUrl equals the listing URL', async () => {
     const url = 'https://boards.greenhouse.io/acme/jobs/123';

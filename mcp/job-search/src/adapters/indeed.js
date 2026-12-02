@@ -145,7 +145,8 @@ export const indeed = defineAdapter({
       applyState = null;
     }
     const externalApplyUrl = applyState && typeof applyState.href === 'string' ? applyState.href : null;
-    const easyApplyOnly = Boolean(applyState ? applyState.easyApplyOnly : true);
+    // Failure to read the state is "unknown", never easy-only: only an explicit indeed_apply classification sets it.
+    const easyApplyOnly = Boolean(applyState ? applyState.easyApplyOnly : false);
     const docs = /** @type {any[]} */ (await cap.readJson('readJsonLd'));
     /** @type {string|null} */
     let ldDescription = null;
