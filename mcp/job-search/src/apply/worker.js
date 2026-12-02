@@ -59,6 +59,18 @@ import { workdayStartGate, refundWorkdayCharge, workdayAssistedConfig } from './
 import { createAssistedRunner } from './assisted/runner.js';
 import { spawn as nodeSpawn } from 'node:child_process';
 
+/** A credential store read/write failure raised through ctx.credentials; the worker parks these in needs_human. */
+class CredentialStoreError extends Error {
+  /** @param {'read'|'write'} op @param {string} tenantHost @param {any} cause */
+  constructor(op, tenantHost, cause) {
+    super(`credential ${op} failed: ${cause?.message ?? String(cause)}`);
+    this.name = 'CredentialStoreError';
+    this.op = op;
+    this.tenantHost = tenantHost;
+    this.cause = cause;
+  }
+}
+
 /** Same numeric key as src/core/scan-run.js's LOCK_KEY -- see the module doc comment. Never a different key. */
 export const LOCK_KEY = 730193001;
 
@@ -267,10 +279,21 @@ export async function runApplyWorker(applicationId, deps = {}) {
   // otherwise see every OTHER test in the same file/run that reused the same fixture and reached a
   // non-withdrawn state. Defaults to the real gate.
   const runPreSubmitExclusionRecheck = deps.preSubmitExclusionRecheck ?? preSubmitExclusionRecheck;
-  const credentials = deps.credentials ?? {
+  const rawCredentials = deps.credentials ?? {
     read: (/** @type {string} */ tenantHost) => readCredential(credentialTarget(tenantHost)),
     write: (/** @type {string} */ tenantHost, /** @type {string} */ username, /** @type {string} */ password) => writeCredential(credentialTarget(tenantHost), username, password),
     generatePassword,
+  };
+  // A credential store read/write failure is an environment problem a human fixes (and then resumes), not an
+  // application failure: tag it so the catch below parks the application instead of failing it.
+  const credentials = {
+    ...rawCredentials,
+    read: async (/** @type {string} */ tenantHost) => {
+      try { return await rawCredentials.read(tenantHost); } catch (err) { throw new CredentialStoreError('read', tenantHost, err); }
+    },
+    write: async (/** @type {string} */ tenantHost, /** @type {string} */ username, /** @type {string} */ password) => {
+      try { return await rawCredentials.write(tenantHost, username, password); } catch (err) { throw new CredentialStoreError('write', tenantHost, err); }
+    },
   };
   const gmailVerify = deps.gmailVerify ?? ((/** @type {{ tenantHost: string, sentAfter: Date }} */ o) => findVerificationMessage({ tokenFile: env.GOOGLE_TOKEN_FILE, tenantHost: o.tenantHost, sentAfter: o.sentAfter }));
   const sleep = deps.sleep ?? ((/** @type {number} */ ms) => new Promise((resolve) => { setTimeout(resolve, ms); }));
@@ -463,6 +486,23 @@ export async function runApplyWorker(applicationId, deps = {}) {
         });
     } catch (err) {
       clearTimeout(timeout);
+      if (err instanceof CredentialStoreError) {
+        // Park for a human with the existing credential question; never fail the application.
+        let target = null;
+        try { target = credentialTarget(err.tenantHost); } catch { /* keep null */ }
+        const f = errFields(err);
+        log({ evt: 'apply_credential_store_error', application_id: applicationId, op: err.op, ...f });
+        await transition(client, applicationId, 'needs_human', {
+          actor: 'apply', note: `credential store ${err.op} failed`, error: f.err_message,
+          pending_question: {
+            kind: 'credential', target, username: app.account_email ?? null,
+            label: `The Windows Credential Manager ${err.op} failed, so no sign-in was attempted. Fix the credential store (see the logged error), then resume.`,
+            page_url: app.apply_url ?? null,
+          },
+        });
+        progress({ applicationId, message: 'needs_human' });
+        return { ok: true, status: 'needs_human' };
+      }
       // "no assume-ok path": any throw the adapter/browser layer raises is a failure UNLESS the durable
       // submit_request_sent marker exists (spec v2 C2: from ANY attempt), in which case a duplicate-
       // submission guard applies and the application parks as submit_unconfirmed instead.

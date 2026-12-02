@@ -379,6 +379,36 @@ describe('runApplyWorker: apply pipeline slice 6 ctx wiring (credentials, gmailV
     assert.equal(seenCtx.credentials.target, 'ic-jobsearch/acme.wd5.myworkdayjobs.com');
   });
 
+  for (const op of /** @type {const} */ (['read', 'write'])) {
+    test(`a credential ${op} failure through a failing execFileFn parks needs_human with the credential question, never failed`, async () => {
+      const id = await seedApprovedApplication({ atsType: 'workday', applyUrl: 'https://acme.wd5.myworkdayjobs.com/careers/job/1' });
+      const { createCredentials } = await import('../src/core/credentials.js');
+      // Fake execFile: the script "fails to compile" (exit 1, stderr) for the op under test, succeeds otherwise.
+      const fakeExec = (/** @type {string} */ _f, /** @type {string[]} */ args, /** @type {any} */ _o, /** @type {Function} */ cb) => {
+        const failing = args[args.indexOf('-Op') + 1] === op;
+        setImmediate(() => (failing ? cb(Object.assign(new Error('boom'), { code: 1 }), '', 'Add-Type : Invalid token') : cb(null, '', '')));
+        return { stdin: { write() {}, end() {} } };
+      };
+      const real = createCredentials({ execFileFn: /** @type {any} */ (fakeExec) });
+      const credentials = { read: async (/** @type {string} */ h) => { void h; return real.read('ic-jobsearch/acme.wd5.myworkdayjobs.com'); }, write: async (/** @type {string} */ h, /** @type {string} */ u, /** @type {string} */ p) => { void h; return real.write('ic-jobsearch/acme.wd5.myworkdayjobs.com', u, p); }, generatePassword: () => 'pw' };
+      const fakeAdapters = {
+        workday: {
+          ats: 'workday', requires: ['credential'], classifyOnly: false, uploadHosts: [],
+          async run(/** @type {any} */ _cap, /** @type {any} */ ctx) {
+            if (op === 'write') { await ctx.credentials.write('someone@example.com', ctx.credentials.generatePassword()); } else { await ctx.credentials.read(); }
+            return { outcome: 'ok' };
+          },
+        },
+      };
+      const result = await runApplyWorker(id, baseDeps({ adapters: fakeAdapters, credentials }));
+      assert.equal(result.status, 'needs_human');
+      const row = await getApplication(verifyClient, id);
+      assert.equal(row.state, 'needs_human');
+      assert.equal(row.pending_question.kind, 'credential');
+      assert.equal(row.pending_question.target, 'ic-jobsearch/acme.wd5.myworkdayjobs.com');
+    });
+  }
+
   test('ctx.gmailVerify and ctx.sleep are threaded from deps into ctx, gmailVerify auto-scoped to the tenant host', async () => {
     const id = await seedApprovedApplication({ atsType: 'workday', applyUrl: 'https://acme.wd5.myworkdayjobs.com/careers/job/1' });
     /** @type {any[]} */
