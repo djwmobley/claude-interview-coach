@@ -17,14 +17,18 @@
 import { normalizeText } from '../answers.js';
 
 /**
- * @typedef {{ ok: true, picked: string } | { ok: false, reason: string, labels: string[] }} SourceBrowseResult
+ * @typedef {{ ok: true, picked: string, rank: number } | { ok: false, reason: string, labels: string[] }} SourceBrowseResult
  */
 
 /**
- * @param {{ driver: any, ref: string, board: string|null, aliases: readonly string[] }} o
+ * @param {{ driver: any, ref: string, candidates?: readonly string[], board?: string|null, aliases: readonly string[] }} o
+ *   candidates: ranked leaf texts (the listing's board first, then the bank value and its fallbacks in order);
+ *   the first candidate with exactly one matching leaf is clicked; two leaves for one candidate park.
+ *   board: a one-candidate shorthand.
  * @returns {Promise<SourceBrowseResult>}
  */
-export async function fillSourceBrowse({ driver, ref, board, aliases }) {
+export async function fillSourceBrowse({ driver, ref, candidates, board = null, aliases }) {
+  const ranked = (candidates ?? (board ? [board] : [])).map((c) => normalizeText(c)).filter((c, i, a) => c && a.indexOf(c) === i);
   /** @type {Set<string>} */
   const seen = new Set();
   const park = (/** @type {string} */ reason) => /** @type {SourceBrowseResult} */ ({ ok: false, reason, labels: [...seen] });
@@ -63,14 +67,20 @@ export async function fillSourceBrowse({ driver, ref, board, aliases }) {
   const leaves = inner.rows.filter((/** @type {any} */ r) => r.kind === 'leaf');
   note(leaves);
 
-  const nb = normalizeText(board ?? '');
-  const hits = nb ? leaves.filter((/** @type {any} */ r) => {
-    const t = String(r.text);
-    const i = t.lastIndexOf(' - ');
-    return normalizeText(t) === nb || (i >= 0 && normalizeText(t.slice(i + 3)) === nb);
-  }) : [];
+  /** @type {any[]} */
+  let hits = [];
+  let rank = 1;
+  for (let i = 0; i < ranked.length; i++) {
+    const nb = ranked[i];
+    const h = leaves.filter((/** @type {any} */ r) => {
+      const t = String(r.text);
+      const j = t.lastIndexOf(' - ');
+      return normalizeText(t) === nb || (j >= 0 && normalizeText(t.slice(j + 3)) === nb);
+    });
+    if (h.length > 1) return park('ambiguous_option');
+    if (h.length === 1) { hits = h; rank = i + 1; break; }
+  }
   if (hits.length === 0) return park('no_exact_option');
-  if (hits.length > 1) return park('ambiguous_option');
   const leaf = hits[0].text;
 
   const c = await driver.msSrcClick(ref, leaf, 'leaf');
@@ -80,5 +90,5 @@ export async function fillSourceBrowse({ driver, ref, board, aliases }) {
   const pills = (pr.pills ?? []).map((/** @type {string} */ p) => normalizeText(p));
   if (pills.length === 0) return park('readback_mismatch');
   if (pills.length !== 1 || pills[0] !== normalizeText(leaf)) return clean('multiselect_extra_pill');
-  return { ok: true, picked: leaf };
+  return { ok: true, picked: leaf, rank };
 }

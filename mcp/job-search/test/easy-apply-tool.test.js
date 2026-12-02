@@ -206,10 +206,12 @@ describe('answer (G6)', () => {
     assert.equal(lease.finish_result.park.question, null);
     assert.equal(lease.finish_result.park.label_hint, 'Cover note box');
   });
-  test('park with a real ref after a refused one parks with the question text', async () => {
+  test('park on a field the server can fill continues once; the repeat parks with the question text', async () => {
     const { token, leaseId } = await setup();
     const t = toolFor(fakeDriver([contactStep]), { token });
     await t.handler({ action: 'park', ref: 'e99-zz' }, deps);
+    const c = /** @type {any} */ (await t.handler({ action: 'park', ref: 'e2-b' }, deps));
+    assert.deepEqual([c.ok, c.result], [true, 'continue']);
     const r = /** @type {any} */ (await t.handler({ action: 'park', ref: 'e2-b' }, deps));
     assert.equal(r.stopped, true);
     assert.equal((await getLease(client, leaseId)).finish_result.park.question, 'Mobile phone number');

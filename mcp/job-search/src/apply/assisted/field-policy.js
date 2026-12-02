@@ -113,7 +113,7 @@ export const FILLABLE_KINDS = Object.freeze(['text', 'textarea', 'select', 'radi
  *      label for it; otherwise park 'consent_requires_bank_key' (required or not). Unusable regex -> park.
  *   4. otherwise 'resolve'.
  * @param {{ question: string, kind: string, required: boolean, filled?: boolean }} field
- * @param {{ profile: any, bank: import('../answers.js').AnswerBank }} ctx
+ * @param {{ profile: any, bank: import('../answers.js').AnswerBank, oneTime?: Readonly<Record<string, string>> }} ctx
  * @returns {{ action: 'resolve'|'leave_prefilled', question: string } | { action: 'park', reason: string, question: string }}
  */
 export function preResolvePolicy(field, ctx) {
@@ -144,8 +144,11 @@ export function preResolvePolicy(field, ctx) {
   const consent = rx(profile.consentLabel);
   if (consent === null) return { action: 'park', reason: 'consent_policy_unusable', question };
   if (consent && consent.test(question)) {
+    // A consent label resolves only from the learned or alias bank tier, or a one-time answer a human posted.
     const label = ctx.bank && ctx.bank.labels ? ctx.bank.labels.get(normalizeLabel(question)) : undefined;
-    if (!label || label.tier !== 'learned') return { action: 'park', reason: 'consent_requires_bank_key', question };
+    const ot = ctx.oneTime && typeof ctx.oneTime === 'object' ? ctx.oneTime : {};
+    const hasOneTime = Object.prototype.hasOwnProperty.call(ot, normalizeLabel(question)) && typeof ot[normalizeLabel(question)] === 'string' && ot[normalizeLabel(question)].trim() !== '';
+    if (!hasOneTime && (!label || (label.tier !== 'learned' && label.tier !== 'alias'))) return { action: 'park', reason: 'consent_requires_bank_key', question };
   }
   return { action: 'resolve', question };
 }
@@ -171,7 +174,14 @@ export function sensitivePrefillPolicy(field, decision, want, profile) {
   const question = matchQuestion(field?.question, profile);
   if (!re.test(question) || !field?.filled) return { ok: true };
   if (decision.action !== 'fill') return { ok: false, reason: 'sensitive_prefilled_no_bank_value' };
-  const collapse = (/** @type {unknown} */ s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const same = field.kind === 'text' || field.kind === 'textarea' ? String(field.value ?? '') === want : collapse(field.value) === collapse(want);
-  return same ? { ok: true } : { ok: false, reason: 'sensitive_prefilled_mismatch' };
+  // A prefilled value that differs from the data value is overwritten with the data value by the fill that
+  // follows (its read-back loop sees the mismatch and writes), so a mismatch is no longer a stop.
+  return { ok: true };
+}
+
+/** @param {any} spec a profile regex spec ({ source, flags }) @returns {RegExp|undefined} unusable specs match everything (fail closed) */
+export function profileRegex(spec) {
+  const r = rx(spec);
+  if (r === undefined) return undefined;
+  return r === null ? /[\s\S]/ : r;
 }

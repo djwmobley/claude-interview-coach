@@ -47,13 +47,20 @@ describe('source browse', () => {
   test('Job Posting Site, then "Posting Site - Indeed", verified (live labels)', async () => {
     const d = fake();
     const r = await run(d, 'Indeed');
-    assert.deepEqual(r, { ok: true, picked: 'Posting Site - Indeed' });
+    assert.deepEqual(r, { ok: true, picked: 'Posting Site - Indeed', rank: 1 });
     assert.deepEqual(d.clicks, [['category', 'Job Posting Site'], ['leaf', 'Posting Site - Indeed']]);
     assert.deepEqual(d.pills, ['Posting Site - Indeed']);
   });
   test('lowercase "Posting Site - Linkedin" equals the LinkedIn board', async () => {
     const r = await run(fake(), 'LinkedIn');
-    assert.deepEqual(r, { ok: true, picked: 'Posting Site - Linkedin' });
+    assert.deepEqual(r, { ok: true, picked: 'Posting Site - Linkedin', rank: 1 });
+  });
+  test('ranked candidates: the board first, then the bank value and its fallbacks in order', async () => {
+    const run2 = (/** @type {string[]} */ cands) => fillSourceBrowse({ driver: fake(), ref: 'e1', candidates: cands, aliases: JOB_BOARD_CATEGORY_ALIASES });
+    assert.deepEqual(await run2(['Indeed', 'LinkedIn']), { ok: true, picked: 'Posting Site - Indeed', rank: 1 });
+    assert.deepEqual(await run2(['Monster', 'LinkedIn', 'Indeed']), { ok: true, picked: 'Posting Site - Linkedin', rank: 2 });
+    const none = /** @type {any} */ (await run2(['Monster', 'Dice']));
+    assert.deepEqual([none.ok, none.reason], [false, 'no_exact_option']);
   });
   test('a null board parks with the leaf labels, nothing picked', async () => {
     const d = fake();
@@ -124,7 +131,7 @@ describe('source browse', () => {
   });
   test('known false positive: a leaf under a matched category whose suffix equals the board is accepted', async () => {
     const r = await run(fake({ children: { 'Job Posting Site': ['Referral Bonus - Indeed'] } }), 'Indeed');
-    assert.deepEqual(r, { ok: true, picked: 'Referral Bonus - Indeed' });
+    assert.deepEqual(r, { ok: true, picked: 'Referral Bonus - Indeed', rank: 1 });
   });
 });
 

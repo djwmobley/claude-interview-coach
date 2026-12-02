@@ -9,7 +9,13 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAnswerBank } from '../src/apply/answers.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { resolveFieldAnswer, CONTACT_LABELS, sanitizeValue } from '../src/apply/easy-apply-answers.js';
+import { resolveFieldAnswer as resolveFull, normalizeCompany } from '../src/apply/assisted/answers.js';
+import { loadDataFacts } from '../src/apply/assisted/data-facts.js';
+import { sourceAllowed } from '../src/apply/submit-gate.js';
 
 const BANK = parseAnswerBank([
   '## first_name', 'type: text', 'value: Damian',
@@ -65,7 +71,6 @@ describe('resolveFieldAnswer: learned tier only', () => {
     'Will you now, or in the future, require sponsorship for employment visa status?',
     'Will you now or in the future require sponsorship for employment visa status (e.g. H-1B)?',
     'Will you in the future require sponsorship for employment visa status?',
-    'Do you require visa sponsorship',
     'Do you now or will you in the future require sponsorship?',
   ];
   for (const q of nearMisses) {
@@ -74,9 +79,9 @@ describe('resolveFieldAnswer: learned tier only', () => {
       assert.equal(r.action, 'park');
     });
   }
-  test('an alias-tier hit never auto-answers (parks with the reason)', () => {
+  test('an alias-tier hit fills and records the alias tier (a sensitive label accepts it)', () => {
     const r = resolveFieldAnswer({ question: 'Do you require visa sponsorship', kind: 'radio', required: true, options: ['Yes', 'No'] }, ctx);
-    assert.deepEqual(r, { action: 'park', reason: 'not_exact_learned', bankKey: 'sponsorship_needed' });
+    assert.deepEqual(r, { action: 'fill', value: 'No', bankKey: 'sponsorship_needed', source: 'alias' });
   });
   test('an optional question without an exact match stays blank', () => {
     assert.deepEqual(resolveFieldAnswer({ question: 'Website', kind: 'text', required: false, options: [] }, ctx), { action: 'skip_optional', reason: 'no_exact_match' });
@@ -115,5 +120,123 @@ describe('resolveFieldAnswer: totality', () => {
   });
   test('sanitizeValue strips CR and LF', () => {
     assert.equal(sanitizeValue('a\r\nb\nc\rd'), 'a b c d');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// The total resolver: one_time, salary_floor, contact, bank (learned, alias, synonym), derived. Fixture banks
+// only; the real bank is never read.
+// ---------------------------------------------------------------------------------------------------
+const FULL_BANK = parseAnswerBank([
+  '## first_name', 'type: text', 'value: Damian',
+  '## sponsorship_needed', 'type: boolean', 'value: false',
+  'learned: Will you require sponsorship?',
+  'aliases: Can you work here without sponsorship :: invert',
+  '## work_authorization', 'type: boolean', 'value: true',
+  '## eeo_veteran', 'type: enum', 'value: not_protected_veteran', 'aliases: Veteran status',
+  '## remote_preference', 'type: multiselect', 'value: remote, hybrid', 'aliases: Work location preference',
+  '## terms_consent', 'type: boolean', 'value: true',
+  'aliases: I accept the terms and conditions',
+  'aliases: I do not accept the terms and conditions :: invert',
+  '## how_did_you_hear', 'type: enum', 'value: Job Board', 'fallback: 2 | Internet Search',
+].join('\n'));
+const full = (/** @type {any} */ over = {}) => ({ bank: FULL_BANK, accountEmail: null, ...over });
+const Q = (/** @type {string} */ question, /** @type {string} */ kind, /** @type {string[]} */ options = [], required = true) => ({ question, kind, required, options });
+
+describe('resolveFieldAnswer (total): tiers', () => {
+  test('one_time fills, records source one_time, and serves a sensitive label', () => {
+    const c = full({ oneTime: { website: 'example.com', 'are you a veteran': 'Yes' } });
+    assert.deepEqual(resolveFull(Q('Website', 'text'), c), { action: 'fill', value: 'example.com', bankKey: 'one_time', source: 'one_time' });
+    assert.equal(/** @type {any} */ (resolveFull(Q('Are you a veteran?', 'radio', ['Yes', 'No']), c)).source, 'one_time');
+  });
+  test('salary_floor fills only a plain base-annual text field from the resolved floor', () => {
+    const c = full({ salaryFloor: 250000 });
+    assert.deepEqual(resolveFull(Q('Desired annual salary', 'text'), c), { action: 'fill', value: '250000', bankKey: 'salary_floor', source: 'salary_floor' });
+    for (const q of ['Current salary', 'What is your hourly rate?', 'Desired bonus', 'Desired equity grant', 'Salary range', 'Expected pay (per hour or per year)']) {
+      assert.equal(resolveFull(Q(q, 'text'), c).action, 'park', q);
+    }
+    assert.equal(resolveFull(Q('Desired annual salary', 'select', ['100000']), c).action, 'park');
+    assert.equal(resolveFull(Q('Desired annual salary', 'text'), full({ salaryFloor: null })).action, 'park');
+  });
+  test('learned and alias fill and record their own tier; polarity inverts on the alias tier', () => {
+    assert.equal(/** @type {any} */ (resolveFull(Q('Will you require sponsorship?', 'radio', ['Yes', 'No']), full())).source, 'learned');
+    const a = /** @type {any} */ (resolveFull(Q('Can you work here without sponsorship', 'radio', ['Yes', 'No']), full()));
+    assert.deepEqual([a.source, a.value], ['alias', 'Yes']);
+  });
+  test('a synonym fills a non-sensitive label and parks a sensitive one', () => {
+    const ok = /** @type {any} */ (resolveFull(Q('Are you eligible to work in this country?', 'radio', ['Yes', 'No']), full()));
+    assert.deepEqual([ok.action, ok.source, ok.value], ['fill', 'synonym', 'Yes']);
+    const vet = resolveFull(Q('Are you a protected veteran?', 'radio', ['Yes', 'No']), full());
+    assert.equal(vet.action, 'park');
+  });
+  test('the gate allows every resolver source on a plain label and refuses synonym, contact and derived on a sensitive one', () => {
+    for (const source of ['learned', 'alias', 'synonym', 'contact', 'account_email', 'one_time', 'salary_floor', 'derived']) assert.equal(sourceAllowed({ source }, 'City'), true, source);
+    for (const source of ['learned', 'alias', 'one_time']) assert.equal(sourceAllowed({ source }, 'Veteran status'), true, source);
+    for (const source of ['synonym', 'contact', 'derived', 'default', 'salary_floor']) assert.equal(sourceAllowed({ source }, 'Veteran status'), false, source);
+    assert.equal(sourceAllowed({ source: 'derived' }, 'I agree to the terms'), false);
+    assert.equal(sourceAllowed({ source: 'default' }, 'City'), false);
+  });
+});
+
+describe('resolveFieldAnswer (total): consent, veteran, multiselect', () => {
+  test('consent fills from an alias with polarity; an unknown consent label parks', () => {
+    assert.deepEqual(resolveFull(Q('I accept the terms and conditions', 'checkbox'), full()), { action: 'fill', value: true, bankKey: 'terms_consent', source: 'alias' });
+    assert.deepEqual(resolveFull(Q('I do not accept the terms and conditions', 'checkbox'), full()), { action: 'fill', value: false, bankKey: 'terms_consent', source: 'alias' });
+    assert.deepEqual(resolveFull(Q('I consent to the processing of my data', 'checkbox'), full()), { action: 'park', reason: 'consent_requires_bank_key', bankKey: null });
+  });
+  test('veteran: both wordings present gives one fill (the first-listed); one present fills it; none parks', () => {
+    const both = /** @type {any} */ (resolveFull(Q('Veteran status', 'select', ['I am not a veteran', 'not a protected veteran', 'Decline']), full()));
+    assert.deepEqual([both.action, both.value], ['fill', 'I am not a veteran']);
+    const one = /** @type {any} */ (resolveFull(Q('Veteran status', 'select', ['Not a protected veteran', 'Decline']), full()));
+    assert.deepEqual([one.action, one.value], ['fill', 'Not a protected veteran']);
+    assert.equal(resolveFull(Q('Veteran status', 'select', ['Yes', 'Decline']), full()).action, 'park');
+  });
+  test('a multiselect fact into a select takes the first value with exactly one option; none parks; a plain text field parks', () => {
+    const r = /** @type {any} */ (resolveFull(Q('Work location preference', 'select', ['Hybrid', 'On-site']), full()));
+    assert.deepEqual([r.action, r.value, r.fallbackRank], ['fill', 'Hybrid', 2]);
+    const dup = /** @type {any} */ (resolveFull(Q('Work location preference', 'radio', ['Remote', 'remote.', 'Hybrid']), full()));
+    assert.deepEqual([dup.action, dup.value], ['fill', 'Hybrid']);
+    assert.equal(resolveFull(Q('Work location preference', 'select', ['On-site']), full()).action, 'park');
+    assert.equal(resolveFull(Q('Work location preference', 'text'), full()).action, 'park');
+    assert.equal(/** @type {any} */ (resolveFull({ ...Q('Work location preference', 'text'), probe: true }, full())).value, 'remote');
+  });
+});
+
+describe('resolveFieldAnswer (total): derived "previously worked for"', () => {
+  const facts = { files: {}, employerCorpus: ['# Projects\nAcme Corp, 2015 to 2019', 'Globex Inc, 2020'] };
+  const base = { company: 'SailPoint, Inc.', facts };
+  test('the normalizer strips legal suffixes, case, punctuation and unicode forms', () => {
+    assert.equal(normalizeCompany('SailPoint, Inc.'), 'sailpoint');
+    assert.equal(normalizeCompany('ＳａｉｌＰｏｉｎｔ LLC'), 'sailpoint');
+    assert.equal(normalizeCompany('Acme Co'), 'acme');
+  });
+  test('the application company, absent from every employer file, fills No', () => {
+    const r = /** @type {any} */ (resolveFull(Q('Have you previously worked for SailPoint?', 'radio', ['Yes', 'No']), full(base)));
+    assert.deepEqual([r.action, r.value, r.source], ['fill', 'No', 'derived']);
+    assert.equal(/** @type {any} */ (resolveFull(Q('Have you previously been employed by SailPoint, Inc.', 'text'), full(base))).value, 'No');
+  });
+  test('a partner/customer question, another company, a company named in the data, and empty data all park', () => {
+    assert.equal(resolveFull(Q('Are you a partner or customer of SailPoint?', 'radio', ['Yes', 'No']), full(base)).action, 'park');
+    assert.equal(resolveFull(Q('Have you previously worked for or been a partner of SailPoint?', 'radio', ['Yes', 'No']), full(base)).action, 'park');
+    assert.equal(resolveFull(Q('Have you previously worked for Globex?', 'radio', ['Yes', 'No']), full(base)).action, 'park');
+    const named = /** @type {any} */ (resolveFull(Q('Have you previously worked for SailPoint?', 'radio', ['Yes', 'No']), full({ ...base, facts: { files: {}, employerCorpus: ['Consultant at sailpoint, 2012'] } })));
+    assert.deepEqual([named.action, named.reason], ['park', 'employer_named_in_data']);
+    assert.equal(resolveFull(Q('Have you previously worked for SailPoint?', 'radio', ['Yes', 'No']), full({ ...base, facts: { files: {}, employerCorpus: [] } })).action, 'park');
+  });
+});
+
+describe('data facts', () => {
+  test('reads the allow-list, never project-background, and never throws on missing files', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'datafacts-'));
+    fs.mkdirSync(path.join(dir, 'projects'));
+    fs.mkdirSync(path.join(dir, 'project-background'));
+    fs.writeFileSync(path.join(dir, 'project-index.md'), 'INDEX Acme');
+    fs.writeFileSync(path.join(dir, 'projects', 'one.md'), 'PROJECT one');
+    fs.writeFileSync(path.join(dir, 'project-background', 'secret.md'), 'BACKGROUND secret');
+    const f = loadDataFacts(dir);
+    assert.deepEqual(f.employerCorpus, ['INDEX Acme', 'PROJECT one']);
+    assert.equal(f.files['profile.md'], '');
+    assert.ok(!JSON.stringify(f).includes('BACKGROUND'));
+    assert.deepEqual(loadDataFacts(path.join(dir, 'nope')), { files: {}, employerCorpus: [] });
   });
 });
