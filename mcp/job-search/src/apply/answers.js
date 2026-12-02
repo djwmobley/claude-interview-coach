@@ -68,6 +68,16 @@ export function stripRequiredMark(s) {
  * @returns {string}
  */
 export function oneTimeKey(s) {
+  return normalizeLabel(s);
+}
+
+/**
+ * The ONE normalizer for every label comparison and key against bank labels (parse, match, write, verify,
+ * assisted lookups, one-time keys): required mark stripped, then normalizeText. No profile flag involved.
+ * @param {unknown} s
+ * @returns {string}
+ */
+export function normalizeLabel(s) {
   return normalizeText(stripRequiredMark(s));
 }
 
@@ -250,14 +260,14 @@ export function parseAnswerBank(rawText, opts = {}) {
       if (modifier !== null && modifier !== 'invert') {
         throw new JobSearchError('VALIDATION', `apply-answers.md: unrecognized alias modifier "${modifier}" under key "${currentKey}" (line ${lineNo}); only "invert" is recognized`, { details: { key: currentKey, line: lineNo } });
       }
-      const label = normalizeText(stripRequiredMark(aliasMatch[1]));
+      const label = normalizeLabel(aliasMatch[1]);
       registerLabel(labels, label, currentKey, 'alias', modifier === 'invert' ? 'invert' : 'same', lineNo);
       continue;
     }
 
     const learnedMatch = LEARNED_RE.exec(line);
     if (learnedMatch) {
-      const label = normalizeText(stripRequiredMark(learnedMatch[1]));
+      const label = normalizeLabel(learnedMatch[1]);
       registerLabel(labels, label, currentKey, 'learned', 'same', lineNo);
       continue;
     }
@@ -379,10 +389,10 @@ export function appendLearnedLabel(bankText, key, label) {
   if (start === -1) throw new JobSearchError('VALIDATION', `appendLearnedLabel: key "${key}" not found in bank`, { details: { key } });
 
   const cleanLabel = stripRequiredMark(String(label));
-  const normLabel = normalizeText(cleanLabel);
+  const normLabel = normalizeLabel(cleanLabel);
   const alreadyLearned = lines.slice(start, end).some((l) => {
     const m2 = LEARNED_RE.exec(l.trim());
-    return m2 && normalizeText(stripRequiredMark(m2[1])) === normLabel;
+    return m2 && normalizeLabel(m2[1]) === normLabel;
   });
   if (alreadyLearned) return bankText;
 
@@ -669,7 +679,7 @@ function applyPolarity(fact, polarity) {
  * @returns {MatchResult}
  */
 export function matchQuestion(bank, input) {
-  const normLabel = normalizeText(input.label);
+  const normLabel = normalizeLabel(input.label);
   /** @type {LabelEntry|undefined} */
   let hit = bank.labels.get(normLabel);
   /** @type {'learned'|'alias'|'synonym'|null} */

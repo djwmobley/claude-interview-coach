@@ -22,7 +22,7 @@
  * pinned normalizeText (EEO keys use EEO_TAXONOMY's exact spellings). Two-plus options for a candidate, or
  * zero for every candidate, park with no_exact_option. A fill picked by a fallback carries fallbackRank.
  */
-import { normalizeText, matchCandidates, answerCandidates, stripRequiredMark, SALARY_LABEL_RE, HOURLY_RE } from '../answers.js';
+import { normalizeText, normalizeLabel, matchCandidates, answerCandidates, SALARY_LABEL_RE, HOURLY_RE } from '../answers.js';
 
 const FIELD_KINDS = Object.freeze(['text', 'textarea', 'select', 'radio', 'checkbox']);
 
@@ -61,7 +61,7 @@ export function resolveFieldAnswer(field, ctx) {
   if (!FIELD_KINDS.includes(kind)) return { action: 'park', reason: 'unsupported_field_kind', bankKey: null };
   // A one-time answer a human posted for THIS application and this exact label wins over the bank.
   const oneTime = ctx.oneTime && typeof ctx.oneTime === 'object' ? ctx.oneTime : null;
-  const oneKey = normalizeText(stripRequiredMark(question));
+  const oneKey = normalizeLabel(question);
   if (oneTime && oneKey && Object.prototype.hasOwnProperty.call(oneTime, oneKey) && typeof oneTime[oneKey] === 'string' && oneTime[oneKey].trim()) {
     return finishValue('one_time', oneTime[oneKey], kind, options, 'learned', null, null, null);
   }
@@ -77,7 +77,7 @@ export function resolveFieldAnswer(field, ctx) {
     return finishValue(contactKey, value, kind, options, 'contact', null, null, null);
   }
 
-  const label = ctx.bank.labels.get(norm);
+  const label = ctx.bank.labels.get(normalizeLabel(question));
   if (!label) return required ? { action: 'park', reason: 'no_exact_match', bankKey: null } : { action: 'skip_optional', reason: 'no_exact_match' };
   if (label.tier !== 'learned') return required ? { action: 'park', reason: 'not_exact_learned', bankKey: label.key } : { action: 'skip_optional', reason: 'not_exact_learned' };
   const fact = ctx.bank.facts.get(label.key);

@@ -40,7 +40,7 @@ import {
   ASSISTED_LEASE_ENV, validateLease, closeLease, updateLeaseState, tripBreaker,
 } from '../core/easy-apply-state.js';
 import { recordAssistedNextClick } from '../core/applications.js';
-import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText, stripRequiredMark } from '../apply/answers.js';
+import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText, normalizeLabel } from '../apply/answers.js';
 import { fillMultiselect } from '../apply/assisted/multiselect.js';
 import { fillSourceBrowse } from '../apply/assisted/source-browse.js';
 import { resolveFieldAnswer, sanitizeValue } from '../apply/assisted/answers.js';
@@ -266,14 +266,14 @@ export function makeAssistedApplyTool(seams = {}) {
         // retries the operation on the new ref, anything else (zero, several, a second stale_ref) fails as before.
         let ref = f.ref;
         let retried = false;
-        const labelKey = normalizeText(stripRequiredMark(String(f.question ?? '')));
+        const labelKey = normalizeLabel(String(f.question ?? ''));
         /** @param {'openListbox'|'readField'|'typeText'|'chooseOption'|'chooseRadio'|'setCheckbox'} name @param {...any} rest */
         const callOp = async (name, ...rest) => {
           const r = await sess.driver[name](ref, ...rest);
           if (!r || r.ok !== false || r.reason !== 'stale_ref' || retried) return r;
           retried = true;
           const again = await sess.driver.snapshot();
-          const hits = (Array.isArray(again?.fields) ? again.fields : []).filter((/** @type {any} */ x) => x.kind === f.kind && labelKey && normalizeText(stripRequiredMark(String(x.question ?? ''))) === labelKey);
+          const hits = (Array.isArray(again?.fields) ? again.fields : []).filter((/** @type {any} */ x) => x.kind === f.kind && labelKey && normalizeLabel(String(x.question ?? '')) === labelKey);
           if (hits.length !== 1) {
             slog.info({ evt: 'assisted_stale_retry', app: sess.app.id, ref, kind: f.kind, op: name, outcome: hits.length === 0 ? 'no_match' : 'ambiguous', matches: hits.length });
             return r;
