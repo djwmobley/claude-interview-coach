@@ -117,15 +117,14 @@ export function guestCardsToCards(raw) {
 
 /**
  * LinkedIn appends its verified-badge text to the title element's accessible text ("<title> with
- * verification"); the linkedinJobCards extractor reads that text.content wholesale, so it arrives here
- * still attached. Stripped at the point the card is parsed (structural fix; normalize.js's
+ * verification"); the card's text.content arrives here still attached. Stripped at the point the card is parsed (structural fix; normalize.js's
  * cleanTitleText also strips known trailing UI fragments as a config-driven defense in depth for any
  * source, in case this or another adapter ever misses one).
  */
 const TITLE_BADGE_RE = /\s+with verification\s*$/i;
 
 /**
- * Map one card from the `linkedinJobCards` extractor. Exported for tests.
+ * Map one guest card. Exported for tests.
  * @param {any} card
  */
 export function mapCard(card) {
@@ -170,7 +169,7 @@ async function saveSnapshot(ctx, cap, meta) {
 
 /**
  * Navigate to one guest list page and read it, with at most one reload. A guest page is a static fragment:
- * goto, read the markers and cards, classify (core/linkedin-listclass.js, mode 'guest'); never a hydration
+ * goto, read the markers and cards, classify (core/linkedin-listclass.js); never a hydration
  * wait or a scroll. A page that classifies `unknown` is reloaded ONCE (when ctx.reserveReload grants it: a
  * per-run cap) and read again; the reload does not reserve page budget.
  * @param {import('../browser/capability.js').Capability} cap
@@ -223,7 +222,7 @@ async function readGuestPage(cap, nav, o, retried) {
     uniqueIds.add(c.id);
     if (mapCard(c)) validIds.add(c.id);
   }
-  const verdict = classifyLinkedInPage({ mode: 'guest', pageIndex: o.pageIndex, page1Parsed: o.page1Parsed, deduped: validIds.size, liCount, status: nav.status, finalPath, cfMitigated: nav.cfMitigated, requested: o.requested, retried, markers });
+  const verdict = classifyLinkedInPage({ pageIndex: o.pageIndex, page1Parsed: o.page1Parsed, deduped: validIds.size, liCount, status: nav.status, finalPath, cfMitigated: nav.cfMitigated, requested: o.requested, retried, markers });
   const rawCards = uniqueIds.size + skipped;
   return { verdict, cards, markers, liCount, idSkipped: skipped, rawCards, rejectedCards: skipped + (uniqueIds.size - validIds.size) };
 }
@@ -287,10 +286,7 @@ export const linkedin = defineAdapter({
           const uniqueIds = new Set(cards.map((c) => (c && typeof c.id === 'string' ? c.id : '')).filter(Boolean));
           if (verdict.classification !== 'results') {
             ctx.log({ evt: 'linkedin_page', query, page_index: pageIndex, deduped_cards: fetched.rawCards, parsed: 0, mapcard_rejects: fetched.rejectedCards, id_skipped: fetched.idSkipped, classification: verdict.classification, reason: verdict.reason, retried });
-            let snapshot = null;
-            if (verdict.classification !== 'explicit_empty') {
-              snapshot = await saveSnapshot(ctx, cap, { query, pageIndex, classification: verdict.classification });
-            }
+            const snapshot = await saveSnapshot(ctx, cap, { query, pageIndex, classification: verdict.classification });
             if (verdict.classification === 'end_of_results') {
               if (pageIndex === 2) eorOnPage2++;
               yield { kind: 'batch', query, pageIndex, parsed: 0, status: nav.status, url: nav.url };
@@ -299,7 +295,7 @@ export const linkedin = defineAdapter({
             // Cards were on the page but none survived mapCard: still a wall (visible friction beats silent loss), with its own reason.
             const unparseable = fetched.rawCards > 0 && fetched.rejectedCards === fetched.rawCards && verdict.classification === 'unknown';
             const detail = `${unparseable ? `cards present but unparseable (${fetched.rejectedCards} rejected by mapCard)` : verdict.reason}${retried ? ' after one reload' : ''}${reloadRefused ? '; reload cap reached' : ''}`;
-            yield { kind: 'wall', query, pageIndex, wallKind: verdict.classification, detail, snapshot, signals: { parsed: 0, status: nav.status, cfMitigated: nav.cfMitigated, url: nav.url, challengeCloudflare: !!markers.challengeCloudflare, challengeForm: !!markers.challengeForm, recaptcha: !!markers.recaptcha, guestInterstitial: !!markers.guestInterstitial, loginForm: !!markers.loginForm, emptyState: false } };
+            yield { kind: 'wall', query, pageIndex, wallKind: verdict.classification, detail, snapshot, signals: { parsed: 0, status: nav.status, cfMitigated: nav.cfMitigated, url: nav.url, challengeCloudflare: !!markers.challengeCloudflare, challengeForm: !!markers.challengeForm, recaptcha: !!markers.recaptcha, guestInterstitial: !!markers.guestInterstitial, loginForm: !!markers.loginForm } };
             yield { kind: 'batch', query, pageIndex, parsed: 0, status: nav.status, url: nav.url };
             break;
           }

@@ -1,104 +1,16 @@
 // @ts-check
 /**
- * LinkedIn guest list path: the capability's hydration wait and the adapter's reload / wall flow. No real
- * browser is started.
+ * LinkedIn guest list path: the adapter's reload / wall flow. No real browser is started.
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { linkedin } from '../src/adapters/linkedin.js';
 import { classifyPage } from '../src/browser/wall.js';
-import { makeCapability } from '../src/browser/capability.js';
 import { makeReloadReserver } from '../src/core/scan-run.js';
 import { testConfig } from './helpers/scan-fixtures.js';
 
 // ---------------------------------------------------------------------------------------------------------
-// The capability's hydration wait, over a fake page with a virtual clock.
-// ---------------------------------------------------------------------------------------------------------
-
-describe('capability.waitForHydration', () => {
-  /**
-   * @param {Array<{ cards?: number, empty?: boolean, shell?: boolean }>} script one state per poll; the last repeats
-   * @param {{ onSleep?: (total: number) => void }} [o]
-   */
-  function fakePage(script, o = {}) {
-    const st = { polls: 0, slept: 0 };
-    const page = {
-      async evaluate() {
-        const s = script[Math.min(st.polls, script.length - 1)];
-        st.polls++;
-        return { cards: 0, empty: false, shell: false, ...s };
-      },
-      async waitForTimeout(/** @type {number} */ ms) {
-        st.slept += ms;
-        if (o.onSleep) o.onSleep(st.slept);
-      },
-    };
-    return { page, st };
-  }
-  const capOf = (/** @type {any} */ page, signal = new AbortController().signal) => /** @type {any} */ (makeCapability(page, { registry: /** @type {any} */ ({}), source: 'linkedin', signal }));
-
-  test('cards that appear after a delay end the wait and report what was seen', async () => {
-    const { page, st } = fakePage([{}, {}, { cards: 25, shell: true }]);
-    const r = await capOf(page).waitForHydration({ maxMs: 15000 });
-    assert.equal(r.reason, 'cards');
-    assert.equal(r.cards, 25);
-    assert.equal(st.polls, 3);
-    assert.equal(st.slept, 1000);
-  });
-  test('the explicit empty-state selector ends the wait', async () => {
-    const { page } = fakePage([{}, { empty: true }]);
-    assert.equal((await capOf(page).waitForHydration()).reason, 'empty');
-  });
-  test('the shell alone does NOT end the wait: it runs to the full 15 s and times out', async () => {
-    const { page, st } = fakePage([{ shell: true }]);
-    const r = await capOf(page).waitForHydration({ maxMs: 15000 });
-    assert.equal(r.reason, 'timeout');
-    assert.equal(st.slept, 15000);
-    assert.equal(st.polls, 31);
-  });
-  test('page 2 with the shell up and cards arriving at 5 s (the adapter\'s real options): the wait keeps going and reports cards, not an end of results', async () => {
-    const script = [...Array.from({ length: 10 }, () => ({ shell: true })), { shell: true, cards: 22 }];
-    const { page, st } = fakePage(script);
-    const r = await capOf(page).waitForHydration({ maxMs: 15000, settleShellMs: null });
-    assert.equal(r.reason, 'cards');
-    assert.equal(r.cards, 22);
-    assert.equal(st.slept, 5000);
-  });
-  test('page 2+ (settleShellMs): the shell must hold with no cards for the settle time, then the wait ends', async () => {
-    const { page, st } = fakePage([{ shell: true }]);
-    const r = await capOf(page).waitForHydration({ maxMs: 15000, settleShellMs: 2000 });
-    assert.equal(r.reason, 'shell_settled');
-    assert.equal(st.slept, 2000);
-  });
-  test('settle restarts when the shell disappears (still loading)', async () => {
-    const { page, st } = fakePage([{ shell: true }, { shell: true }, { shell: false }, { shell: true }]);
-    const r = await capOf(page).waitForHydration({ maxMs: 15000, settleShellMs: 2000 });
-    assert.equal(r.reason, 'shell_settled');
-    assert.ok(st.slept >= 3500, `settle restarted: slept ${st.slept}`);
-  });
-  test('maxMs is capped at 30 s', async () => {
-    const { page, st } = fakePage([{}]);
-    const r = await capOf(page).waitForHydration({ maxMs: 999999 });
-    assert.equal(r.reason, 'timeout');
-    assert.equal(st.slept, 30000);
-  });
-  test('the run abort signal (which the 40-minute run deadline also fires) stops the wait mid-way', async () => {
-    const ac = new AbortController();
-    const { page, st } = fakePage([{}], { onSleep: (total) => { if (total >= 1500) ac.abort(); } });
-    await assert.rejects(capOf(page, ac.signal).waitForHydration({ maxMs: 15000 }), /run aborted/);
-    assert.ok(st.slept < 15000, `stopped early after ${st.slept} ms`);
-  });
-  test('an already-aborted signal never polls', async () => {
-    const ac = new AbortController();
-    ac.abort();
-    const { page, st } = fakePage([{}]);
-    await assert.rejects(capOf(page, ac.signal).waitForHydration(), /run aborted/);
-    assert.equal(st.polls, 0);
-  });
-});
-
-// ---------------------------------------------------------------------------------------------------------
-// The adapter: wait, parse, reload once, wall.
+// The adapter: parse, reload once, wall.
 // ---------------------------------------------------------------------------------------------------------
 
 const profileOf = (/** @type {string[]} */ kws) => /** @type {any} */ ({
@@ -114,7 +26,7 @@ const guestCard = (/** @type {string} */ id) => ({
 
 /**
  * A scripted guest page per goto: `ids` are the cards it carries; `renderAfterReload` true shows nothing until
- * a reload. The guest endpoint is a static fragment, so the cap never hydrates or scrolls: both throw here.
+ * a reload. The guest endpoint is a static fragment, so the cap never scrolls: it throws here.
  * @param {Array<{ ids?: string[], li?: number, renderAfterReload?: boolean, finalPath?: string, status?: number, markers?: any }>} pages
  * @param {{ reserveReload?: () => boolean }} [o]
  */
@@ -129,7 +41,6 @@ function harness(pages, o = {}) {
     signal: new AbortController().signal,
     async goto() { cur = pages[st.gotos] ?? {}; st.gotos++; shown = !cur.renderAfterReload; return nav(); },
     async reload() { st.reloads++; shown = true; return nav(); },
-    async waitForHydration() { throw new Error('guest pages must never wait for hydration'); },
     async scrollToBottom() { throw new Error('guest pages must never scroll'); },
     async readHtml() { return '<html><body>page</body></html>'; },
     async readJson(/** @type {string} */ name) {
@@ -173,8 +84,8 @@ async function run(/** @type {any} */ ctx, /** @type {string[]} */ kws) {
   return out;
 }
 
-describe('linkedin adapter (guest): no hydration wait, one reload, one wall', () => {
-  test('cards on the fragment are parsed: one navigation, no reload, no wall, no hydration wait, no scroll', async () => {
+describe('linkedin adapter (guest): one reload, one wall', () => {
+  test('cards on the fragment are parsed: one navigation, no reload, no wall, no scroll', async () => {
     const h = harness([{ ids: ids(6) }]);
     const r = await run(h.ctx, ['CTO']);
     assert.equal(r.listings.length, 6);

@@ -128,30 +128,6 @@ export function indeedEmptyState() {
 }
 
 /**
- * LinkedIn job cards from the search results list.
- */
-export function linkedinJobCards() {
-  const cards = document.querySelectorAll('[data-job-id], [data-occludable-job-id]');
-  const out = [];
-  for (const c of cards) {
-    const id = c.getAttribute('data-job-id') || c.getAttribute('data-occludable-job-id');
-    if (!id || !/^\d+$/.test(id)) continue;
-    const title = c.querySelector('a[href*="/jobs/view/"] strong, .job-card-list__title, a.job-card-container__link');
-    const company = c.querySelector('.job-card-container__primary-description, .artdeco-entity-lockup__subtitle, .job-card-container__company-name');
-    const loc = c.querySelector('.job-card-container__metadata-item, .artdeco-entity-lockup__caption');
-    const time = c.querySelector('time');
-    out.push({
-      id,
-      title: title ? String(title.textContent || '').trim() : null,
-      company: company ? String(company.textContent || '').trim() : null,
-      location: loc ? String(loc.textContent || '').trim() : null,
-      datetime: time ? time.getAttribute('datetime') : null,
-    });
-  }
-  return out;
-}
-
-/**
  * LinkedIn guest search fragment (/jobs-guest/jobs/api/seeMoreJobPostings/search): one `li` per job card.
  * Returns each card's raw link href, its data-entity-urn when present, and the text fields; no id is parsed
  * here (the adapter does that, with the same rule normalize.js uses). `liCount` is the raw number of `li`
@@ -179,35 +155,6 @@ export function linkedinGuestCards() {
     });
   }
   return { cards, liCount: lis.length };
-}
-
-/**
- * LinkedIn hydration probe, polled by the capability's waitForHydration while the Ember app is still a
- * loading skeleton. `cards` counts unique job ids that look like a card mapCard would accept (numeric id of
- * 6+ digits and a non-empty title); `empty` is LinkedIn's own no-results selector; `shell` is the same
- * search-shell evidence. Booleans and a count only, never page text.
- */
-export function linkedinHydration() {
-  const seen = new Set();
-  for (const c of document.querySelectorAll('[data-job-id], [data-occludable-job-id]')) {
-    const id = c.getAttribute('data-job-id') || c.getAttribute('data-occludable-job-id');
-    if (!id || !/^\d{6,}$/.test(id) || seen.has(id)) continue;
-    const title = c.querySelector('a[href*="/jobs/view/"] strong, .job-card-list__title, a.job-card-container__link');
-    if (!title || !String(title.textContent || '').trim()) continue;
-    seen.add(id);
-  }
-  return {
-    cards: seen.size,
-    empty: !!document.querySelector('.jobs-search-no-results-banner, .jobs-search-no-results, [class*="no-results"]'),
-    shell: !!document.querySelector('.jobs-search-results-list, .scaffold-layout__list, .jobs-search-pagination, .artdeco-pagination, .jobs-search-results-list__subtitle, .jobs-search-results-list__title-heading'),
-  };
-}
-
-/**
- * LinkedIn empty-state marker.
- */
-export function linkedinEmptyState() {
-  return !!document.querySelector('.jobs-search-no-results-banner, .jobs-search-no-results, [class*="no-results"]');
 }
 
 /**
@@ -377,10 +324,7 @@ export const EXTRACTORS = Object.freeze({
   indeedDomJobs,
   indeedEmptyState,
   indeedChallengeProbe,
-  linkedinJobCards,
   linkedinGuestCards,
-  linkedinHydration,
-  linkedinEmptyState,
   linkedinJobDetail,
   linkedinGuestJobDetail,
   indeedApplyState,

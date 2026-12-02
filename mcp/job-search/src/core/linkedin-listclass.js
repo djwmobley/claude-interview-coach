@@ -14,15 +14,12 @@ export function pageStopThreshold(page1Parsed) {
 }
 
 /** The closed set of list-page classifications, in priority order. */
-export const LIST_CLASSES = Object.freeze(['login', 'throttle_or_block', 'results', 'explicit_empty', 'end_of_results', 'unhydrated_after_retry', 'unknown']);
-
-/** Classes the run loop counts as a wall (the source stops and the backoff counter advances). */
-export const WALL_CLASSES = Object.freeze(['login', 'throttle_or_block', 'unhydrated_after_retry', 'unknown']);
+export const LIST_CLASSES = Object.freeze(['login', 'throttle_or_block', 'results', 'end_of_results', 'unknown']);
 
 const LOGIN_PATH = /^\/(login|checkpoint|authwall|uas)(\/|$)/i;
 
 /**
- * Guest search fragment (mode 'guest'): a static HTML list with no hydration, shell or empty-state selector.
+ * Guest search fragment: a static HTML list with no hydration, shell or empty-state selector.
  * TOTAL, wall checks first, then:
  *   results          1+ mapped cards
  *   end_of_results   page 2+, 0 `li`, HTTP 200, after a non-empty page 1 (a wall marker already returned above)
@@ -49,8 +46,8 @@ function classifyGuestPage(p, m) {
 /**
  * TOTAL classification of one guest list page (the only list path); see the rules above. `unknown` counts
  * as a wall; the caller turns it into a wall event.
- * @param {{ mode?: 'guest', liCount?: number, pageIndex: number, page1Parsed: number, deduped: number, status?: number|null, finalPath?: string, cfMitigated?: string|null, requested?: { keywords: string, location: string }, markers?: any, retried?: boolean }} p
- * @returns {{ classification: 'login'|'throttle_or_block'|'results'|'explicit_empty'|'end_of_results'|'unhydrated_after_retry'|'unknown', reason: string }}
+ * @param {{ liCount?: number, pageIndex: number, page1Parsed: number, deduped: number, status?: number|null, finalPath?: string, cfMitigated?: string|null, requested?: { keywords: string, location: string }, markers?: any, retried?: boolean }} p
+ * @returns {{ classification: 'login'|'throttle_or_block'|'results'|'end_of_results'|'unknown', reason: string }}
  */
 export function classifyLinkedInPage(p) {
   return classifyGuestPage(p, p.markers ?? {});
