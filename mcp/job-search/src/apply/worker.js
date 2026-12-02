@@ -30,6 +30,8 @@ import crypto from 'node:crypto';
 import { getEnv, loadConfig, packageRoot, repoRoot } from '../core/config.js';
 import { connectDedicated as defaultConnectDedicated, withTransaction } from '../core/db.js';
 import { errFields } from '../core/errors.js';
+import { ensureScanChromeGuarded } from '../core/ensure-scan-chrome.js';
+import { underTestRunner } from '../core/test-guard.js';
 import { log as defaultLog } from '../core/logger.js';
 import {
   getApplication, transition, transitionUnwrapped, markSubmitted, hasSubmitRequestSentEver,
@@ -213,6 +215,8 @@ function checkLinkedResume(outputRoot, relPath) {
  * @property {import('../core/config.js').Env} [env]
  * @property {() => Promise<import('pg').Client>} [connectDedicated]
  * @property {typeof defaultConnectSession} [connectSession]
+ * @property {() => Promise<Array<{ code: string, err_message?: string }>>} [ensureScanChrome] test seam: replaces the
+ *   shared scan Chrome ensure step (src/core/ensure-scan-chrome.js), which is skipped under the test runner
  * @property {Record<string, any>} [adapters] test seam: override the ADAPTERS registry
  * @property {import('./answers.js').AnswerBank} [answerBank]
  * @property {string} [outputRoot]
@@ -445,6 +449,19 @@ export async function runApplyWorker(applicationId, deps = {}) {
     }
     progress({ applicationId, message: 'submitting' });
     log({ evt: 'apply_started', application_id: applicationId, ats: app.ats_type });
+
+    // Every apply entry point reaches this point (dashboard Retry/answer-resume/one-click via bin/apply.js,
+    // auto-apply, the approved driver, assisted Easy Apply and Workday), so this is the one place that makes
+    // sure the scan Chrome is running. Classify-only adapters never touch the browser. Never throws: a launch
+    // failure is logged and the run proceeds to its own clear BROWSER_UNAVAILABLE. Under the test runner the
+    // real launcher is skipped unless a test injects deps.ensureScanChrome.
+    if (adapters[app.ats_type] && !adapters[app.ats_type].classifyOnly) {
+      const ensureChrome = deps.ensureScanChrome ?? (underTestRunner() ? null : (() => ensureScanChromeGuarded(env, log)));
+      if (ensureChrome) {
+        const chromeWarnings = await ensureChrome();
+        for (const w of chromeWarnings ?? []) log({ evt: 'apply_scan_chrome_warning', application_id: applicationId, code: w.code, err_message: w.err_message ?? null });
+      }
+    }
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), assisted ? EASY_APPLY_TIMEOUT_MS : APPLY_TIMEOUT_MS);
