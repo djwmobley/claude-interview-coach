@@ -4,10 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { linkedin, classifyLinkedInPage, pageStopThreshold, listUrl } from '../src/adapters/linkedin.js';
-import { LIST_CLASSES } from '../src/core/linkedin-listclass.js';
+import { linkedin, pageStopThreshold, listUrl } from '../src/adapters/linkedin.js';
 import { classifyPage } from '../src/browser/wall.js';
-import { EXTRACTORS, linkedinSearchShell, wallMarkers } from '../src/browser/extractors.js';
+import { wallMarkers } from '../src/browser/extractors.js';
 import { sanitizeSnapshotHtml, createSnapshotSaver, MAX_SNAPSHOTS_PER_RUN } from '../src/core/linkedin-snapshot.js';
 import { linkedinThrottleLines } from '../src/core/report.js';
 import { testConfig } from './helpers/scan-fixtures.js';
@@ -232,30 +231,6 @@ describe('linkedin guest paging: continue while li > 0, start = cumulative raw l
   });
 });
 
-describe('classifyLinkedInPage (total)', () => {
-  const base = { pageIndex: 2, page1Parsed: 50, deduped: 0, status: 200, finalPath: '/jobs/search/', requested: { keywords: 'CTO', location: 'Houston, TX' }, shell: { shell: true, path: '/jobs/search/', keywords: 'CTO', location: 'Houston, TX' }, markers: {}, emptyState: false };
-  test('every input maps to one of the seven classes', () => {
-    const classes = new Set(LIST_CLASSES);
-    const variants = [
-      { deduped: 3 }, {}, { emptyState: true }, { pageIndex: 1 }, { page1Parsed: 0 }, { status: 403 }, { status: null }, { shell: null },
-      { shell: { shell: false } }, { markers: { guestInterstitial: true } }, { finalPath: '/login' }, { shell: { shell: true, path: '/jobs/search/', keywords: 'X', location: 'Houston, TX' } },
-    ];
-    for (const v of variants) {
-      const c = classifyLinkedInPage(/** @type {any} */ ({ ...base, ...v }));
-      assert.ok(classes.has(c.classification), JSON.stringify(v));
-    }
-  });
-  test('only the all-conditions case is end_of_results', () => {
-    assert.equal(classifyLinkedInPage(/** @type {any} */ (base)).classification, 'end_of_results');
-    assert.equal(classifyLinkedInPage(/** @type {any} */ ({ ...base, pageIndex: 1 })).classification, 'unknown');
-    assert.equal(classifyLinkedInPage(/** @type {any} */ ({ ...base, page1Parsed: 0 })).classification, 'unknown');
-  });
-  test('keyword comparison ignores case and surrounding whitespace', () => {
-    const c = classifyLinkedInPage(/** @type {any} */ ({ ...base, shell: { ...base.shell, keywords: ' cto ' } }));
-    assert.equal(c.classification, 'end_of_results');
-  });
-});
-
 describe('suspected throttle (S5)', () => {
   const eor = () => [page({ ids: ids(50) }), page({ ids: [] })];
   test('3 of 3 queries ending on page 2 emits the warning and stats', async () => {
@@ -384,18 +359,6 @@ describe('extractors', () => {
       g.location = saved.location;
     }
   }
-  test('linkedinSearchShell is registered and reports path and the same params the page carries', () => {
-    assert.equal(EXTRACTORS.linkedinSearchShell, linkedinSearchShell);
-    const r = withDom({ present: ['.jobs-search-results-list'] }, () => linkedinSearchShell());
-    assert.deepEqual({ ...r }, { shell: true, path: '/jobs/search/', keywords: 'CTO', location: 'Houston, TX' });
-  });
-  test('linkedinSearchShell: each affirmative element counts; none present is false', () => {
-    for (const sel of ['.jobs-search-results-list', '.scaffold-layout__list', '.jobs-search-pagination', '.artdeco-pagination', '.jobs-search-results-list__subtitle', '.jobs-search-results-list__title-heading']) {
-      assert.equal(withDom({ present: [sel] }, () => linkedinSearchShell()).shell, true, sel);
-    }
-    assert.equal(withDom({ present: [] }, () => linkedinSearchShell()).shell, false);
-    assert.equal(withDom({ present: ['.global-nav'] }, () => linkedinSearchShell()).shell, false, 'chrome alone is not the search shell');
-  });
   test('wallMarkers detects guest interstitial text and login form', () => {
     for (const text of ['Sign in to see more jobs', 'Join to view more results', 'Join LinkedIn to view more jobs', 'sign in to view more jobs']) {
       assert.equal(withDom({ text }, () => wallMarkers()).guestInterstitial, true, text);
@@ -413,22 +376,6 @@ describe('listUrl', () => {
 });
 
 describe('search-results landing and page repeat guard', () => {
-  const base = { pageIndex: 2, page1Parsed: 50, deduped: 0, status: 200, finalPath: '/jobs/search-results/', requested: { keywords: 'CTO', location: 'Houston, TX' }, shell: { shell: true, path: '/jobs/search-results/', keywords: 'CTO', location: null }, markers: {}, emptyState: false };
-  test('page-2 end of results on /jobs/search-results/ with no landed location is end_of_results', () => {
-    assert.equal(classifyLinkedInPage(/** @type {any} */ (base)).classification, 'end_of_results');
-  });
-  test('a landed location that differs fails', () => {
-    const c = classifyLinkedInPage(/** @type {any} */ ({ ...base, shell: { ...base.shell, location: 'Austin, TX' } }));
-    assert.equal(c.classification, 'unknown');
-  });
-  test('absent landed keywords still fails', () => {
-    const c = classifyLinkedInPage(/** @type {any} */ ({ ...base, shell: { ...base.shell, keywords: null } }));
-    assert.equal(c.classification, 'unknown');
-  });
-  test('quoted landed keywords match', () => {
-    const c = classifyLinkedInPage(/** @type {any} */ ({ ...base, shell: { ...base.shell, keywords: '"CTO"' } }));
-    assert.equal(c.classification, 'end_of_results');
-  });
   test('same ids on page 2 stop paging and count one repeat in the stats event', async () => {
     const a = ids(50);
     const h = harness([page({ ids: a }), page({ ids: a }), page({ ids: ids(50) })]);

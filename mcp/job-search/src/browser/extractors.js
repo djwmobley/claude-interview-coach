@@ -182,30 +182,10 @@ export function linkedinGuestCards() {
 }
 
 /**
- * LinkedIn search shell: AFFIRMATIVE evidence that the page is a LinkedIn jobs search results page (a
- * results container, pagination, or the results header), plus the path and the keywords/location params
- * the page actually landed on, so the adapter can tell a real end of results from a redirect to some other
- * query. Global nav and the search box alone do not count: a soft-block page keeps those.
- */
-export function linkedinSearchShell() {
-  const shell = !!document.querySelector('.jobs-search-results-list, .scaffold-layout__list, .jobs-search-pagination, .artdeco-pagination, .jobs-search-results-list__subtitle, .jobs-search-results-list__title-heading');
-  let params = new URLSearchParams('');
-  let path = '';
-  try {
-    const u = new URL(String(location.href));
-    params = u.searchParams;
-    path = u.pathname;
-  } catch {
-    /* leave empty: the adapter treats a missing path or params as a mismatch */
-  }
-  return { shell, path, keywords: params.get('keywords'), location: params.get('location') };
-}
-
-/**
  * LinkedIn hydration probe, polled by the capability's waitForHydration while the Ember app is still a
  * loading skeleton. `cards` counts unique job ids that look like a card mapCard would accept (numeric id of
  * 6+ digits and a non-empty title); `empty` is LinkedIn's own no-results selector; `shell` is the same
- * search-shell evidence linkedinSearchShell reads. Booleans and a count only, never page text.
+ * search-shell evidence. Booleans and a count only, never page text.
  */
 export function linkedinHydration() {
   const seen = new Set();
@@ -399,7 +379,6 @@ export const EXTRACTORS = Object.freeze({
   indeedChallengeProbe,
   linkedinJobCards,
   linkedinGuestCards,
-  linkedinSearchShell,
   linkedinHydration,
   linkedinEmptyState,
   linkedinJobDetail,
