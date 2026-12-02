@@ -32,6 +32,7 @@ function makeFakeCap(responses = {}) {
     async fill(sel, val) { calls.push(['fill', sel, val]); },
     async select(sel, val) { calls.push(['select', sel, val]); },
     async click(sel) { calls.push(['click', sel]); },
+    async press(sel, key) { calls.push(['press', sel, key]); },
     async upload(sel, relPath) { calls.push(['upload', sel, relPath]); return 'uploadResult' in responses ? responses.uploadResult : 'resume.docx'; },
     async screenshot() { calls.push(['screenshot']); return { relPath: 'applications/1/shot.png', absPath: '/x/applications/1/shot.png' }; },
     async waitFor(sel, o = {}) {
@@ -394,6 +395,7 @@ describe('workday adapter', () => {
     assert.match(SELECTORS.wizardProbe, /applyFlowMyInfoPage/);
     assert.match(SELECTORS.wizardProbe, /pageFooterNextButton/);
     assert.doesNotMatch(SELECTORS.wizardProbe, /applyFlowPage"/, 'applyFlowPage also wraps the auth gate');
+    assert.doesNotMatch(SELECTORS.wizardProbe, /progressBar/, 'the step tracker also renders on the Sign In page');
     assert.match(SELECTORS.signInToggle, /signInLink/);
     assert.match(SELECTORS.signInFormReady, /signInSubmitButton/);
     assert.match(SELECTORS.signInSubmit, /click_filter/);
@@ -432,11 +434,15 @@ describe('workday prepare stops at the wizard (assisted Workday PR-2, spec v1 cl
     assert.match(/** @type {any} */ (result).pendingQuestion.label, /^Workday sign-in did not complete/);
   });
 
-  test('gate gone but the wizard never appears -> needs_human (unrecognized_page, the existing 20 s wizard park)', async () => {
+  test('gate gone but the wizard never appears -> needs_human (sign-in did not complete; gone gate is not success)', async () => {
     const cap = makeFakeCap({ waitFor: (fake) => ({ [SELECTORS.authGate]: () => (fake.calls.some((c) => c[0] === 'click' && c[1] === SELECTORS.signInSubmit) ? null : EL) }) });
-    const result = await workday.prepare(cap, makeCtx({ credential: { username: 'jordan@example.com', password: 'pw' } }));
+    const ctx = makeCtx({ credential: { username: 'jordan@example.com', password: 'pw' } });
+    let t = 0;
+    Object.assign(ctx, { nowMs: () => t, sleep: async (/** @type {number} */ ms) => { t += ms; } });
+    const result = await workday.prepare(cap, ctx);
     assert.equal(result.outcome, 'needs_human');
-    assert.equal(/** @type {any} */ (result).pendingQuestion.kind, 'unrecognized_page');
+    assert.equal(/** @type {any} */ (result).pendingQuestion.kind, 'credential');
+    assert.match(/** @type {any} */ (result).pendingQuestion.label, /^Workday sign-in did not complete/);
   });
 
   test('a captcha on the wizard -> needs_human (captcha)', async () => {
@@ -536,20 +542,63 @@ describe('workday sign-in verification after the Sign In click', () => {
     assert.ok(!logged.includes(CRED.password) && !logged.includes(CRED.username));
   });
 
-  test('success: the auth gate is no longer visible after the click, even when the wizard probe is slow', async () => {
+  test('a gone auth gate alone is NOT success: without the wizard probe the wait times out and parks', async () => {
     const cap = makeFakeCap({
       waitFor: (fake) => {
         const clicked = fake.calls.some((c) => c[0] === 'click' && c[1] === SELECTORS.signInSubmit);
-        return {
-          [SELECTORS.authGate]: () => (clicked ? null : EL),
-          // The poll asks with a 200 ms probe (absent); the later wizard confirmation asks with a longer one.
-          [SELECTORS.wizardProbe]: (o) => (o.timeoutMs === 200 ? null : EL),
-        };
+        return { [SELECTORS.authGate]: () => (clicked ? null : EL) };
       },
     });
     const ctx = clockedCtx();
-    assert.equal((await workday.prepare(cap, ctx)).outcome, 'ok');
-    assert.equal(signInEvents(ctx)[0].outcome, 'success');
+    const result = /** @type {any} */ (await workday.prepare(cap, ctx));
+    assert.equal(result.outcome, 'needs_human');
+    assert.equal(signInEvents(ctx)[0].outcome, 'timeout');
+  });
+
+  test('the step tracker alone (progressBar, password still visible) is not success; Enter is pressed once', async () => {
+    const PW = { tagName: 'input', type: 'password', text: '' };
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: EL, [SELECTORS.passwordInput]: PW, '[data-automation-id="progressBar"]': EL } });
+    const ctx = clockedCtx();
+    const result = /** @type {any} */ (await workday.prepare(cap, ctx));
+    assert.equal(result.outcome, 'needs_human');
+    assert.deepEqual(signInEvents(ctx), [{ evt: 'workday_sign_in', outcome: 'timeout', enter_fallback: true }]);
+    assert.deepEqual(cap.calls.filter((c) => c[0] === 'press'), [['press', SELECTORS.passwordInput, 'Enter']]);
+  });
+
+  test('success needs the password gone AND the wizard visible (My Info or Next)', async () => {
+    const PW = { tagName: 'input', type: 'password', text: '' };
+    // Wizard visible but the password input still visible: not success.
+    const both = makeFakeCap({ waitFor: { [SELECTORS.authGate]: EL, [SELECTORS.passwordInput]: PW, [SELECTORS.wizardProbe]: EL } });
+    const ctx1 = clockedCtx();
+    assert.equal(/** @type {any} */ (await workday.prepare(both, ctx1)).outcome, 'needs_human');
+    assert.equal(signInEvents(ctx1)[0].outcome, 'timeout');
+    // Password gone after the click and wizard visible: success, and no Enter pressed.
+    const ok = makeFakeCap({ waitFor: (fake) => {
+      const clicked = fake.calls.some((c) => c[0] === 'click' && c[1] === SELECTORS.signInSubmit);
+      return { [SELECTORS.authGate]: EL, [SELECTORS.passwordInput]: () => (clicked ? null : PW), [SELECTORS.wizardProbe]: () => (clicked ? EL : null) };
+    } });
+    const ctx2 = clockedCtx();
+    assert.equal((await workday.prepare(ok, ctx2)).outcome, 'ok');
+    assert.deepEqual(signInEvents(ctx2), [{ evt: 'workday_sign_in', outcome: 'success' }]);
+    assert.equal(ok.calls.some((c) => c[0] === 'press'), false);
+  });
+
+  test('the Enter fallback does not fire when an error message shows', async () => {
+    const PW = { tagName: 'input', type: 'password', text: '' };
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: EL, [SELECTORS.passwordInput]: PW, [SELECTORS.authError]: { tagName: 'div', text: 'Invalid' } } });
+    const ctx = clockedCtx();
+    await workday.prepare(cap, ctx);
+    assert.equal(cap.calls.some((c) => c[0] === 'press'), false);
+    assert.deepEqual(signInEvents(ctx), [{ evt: 'workday_sign_in', outcome: 'auth_error' }]);
+  });
+
+  test('create-account path: still ok, never presses Enter', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: EL } });
+    const ctx = makeCtx({ credential: null });
+    const result = /** @type {any} */ (await workday.prepare(cap, ctx));
+    assert.equal(cap.calls.some((c) => c[0] === 'press'), false);
+    assert.equal(cap.calls.some((c) => c[0] === 'click' && c[1] === SELECTORS.createAccountSubmit), true);
+    void result;
   });
 
   test('auth_error: non-empty errorMessage text while the gate is still visible parks as a rejected credential', async () => {
