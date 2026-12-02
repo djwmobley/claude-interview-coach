@@ -314,5 +314,32 @@ export function stepBarProgress(input) {
   return [at(hits[0])];
 }
 
+/**
+ * Fingerprint fallback for the value-setting ops ONLY (fill_text, select, radio, checkbox). Called when the
+ * element at the ref's index lacks the ref's fingerprint (hidden controls come and go between snapshots and
+ * shift positional indexes). `entries` is the scope list in order: { fp, visible }. Exactly one entry with
+ * the fingerprint wins; otherwise exactly one VISIBLE one wins; anything else is refused (-1). Total: a
+ * malformed input maps to -1. Never used for advance, clicks, or navigation (those stay strict).
+ * @param {unknown} entries
+ * @param {unknown} fp
+ * @returns {number} index into entries, or -1
+ */
+export function pickFingerprintMatch(entries, fp) {
+  if (!Array.isArray(entries) || typeof fp !== 'string' || fp === '') return -1;
+  /** @type {number[]} */
+  const all = [];
+  /** @type {number[]} */
+  const vis = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (!e || typeof e !== 'object' || e.fp !== fp) continue;
+    all.push(i);
+    if (e.visible === true) vis.push(i);
+  }
+  if (all.length === 1) return all[0];
+  if (vis.length === 1) return vis[0];
+  return -1;
+}
+
 /** The functions the driver injects into the page by source text (see the module doc comment). */
-export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress]);
+export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, pickFingerprintMatch]);

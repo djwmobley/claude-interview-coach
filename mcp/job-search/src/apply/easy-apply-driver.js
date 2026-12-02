@@ -361,6 +361,18 @@ function pageMain(req, G) {
     if (fingerprint(el) !== m[2]) return { el: null, reason: 'stale_ref' };
     return { el, reason: null };
   }
+  // Value-setting ops only (fill_text, select, radio, checkbox): when the element at the ref's index lacks
+  // the ref's fingerprint, fall back to the unique (else unique visible) element with that fingerprint.
+  // advance, every click op, and every navigation op keep the strict resolveRef above.
+  function resolveFieldRef(/** @type {Element|null} */ dialog, /** @type {unknown} */ ref, /** @type {(el: Element) => boolean} */ visible) {
+    const strict = resolveRef(dialog, ref);
+    if (strict.el || strict.reason !== 'stale_ref') return strict;
+    const m = /^e(\d+)-([0-9a-z]+)$/.exec(String(ref || ''));
+    if (!m) return { el: null, reason: 'bad_ref' };
+    const els = elements(dialog);
+    const at = G.pickFingerprintMatch(els.map((x) => ({ fp: fingerprint(x), visible: visible(x) })), m[2]);
+    return at >= 0 ? { el: els[at], reason: null } : { el: null, reason: 'stale_ref' };
+  }
   function refOf(/** @type {Element} */ el, /** @type {number} */ i) {
     return `e${i}-${fingerprint(el)}`;
   }
@@ -567,7 +579,7 @@ function pageMain(req, G) {
       return { clicked: true, reason: null, name: verdict.name, kind: verdict.kind };
     }
     case 'fill_text': {
-      const r = resolveRef(dialog, req.ref);
+      const r = resolveFieldRef(dialog, req.ref, isVisible);
       if (!r.el) return { ok: false, reason: r.reason };
       if (!isVisible(r.el)) return { ok: false, reason: 'not_visible' };
       if (!(r.el instanceof HTMLInputElement || r.el instanceof HTMLTextAreaElement) || fieldKind(r.el) !== (r.el instanceof HTMLTextAreaElement ? 'textarea' : 'text')) return { ok: false, reason: 'not_text_field' };
@@ -578,7 +590,7 @@ function pageMain(req, G) {
       return { ok: true, readBack: r.el.value };
     }
     case 'select': {
-      const r = resolveRef(dialog, req.ref);
+      const r = resolveFieldRef(dialog, req.ref, isVisible);
       if (!r.el) return { ok: false, reason: r.reason };
       if (!(r.el instanceof HTMLSelectElement)) return { ok: false, reason: 'not_select' };
       if (!isVisible(r.el)) return { ok: false, reason: 'not_visible' };
@@ -590,7 +602,7 @@ function pageMain(req, G) {
       return { ok: true, readBack: currentValue(r.el, /** @type {Element} */ (dialog)) };
     }
     case 'radio': {
-      const r = resolveRef(dialog, req.ref);
+      const r = resolveFieldRef(dialog, req.ref, fieldVisible);
       if (!r.el) return { ok: false, reason: r.reason };
       if (!(r.el instanceof HTMLInputElement) || r.el.type !== 'radio') return { ok: false, reason: 'not_radio' };
       if (!fieldVisible(r.el)) return { ok: false, reason: 'not_visible' };
@@ -601,7 +613,7 @@ function pageMain(req, G) {
       return { ok: true, readBack: currentValue(r.el, /** @type {Element} */ (dialog)) };
     }
     case 'checkbox': {
-      const r = resolveRef(dialog, req.ref);
+      const r = resolveFieldRef(dialog, req.ref, fieldVisible);
       if (!r.el) return { ok: false, reason: r.reason };
       if (!(r.el instanceof HTMLInputElement) || r.el.type !== 'checkbox') return { ok: false, reason: 'not_checkbox' };
       if (!fieldVisible(r.el)) return { ok: false, reason: 'not_visible' };
