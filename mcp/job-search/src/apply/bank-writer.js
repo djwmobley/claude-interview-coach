@@ -27,7 +27,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { JobSearchError } from '../core/errors.js';
 import {
-  parseAnswerBank, normalizeText, candidateValues, matchCandidates, FALLBACK_KEYS, SECTION_KEY_RE, SALARY_LABEL_RE, HOURLY_RE,
+  parseAnswerBank, normalizeText, normalizeLabel, stripRequiredMark, candidateValues, matchCandidates, FALLBACK_KEYS, SECTION_KEY_RE, SALARY_LABEL_RE, HOURLY_RE,
 } from './answers.js';
 
 // eslint-disable-next-line no-control-regex
@@ -90,7 +90,8 @@ export function applyChoiceAnswer(bankText, answer) {
   if (typeof bankText !== 'string') throw new JobSearchError('VALIDATION', 'bank text must be a string');
 
   const bank = parseAnswerBank(bankText);
-  const norm = normalizeText(label);
+  const norm = normalizeLabel(label);
+  const cleanLabel = stripRequiredMark(label);
   const hit = bank.labels.get(norm);
   const key = hit ? hit.key : deriveBankKey(label);
   const fact = bank.facts.get(key);
@@ -98,7 +99,7 @@ export function applyChoiceAnswer(bankText, answer) {
 
   if (!fact) {
     while (lines.length > 0 && !lines[lines.length - 1].trim()) lines.pop();
-    const block = [`## ${key}`, 'type: enum', `value: ${option}`, `learned: ${label}`];
+    const block = [`## ${key}`, 'type: enum', `value: ${option}`, `learned: ${cleanLabel}`];
     const text = [...lines, ...(lines.length > 0 ? [''] : []), ...block, ''].join('\n');
     return { text: verify(text, key, norm, option), key, created: true };
   }
@@ -131,8 +132,8 @@ export function applyChoiceAnswer(bankText, answer) {
       const { end } = sectionBounds(lines, key);
       for (let i = start + 1; i < end; i++) {
         const m = ALIASES_LINE_RE.exec(lines[i].trim());
-        if (m && normalizeText(m[1]) === norm) {
-          lines[i] = `learned: ${label}`;
+        if (m && normalizeLabel(m[1]) === norm) {
+          lines[i] = `learned: ${cleanLabel}`;
           rewritten = true;
           break;
         }
@@ -140,7 +141,7 @@ export function applyChoiceAnswer(bankText, answer) {
     }
     if (!rewritten) {
       const { end } = sectionBounds(lines, key);
-      lines.splice(end, 0, `learned: ${label}`);
+      lines.splice(end, 0, `learned: ${cleanLabel}`);
     }
   }
   return { text: verify(lines.join('\n'), key, norm, option), key, created: false };

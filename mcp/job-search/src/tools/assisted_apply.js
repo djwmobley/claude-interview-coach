@@ -40,7 +40,7 @@ import {
   ASSISTED_LEASE_ENV, validateLease, closeLease, updateLeaseState, tripBreaker,
 } from '../core/easy-apply-state.js';
 import { recordAssistedNextClick } from '../core/applications.js';
-import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText } from '../apply/answers.js';
+import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText, normalizeLabel } from '../apply/answers.js';
 import { fillMultiselect } from '../apply/assisted/multiselect.js';
 import { fillSourceBrowse } from '../apply/assisted/source-browse.js';
 import { resolveFieldAnswer, sanitizeValue } from '../apply/assisted/answers.js';
@@ -129,7 +129,7 @@ export function makeAssistedApplyTool(seams = {}) {
       const lease = await deps.withClient((c) => validateLease(c, leaseToken(), now()));
       let s = sessions.get(lease.id);
       if (!s) {
-        const app = await deps.withClient(async (c) => (await c.query('SELECT id, account_email, resume_doc_id, resume_hash, apply_url, ats_type, (SELECT l.source FROM ic_job_listings l WHERE l.id = ic_job_applications.listing_id) AS listing_source FROM ic_job_applications WHERE id = $1', [lease.application_id])).rows[0]);
+        const app = await deps.withClient(async (c) => (await c.query('SELECT id, account_email, answers, resume_doc_id, resume_hash, apply_url, ats_type, (SELECT l.source FROM ic_job_listings l WHERE l.id = ic_job_applications.listing_id) AS listing_source FROM ic_job_applications WHERE id = $1', [lease.application_id])).rows[0]);
         // Total: an application whose ats_type has no assisted profile never reaches a driver.
         const profile = profileForAts(app ? app.ats_type : null);
         if (!profile) {
@@ -251,7 +251,39 @@ export function makeAssistedApplyTool(seams = {}) {
         const isMulti = f.kind === 'multiselect' && sess.profile.multiselectSearch === true;
         if (!FORM_KINDS.includes(f.kind) && !isMulti) return { ok: false, code: 'VALIDATION', message: `ref is a ${f.kind} element, not a form field` };
         const board = boardCandidate(sess.app.listing_source);
-        const answerCtx = { bank: sess.bank, accountEmail: sess.app.account_email ?? null, contactLabels: sess.profile.contactLabels, board };
+        // One-time answers a human posted for this application (ic_job_applications.answers, keyed by the
+        // normalized label, source 'human'); they outrank the bank for that exact label only.
+        /** @type {Record<string, string>} */
+        const oneTime = {};
+        const stored = sess.app.answers && typeof sess.app.answers === 'object' ? sess.app.answers : {};
+        for (const [k, e] of Object.entries(stored)) {
+          if (e && typeof e === 'object' && /** @type {any} */ (e).source === 'human' && typeof /** @type {any} */ (e).value === 'string') oneTime[k] = /** @type {any} */ (e).value;
+        }
+        const answerCtx = { bank: sess.bank, accountEmail: sess.app.account_email ?? null, contactLabels: sess.profile.contactLabels, board, oneTime };
+
+        // A Workday re-render can invalidate a field ref between the snapshot and the operation. On a
+        // stale_ref the field is re-located ONCE by exact normalized label plus kind; exactly one match
+        // retries the operation on the new ref, anything else (zero, several, a second stale_ref) fails as before.
+        let ref = f.ref;
+        let retried = false;
+        const labelKey = normalizeLabel(String(f.question ?? ''));
+        /** @param {'openListbox'|'readField'|'typeText'|'chooseOption'|'chooseRadio'|'setCheckbox'} name @param {...any} rest */
+        const callOp = async (name, ...rest) => {
+          const r = await sess.driver[name](ref, ...rest);
+          if (!r || r.ok !== false || r.reason !== 'stale_ref' || retried) return r;
+          retried = true;
+          const again = await sess.driver.snapshot();
+          const hits = (Array.isArray(again?.fields) ? again.fields : []).filter((/** @type {any} */ x) => x.kind === f.kind && labelKey && normalizeLabel(String(x.question ?? '')) === labelKey);
+          if (hits.length !== 1) {
+            slog.info({ evt: 'assisted_stale_retry', app: sess.app.id, ref, kind: f.kind, op: name, outcome: hits.length === 0 ? 'no_match' : 'ambiguous', matches: hits.length });
+            return r;
+          }
+          const was = ref;
+          ref = hits[0].ref;
+          const r2 = await sess.driver[name](ref, ...rest);
+          slog.info({ evt: 'assisted_stale_retry', app: sess.app.id, ref: was, new_ref: ref, kind: f.kind, op: name, outcome: r2 && r2.ok === false ? 'failed_again' : 'retried_ok' });
+          return r2;
+        };
         // A listbox's (or multiselect's) options exist only once it is open or searched, so its value is first
         // resolved as text; it is opened only when the server has a value to pick.
         let decision = resolveFieldAnswer({ question: pol.question, kind: f.kind === 'listbox' || isMulti ? 'text' : f.kind, required: f.required, options: f.options }, answerCtx);
@@ -313,7 +345,7 @@ export function makeAssistedApplyTool(seams = {}) {
           if (f.filled && collapse(f.value) === collapse(probeWant)) {
             decision = { ...decision, value: String(f.value) };
           } else {
-            const op = await sess.driver.openListbox(f.ref);
+            const op = await callOp('openListbox');
             if (!op.ok) return stop('fill_refused', { park: { question: f.question, reason: op.reason, bank_key: decision.bankKey, kind: f.kind } });
             listboxOpen = true;
             const lo = await sess.driver.listOptions();
@@ -347,16 +379,16 @@ export function makeAssistedApplyTool(seams = {}) {
         let readBack = f.value;
         for (let attempt = 0; attempt < 2 && !matches(String(readBack ?? '')); attempt++) {
           let r;
-          if (f.kind === 'text' || f.kind === 'textarea') r = await sess.driver.typeText(f.ref, want);
-          else if (f.kind === 'select') r = await sess.driver.chooseOption(f.ref, String(fillDecision.value));
-          else if (f.kind === 'radio') r = await sess.driver.chooseRadio(f.ref, String(fillDecision.value));
+          if (f.kind === 'text' || f.kind === 'textarea') r = await callOp('typeText', want);
+          else if (f.kind === 'select') r = await callOp('chooseOption', String(fillDecision.value));
+          else if (f.kind === 'radio') r = await callOp('chooseRadio', String(fillDecision.value));
           else if (f.kind === 'listbox') {
-            r = listboxOpen ? { ok: true } : await sess.driver.openListbox(f.ref);
+            r = listboxOpen ? { ok: true } : await callOp('openListbox');
             listboxOpen = false;
             if (r.ok) r = await sess.driver.pickOption(String(fillDecision.value));
-          } else r = await sess.driver.setCheckbox(f.ref, Boolean(fillDecision.value));
+          } else r = await callOp('setCheckbox', Boolean(fillDecision.value));
           if (!r.ok) return stop('fill_refused', { park: { question: f.question, reason: r.reason, bank_key: fillDecision.bankKey, kind: f.kind } });
-          const rb = await sess.driver.readField(f.ref);
+          const rb = await callOp('readField');
           readBack = rb.ok ? rb.value : '';
           // Popup association P3: a listbox pick the driver verified from the COMMITTED value (popup closed,
           // trigger collapsed) stands even when the visible label is truncated or stale.
@@ -365,13 +397,13 @@ export function makeAssistedApplyTool(seams = {}) {
         if (!matches(String(readBack ?? ''))) {
           return stop('parked', { park: { question: f.question, reason: 'readback_mismatch_after_two_attempts', bank_key: fillDecision.bankKey, kind: f.kind } });
         }
-        sess.ledger = sess.ledger.filter((/** @type {any} */ e) => !(e.step === snap.stepKey && e.ref === f.ref));
+        sess.ledger = sess.ledger.filter((/** @type {any} */ e) => !(e.step === snap.stepKey && (e.ref === f.ref || e.ref === ref)));
         sess.ledger.push({
-          step: snap.stepKey, ref: f.ref, question: f.question, bank_key: fillDecision.bankKey, value: want, kind: f.kind, source: fillDecision.source, verified: false,
+          step: snap.stepKey, ref, question: f.question, bank_key: fillDecision.bankKey, value: want, kind: f.kind, source: fillDecision.source, verified: false,
           // Answer-fallback F3: a ranked fallback (not the value) was the option picked.
           ...(fillDecision.fallbackRank ? { fallback_used: true, fallback_rank: fillDecision.fallbackRank } : {}),
         });
-        sess.visited.add(f.ref);
+        sess.visited.add(ref);
         await persist();
         return { ok: true, result: 'filled', bank_key: fillDecision.bankKey };
       }

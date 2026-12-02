@@ -8,7 +8,7 @@
  * A profile without a given policy key skips that check (LinkedIn has none of them, so its behavior is
  * unchanged); a profile that HAS a key but carries an unusable regex fails closed (park).
  */
-import { normalizeText } from '../answers.js';
+import { normalizeLabel } from '../answers.js';
 import { WORKDAY_LABEL_POLICY } from './profiles/workday.js';
 
 /** Most options a parked choice field persists into pending_question.options (answer-fallback spec F5). */
@@ -144,7 +144,7 @@ export function preResolvePolicy(field, ctx) {
   const consent = rx(profile.consentLabel);
   if (consent === null) return { action: 'park', reason: 'consent_policy_unusable', question };
   if (consent && consent.test(question)) {
-    const label = ctx.bank && ctx.bank.labels ? ctx.bank.labels.get(normalizeText(question)) : undefined;
+    const label = ctx.bank && ctx.bank.labels ? ctx.bank.labels.get(normalizeLabel(question)) : undefined;
     if (!label || label.tier !== 'learned') return { action: 'park', reason: 'consent_requires_bank_key', question };
   }
   return { action: 'resolve', question };
