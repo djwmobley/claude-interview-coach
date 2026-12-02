@@ -1557,15 +1557,69 @@ describe('runTriage: model_low, backlog sweep, rescore, coverage (Item 4, A2, A9
     assert.equal(stats.reskip_scored, 0);
   });
 
-  test('a failed batch counts a failure for every id in it', async () => {
+  /**
+   * Run one batch of two rows through a stubbed model call and return both rows' failure counters.
+   * @param {(_bin: string, _args: string[], opts: any) => Promise<any>} execFile
+   */
+  const failureCountsAfter = async (execFile) => {
     await cleanup();
     const runId = await insertRun();
-    const id = await insertListing({ prescore: 55 });
-    await recordRunItem(runId, id, 'greenhouse');
+    const a = await insertListing({ prescore: 55 });
+    const b = await insertListing({ prescore: 56 });
+    for (const id of [a, b]) await recordRunItem(runId, id, 'greenhouse');
+    const stats = await runTriage(client, runId, { ...testConfig(), configDir, triage: triageCfg({ backlogPerRun: 0 }) }, { keywords: [] }, { execFile });
+    return { a, b, stats, fa: (await listing(a)).triage_model_failures, fb: (await listing(b)).triage_model_failures };
+  };
+
+  test('a CLI-exit batch failure is infrastructure: no row counts a failure (outage)', async () => {
     const fail = async () => { const e = /** @type {any} */ (new Error('exit 1')); e.code = 1; throw e; };
-    const stats = await runTriage(client, runId, { ...testConfig(), configDir, triage: triageCfg({ backlogPerRun: 0 }) }, { keywords: [] }, { execFile: fail });
-    assert.equal((await listing(id)).triage_model_failures, 1);
-    assert.equal(stats.coverage.failed, 1);
+    const r = await failureCountsAfter(fail);
+    assert.equal(r.fa, 0);
+    assert.equal(r.fb, 0);
+    assert.equal(r.stats.coverage.failed, 2);
+  });
+
+  test('a timed-out batch leaves every failure counter at 0', async () => {
+    const timeout = async () => { const e = /** @type {any} */ (new Error('timed out')); e.killed = true; e.signal = 'SIGTERM'; throw e; };
+    const r = await failureCountsAfter(timeout);
+    assert.equal(r.fa, 0);
+    assert.equal(r.fb, 0);
+  });
+
+  test('malformed model output leaves every failure counter at 0', async () => {
+    const r = await failureCountsAfter(async () => ({ stdout: 'not json at all' }));
+    assert.equal(r.fa, 0);
+    assert.equal(r.fb, 0);
+  });
+
+  test('a schema_violation batch still counts a failure for every id in it', async () => {
+    const bad = async (/** @type {string} */ _b, /** @type {string[]} */ _a, /** @type {any} */ opts) => {
+      const requested = JSON.parse(String(opts.input).split('\n').pop());
+      const results = requested.listings.map((/** @type {any} */ l) => ({ id: l.id, fit_score: 50, status: 'bogus', reason: 'x' }));
+      return { stdout: JSON.stringify({ type: 'result', is_error: false, structured_output: { results } }) };
+    };
+    const r = await failureCountsAfter(bad);
+    assert.equal(r.fa, 1);
+    assert.equal(r.fb, 1);
+  });
+
+  test('an unknown_id batch still counts a failure for every id in it', async () => {
+    const unknown = async () => ({ stdout: JSON.stringify({ type: 'result', is_error: false, structured_output: { results: [{ id: 2000000000, fit_score: 50, status: 'maybe', reason: 'x' }] } }) });
+    const r = await failureCountsAfter(unknown);
+    assert.equal(r.fa, 1);
+    assert.equal(r.fb, 1);
+  });
+
+  test('an ok batch that omits one id counts a failure for that id only', async () => {
+    await cleanup();
+    const runId = await insertRun();
+    const a = await insertListing({ prescore: 55 });
+    const b = await insertListing({ prescore: 56 });
+    for (const id of [a, b]) await recordRunItem(runId, id, 'greenhouse');
+    const omitA = execFor([], (id) => (id === a ? null : { id, fit_score: 64, status: 'maybe', reason: 'ok' }));
+    await runTriage(client, runId, { ...testConfig(), configDir, triage: triageCfg({ backlogPerRun: 0 }) }, { keywords: [] }, { execFile: omitA });
+    assert.equal((await listing(a)).triage_model_failures, 1);
+    assert.equal((await listing(b)).triage_model_failures, 0);
   });
 
   test('a no_description fit whose listing now has a description is rescored and becomes description-based (A2)', async () => {

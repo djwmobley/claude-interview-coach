@@ -913,7 +913,11 @@ export async function runModelTriage(client, runId, ids, cfg, configDir, candida
       }
     }
     // A9: per-row failure counter, read by the backlog sweep (a row at BACKLOG_MAX_MODEL_FAILURES is skipped).
-    if (failedIds.length) {
+    // Whole-batch infrastructure failures (timeout, CLI exit, malformed envelope) say nothing about the
+    // rows, so they never count; ids omitted from a valid batch and content-driven rejections still do.
+    const infraFailure = !validated.ok
+      && (validated.reason === 'timeout' || validated.reason === 'malformed_json' || validated.reason.startsWith('cli_exit_'));
+    if (failedIds.length && !infraFailure) {
       await client.query('UPDATE ic_job_listings SET triage_model_failures = triage_model_failures + 1 WHERE id = ANY($1::int[])', [failedIds]);
     }
   }
