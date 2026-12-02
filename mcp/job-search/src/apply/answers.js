@@ -52,6 +52,25 @@ export const FACT_TYPES = Object.freeze(['enum', 'boolean', 'text', 'multiselect
 /** Control-type totality (spec: "each with per-type park rules ... unknown control type parks"). */
 export const CONTROL_TYPES = Object.freeze(['text', 'radio', 'checkbox-group', 'boolean', 'multiselect']);
 
+/**
+ * Strip a trailing required marker ("*" and surrounding whitespace). The same strip matchQuestion applies to
+ * a question for a stripRequiredMark profile, so a bank label can never be stricter than the question.
+ * @param {unknown} s
+ * @returns {string}
+ */
+export function stripRequiredMark(s) {
+  return typeof s === 'string' ? s.replace(/[\s*]+$/g, '').trim() : '';
+}
+
+/**
+ * The key a one-time (per-application) answer is stored and looked up under: required mark stripped, then normalizeText.
+ * @param {unknown} s
+ * @returns {string}
+ */
+export function oneTimeKey(s) {
+  return normalizeText(stripRequiredMark(s));
+}
+
 // ---------------------------------------------------------------------------------------------------
 // normalizeText: the ONE pinned normalization every exact-match comparison in this file goes through.
 // ---------------------------------------------------------------------------------------------------
@@ -231,14 +250,14 @@ export function parseAnswerBank(rawText, opts = {}) {
       if (modifier !== null && modifier !== 'invert') {
         throw new JobSearchError('VALIDATION', `apply-answers.md: unrecognized alias modifier "${modifier}" under key "${currentKey}" (line ${lineNo}); only "invert" is recognized`, { details: { key: currentKey, line: lineNo } });
       }
-      const label = normalizeText(aliasMatch[1]);
+      const label = normalizeText(stripRequiredMark(aliasMatch[1]));
       registerLabel(labels, label, currentKey, 'alias', modifier === 'invert' ? 'invert' : 'same', lineNo);
       continue;
     }
 
     const learnedMatch = LEARNED_RE.exec(line);
     if (learnedMatch) {
-      const label = normalizeText(learnedMatch[1]);
+      const label = normalizeText(stripRequiredMark(learnedMatch[1]));
       registerLabel(labels, label, currentKey, 'learned', 'same', lineNo);
       continue;
     }
@@ -359,14 +378,15 @@ export function appendLearnedLabel(bankText, key, label) {
   }
   if (start === -1) throw new JobSearchError('VALIDATION', `appendLearnedLabel: key "${key}" not found in bank`, { details: { key } });
 
-  const normLabel = normalizeText(label);
+  const cleanLabel = stripRequiredMark(String(label));
+  const normLabel = normalizeText(cleanLabel);
   const alreadyLearned = lines.slice(start, end).some((l) => {
     const m2 = LEARNED_RE.exec(l.trim());
-    return m2 && normalizeText(m2[1]) === normLabel;
+    return m2 && normalizeText(stripRequiredMark(m2[1])) === normLabel;
   });
   if (alreadyLearned) return bankText;
 
-  const newLine = `learned: ${String(label).trim()}`;
+  const newLine = `learned: ${cleanLabel}`;
   const updated = [...lines.slice(0, end), newLine, ...lines.slice(end)];
   return updated.join('\n');
 }

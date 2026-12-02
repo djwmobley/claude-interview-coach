@@ -23,7 +23,7 @@ import { collectSubmissions } from '../../core/report.js';
 import { resumeParkedApplication, humanizeParkReason, resumeEligible } from '../../apply/resume-gate.js';
 import { classifyApplyUrl } from '../../apply/ats-detect.js';
 import { resolveLatestApplicationScreenshot } from '../../apply/screenshot.js';
-import { appendLearnedLabel } from '../../apply/answers.js';
+import { appendLearnedLabel, oneTimeKey } from '../../apply/answers.js';
 import { applyChoiceAnswer, updateBank, BankChangedError } from '../../apply/bank-writer.js';
 import { packageRoot, loadConfig } from '../../core/config.js';
 import { classifyExclusion, loadExclusionConfig, HARD_BRANCHES } from '../../apply/exclusions.js';
@@ -784,6 +784,16 @@ export function register(router, deps, streamHub) {
         await updateBank(bankPath, (text) => appendLearnedLabel(text, key, String(pq.label ?? '')));
       } catch (err) {
         return bankWriteFailed(err);
+      }
+    }
+
+    // One-time answer (nothing promoted to the bank): keep it on the application so the next assisted fill
+    // for THIS application, and only this exact label, uses it. Keyed by the normalized label.
+    if (!(save && key)) {
+      const oneKey = oneTimeKey(pq.label);
+      if (oneKey) {
+        const entry = { [oneKey]: { value: b.text, source: 'human', answered_at: new Date().toISOString() } };
+        await deps.withClient((c) => c.query('UPDATE ic_job_applications SET answers = answers || $2::jsonb WHERE id = $1', [id, JSON.stringify(entry)]));
       }
     }
 

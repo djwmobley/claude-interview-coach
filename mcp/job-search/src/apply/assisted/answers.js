@@ -22,7 +22,7 @@
  * pinned normalizeText (EEO keys use EEO_TAXONOMY's exact spellings). Two-plus options for a candidate, or
  * zero for every candidate, park with no_exact_option. A fill picked by a fallback carries fallbackRank.
  */
-import { normalizeText, matchCandidates, answerCandidates, SALARY_LABEL_RE, HOURLY_RE } from '../answers.js';
+import { normalizeText, matchCandidates, answerCandidates, stripRequiredMark, SALARY_LABEL_RE, HOURLY_RE } from '../answers.js';
 
 const FIELD_KINDS = Object.freeze(['text', 'textarea', 'select', 'radio', 'checkbox']);
 
@@ -45,7 +45,7 @@ export function sanitizeValue(v) {
 
 /**
  * @param {{ question: string, kind: string, required: boolean, options: string[] }} field
- * @param {{ bank: import('../answers.js').AnswerBank, accountEmail: string|null, contactLabels?: Readonly<Record<string, string>>, board?: string|null }} ctx
+ * @param {{ bank: import('../answers.js').AnswerBank, accountEmail: string|null, contactLabels?: Readonly<Record<string, string>>, board?: string|null, oneTime?: Readonly<Record<string, string>> }} ctx
  * @returns {FieldAnswer}
  */
 export function resolveFieldAnswer(field, ctx) {
@@ -59,6 +59,12 @@ export function resolveFieldAnswer(field, ctx) {
   if (/^follow\b/.test(norm)) return { action: 'leave', reason: 'follow_company' };
   if (!norm) return { action: 'park', reason: 'empty_question', bankKey: null };
   if (!FIELD_KINDS.includes(kind)) return { action: 'park', reason: 'unsupported_field_kind', bankKey: null };
+  // A one-time answer a human posted for THIS application and this exact label wins over the bank.
+  const oneTime = ctx.oneTime && typeof ctx.oneTime === 'object' ? ctx.oneTime : null;
+  const oneKey = normalizeText(stripRequiredMark(question));
+  if (oneTime && oneKey && Object.prototype.hasOwnProperty.call(oneTime, oneKey) && typeof oneTime[oneKey] === 'string' && oneTime[oneKey].trim()) {
+    return finishValue('one_time', oneTime[oneKey], kind, options, 'learned', null, null, null);
+  }
   if (SALARY_LABEL_RE.test(question) || HOURLY_RE.test(question)) return { action: 'park', reason: 'compensation_question', bankKey: null };
 
   /** @type {string|null} */
