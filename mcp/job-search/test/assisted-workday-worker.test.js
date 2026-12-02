@@ -211,6 +211,22 @@ describe('assisted Workday handoff in the worker', () => {
     assert.equal((await getApplication(c, id)).pending_question.assisted_reason, 'multiple_tabs');
   });
 
+  test('prepare returns posting_closed: it survives the handoff to the needs_human branch, which withdraws and expires the listing', async () => {
+    const id = await seedApproved();
+    const { h, deps } = harness({ prepare: async () => ({ outcome: 'needs_human', pendingQuestion: { kind: 'posting_closed', label: 'gone', page_url: null } }) });
+    const r = await runApplyWorker(id, deps());
+    assert.equal(r.status, 'withdrawn');
+    assert.equal(h.ran, 0);
+    assert.equal((await c.query('SELECT 1 FROM ic_easy_apply_leases WHERE application_id = $1', [id])).rowCount, 0);
+    const app = await getApplication(c, id);
+    assert.equal(app.state, 'withdrawn');
+    const note = await c.query(`SELECT 1 FROM ic_job_application_events WHERE application_id = $1 AND to_state = 'withdrawn' AND note = 'posting_closed'`, [id]);
+    assert.equal(note.rowCount, 1);
+    const l = await c.query('SELECT expired_at FROM ic_job_listings WHERE id = $1', [app.listing_id]);
+    assert.ok(l.rows[0].expired_at);
+    assert.ok(h.seq.includes('closeAll'));
+  });
+
   test('prepare parks (e.g. a rejected credential): no lease, tab closed, the prepare question kept', async () => {
     const id = await seedApproved();
     const { h, deps } = harness({ prepare: async () => ({ outcome: 'needs_human', pendingQuestion: { kind: 'credential', target: 'ic-jobsearch/acme.wd5.myworkdayjobs.com', username: 'me@example.com', label: 'rejected', page_url: null } }) });

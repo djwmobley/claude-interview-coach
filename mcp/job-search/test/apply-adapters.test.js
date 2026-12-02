@@ -204,6 +204,18 @@ for (const [name, adapter, SEL] of [['greenhouse', greenhouse, GH_SEL], ['lever'
       assert.equal(ctx._submits.length, 0);
     });
 
+    test('an upload timeout parks upload_failed (not a thrown failure); an hCaptcha frame parks captcha', async () => {
+      const cap = makeFakeCap({ waitFor: { [SEL.formProbe]: { tagName: 'form', text: '' } } });
+      cap.upload = async () => { const e = new Error('Timeout 30000ms exceeded'); e.name = 'TimeoutError'; throw e; };
+      const result = await adapter.run(cap, makeCtx());
+      assert.equal(result.outcome, 'needs_human');
+      assert.equal(result.pendingQuestion.kind, 'upload_failed');
+      const cap2 = makeFakeCap({ waitFor: { [SEL.formProbe]: { tagName: 'form', text: '' } } });
+      cap2.pageState = async () => ({ frames: [{ url: 'https://newassets.hcaptcha.com/x', text: '' }] });
+      const r2 = await adapter.run(cap2, makeCtx());
+      assert.equal(r2.pendingQuestion.kind, 'captcha');
+    });
+
     test('a gate park (no click) comes back from ctx.submit unchanged', async () => {
       const cap = makeFakeCap({ waitFor: { [SEL.formProbe]: { tagName: 'form', text: '' } } });
       const parked = { outcome: 'needs_human', pendingQuestion: { kind: 'submit_gate', label: 'kill switch', gate_reason: 'kill_switch' } };

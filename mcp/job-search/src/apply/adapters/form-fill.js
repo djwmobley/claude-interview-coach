@@ -15,6 +15,7 @@
  * id to target both park; neither is skipped and silently counted as answered any more.
  */
 import { classifyCompensationLabel } from '../answers.js';
+import { JobSearchError } from '../../core/errors.js';
 
 /**
  * Map one enumerated field's DOM shape (src/apply/apply-capability.js's ElementInfo) to answers.js's
@@ -49,12 +50,54 @@ export async function fillAndRecord(cap, ledger, e) {
  * @param {import('../apply-capability.js').ApplyCapability} cap
  * @param {any[]} ledger
  * @param {{ key: string, selector: string, label: string, relPath: string }} e
- * @returns {Promise<string|null>} the file name the browser registered, or null
+ * @returns {Promise<{ name: string|null, reason: string|null }>} the file name the browser registered (or null),
+ *   plus a reason only when a recoverable Playwright timeout or detached-element error was swallowed
  */
 export async function uploadAndRecord(cap, ledger, e) {
-  const name = await cap.upload(e.selector, e.relPath);
+  let name;
+  try {
+    name = await cap.upload(e.selector, e.relPath);
+  } catch (err) {
+    const reason = uploadFailureReason(err);
+    // Only a Playwright timeout or a detached element is a page problem; VALIDATION, abort, and anything
+    // else is a real error and keeps throwing.
+    if (reason === null) throw err;
+    return { name: null, reason };
+  }
   if (name) ledger.push({ key: e.key, selector: e.selector, label: e.label, value: String(name), source: 'document', controlType: 'file' });
-  return name;
+  return { name: name ?? null, reason: null };
+}
+
+/**
+ * A short, path-free reason for a recoverable upload failure, or null when the error is not recoverable.
+ * @param {unknown} err
+ * @returns {string|null}
+ */
+function uploadFailureReason(err) {
+  if (!(err instanceof Error) || err instanceof JobSearchError) return null;
+  const timeout = err.name === 'TimeoutError';
+  const detached = /not attached to the dom|element is not attached/i.test(err.message);
+  if (!timeout && !detached) return null;
+  const kind = timeout ? 'The file input timed out registering the upload' : 'The file input was not attached to the page';
+  // First line only, with anything path-like removed, then capped.
+  const detail = err.message.split('\n')[0]
+    .replace(/[A-Za-z]:\\[^\s]*/g, '')
+    .replace(/(?:^|\s)\/[^\s]*/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+  return `${kind}${detail ? `: ${detail}` : ''}`.slice(0, 200);
+}
+
+/**
+ * The needs_human question for an upload that did not register: upload_failed when the failure had a
+ * recoverable reason, otherwise the unconfirmed-upload park every adapter used before.
+ * @param {any} ctx
+ * @param {string|null} reason
+ */
+export function uploadParkQuestion(ctx, reason) {
+  if (reason) {
+    return { kind: 'upload_failed', label: 'The resume upload failed; upload it by hand, then resume.', reason: reason.slice(0, 200), page_url: ctx.applyUrl };
+  }
+  return { kind: 'unrecognized_page', label: 'Resume upload could not be confirmed; the file input did not register a file.', page_url: ctx.applyUrl };
 }
 
 /**

@@ -442,3 +442,66 @@ describe('workday prepare stops at the wizard (assisted Workday PR-2, spec v1 cl
     assert.equal(workday.assisted, true);
   });
 });
+
+describe('workday adapter: posting gone (closed)', () => {
+  const GONE = { tagName: 'span', text: "The page you are looking for doesn't exist" };
+
+  test('errorContainer > errorMessage "page you are looking for doesn\'t exist", no Apply, no gate -> needs_human posting_closed', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.closedMessage]: GONE } });
+    const result = await workday.prepare(cap, makeCtx({ credential: null }));
+    assert.equal(result.outcome, 'needs_human');
+    const pq = /** @type {any} */ (result).pendingQuestion;
+    assert.equal(pq.kind, 'posting_closed');
+    assert.equal(pq.page_url, 'https://acme.wd5.myworkdayjobs.com/careers/job/12345');
+    assert.equal(cap.calls.some((c) => c[0] === 'click' || c[0] === 'fill'), false);
+  });
+
+  test('curly apostrophe in the message still closes', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.closedMessage]: { tagName: 'span', text: 'The page you are looking for doesn’t exist' } } });
+    const result = await workday.prepare(cap, makeCtx({ credential: null }));
+    assert.equal(/** @type {any} */ (result).pendingQuestion.kind, 'posting_closed');
+  });
+
+  test('an array of matches (all: true shape) closes when any one matches', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.closedMessage]: [{ tagName: 'span', text: 'Something else' }, GONE] } });
+    const result = await workday.prepare(cap, makeCtx({ credential: null }));
+    assert.equal(/** @type {any} */ (result).pendingQuestion.kind, 'posting_closed');
+  });
+
+  test('a sign-in errorMessage with the auth gate on screen does not close (proceeds into sign-in)', async () => {
+    const cap = makeFakeCap({ waitFor: {
+      [SELECTORS.authGate]: EL,
+      [SELECTORS.wizardProbe]: EL,
+      [SELECTORS.closedMessage]: { tagName: 'span', text: 'Invalid username or password' },
+    } });
+    const result = await workday.prepare(cap, makeCtx({ credential: { username: 'jordan@example.com', password: 'pw' } }));
+    assert.notEqual(/** @type {any} */ (result).pendingQuestion?.kind, 'posting_closed');
+  });
+
+  test('a non-matching errorMessage keeps today\'s Apply-button-not-found park', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.closedMessage]: { tagName: 'span', text: 'Something went wrong. Try again.' } } });
+    const result = await workday.prepare(cap, makeCtx({ credential: null }));
+    const pq = /** @type {any} */ (result).pendingQuestion;
+    assert.equal(pq.kind, 'unrecognized_page');
+    assert.match(pq.label, /Apply button not found/);
+  });
+
+  test('not-found text with an adventureButton on the page does not close', async () => {
+    // entryProbe reports nothing (a stale render), but the Apply control is present on the re-probe.
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.closedMessage]: GONE, [SELECTORS.applyButton]: EL, [SELECTORS.entryProbe]: null } });
+    const result = await workday.prepare(cap, makeCtx({ credential: null }));
+    assert.notEqual(/** @type {any} */ (result).pendingQuestion?.kind, 'posting_closed');
+  });
+
+  test('not-found text with a password input on the page does not close', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.closedMessage]: GONE, [SELECTORS.passwordInput]: { tagName: 'input', type: 'password', text: '' } } });
+    const result = await workday.prepare(cap, makeCtx({ credential: null }));
+    assert.notEqual(/** @type {any} */ (result).pendingQuestion?.kind, 'posting_closed');
+  });
+
+  test('not-found text with the auth gate present on the re-probe does not close', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.closedMessage]: GONE, [SELECTORS.entryProbe]: null, [SELECTORS.authGate]: EL } });
+    const result = await workday.prepare(cap, makeCtx({ credential: null }));
+    assert.notEqual(/** @type {any} */ (result).pendingQuestion?.kind, 'posting_closed');
+  });
+});

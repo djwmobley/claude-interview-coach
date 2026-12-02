@@ -34,7 +34,7 @@ import { log as defaultLog } from '../core/logger.js';
 import {
   getApplication, transition, transitionUnwrapped, markSubmitted, hasSubmitRequestSentEver,
   hasAssistedNextClickEver, assistedPartialQuestion, submitUnconfirmedQuestion, APPLICATION_LOCK_NAMESPACE,
-  recordDeferral,
+  recordDeferral, withdrawApplication,
 } from '../core/applications.js';
 import { runGuardedSubmit, clickTimeExclusionCheck } from './unattended-submit.js';
 import { SUBMIT_GATE_KIND } from './submit-gate.js';
@@ -514,6 +514,19 @@ export async function runApplyWorker(applicationId, deps = {}) {
       await transition(client, applicationId, 'needs_human', { actor: 'apply', note: 'parked for human input', pending_question: result.pendingQuestion });
       progress({ applicationId, message: 'needs_human' });
       log({ evt: 'apply_needs_human', application_id: applicationId, kind: result.pendingQuestion?.kind ?? null });
+      if (result.pendingQuestion?.kind === 'posting_closed') {
+        // The posting is gone: nothing a human can finish. Park first (above), then withdraw (its own
+        // transaction, so the three steps run in order rather than nested: withTransaction does not
+        // nest) and mark the listing expired. Each step is idempotent, so a crash between them is
+        // repaired by the next run: withdraw is a no-op when already withdrawn, expired_at is coalesced.
+        const w = await withdrawApplication(client, applicationId, { actor: 'apply', note: 'posting_closed' });
+        if (w.outcome !== 'refused') {
+          await client.query('UPDATE ic_job_listings SET expired_at = coalesce(expired_at, now()) WHERE id = $1', [app.listing_id]);
+          log({ evt: 'apply_posting_closed', application_id: applicationId, listing_id: app.listing_id });
+          progress({ applicationId, message: 'withdrawn' });
+          return { ok: true, status: 'withdrawn' };
+        }
+      }
       return { ok: true, status: 'needs_human' };
     }
     // Totality: an adapter returning any shape other than the two recognized outcomes is treated as a
