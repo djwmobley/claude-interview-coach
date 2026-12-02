@@ -682,7 +682,7 @@ function pageMain(req, G) {
     case 'ms_src_pills':
     case 'ms_src_rows':
     case 'ms_src_scroll':
-    case 'ms_src_click':
+    case 'ms_src_locate':
     case 'ms_src_remove': {
       // Workday "source" multiselect, browsed (never searched): every op is scoped to the source field's own
       // container (a pill selector unscoped also matches the phone field) and the document-level popup.
@@ -724,8 +724,10 @@ function pageMain(req, G) {
         return { el, text: label, kind: t === B.categoryType || (t === null && chev) ? 'category' : 'leaf' };
       });
       if (req.op === 'ms_src_rows') {
+        const backSel = typeof B.backSelector === 'string' ? B.backSelector : '';
+        const back = backSel ? Array.from(popup.querySelectorAll(backSel)).concat(Array.from(document.querySelectorAll(backSel))).some(isVisible) : false;
         return {
-          ok: true, rows: items.map((x) => ({ text: x.text, kind: x.kind })), pills: pills.map((x) => clip(textContentOf(x), 200)),
+          ok: true, back, rows: items.map((x) => ({ text: x.text, kind: x.kind })), pills: pills.map((x) => clip(textContentOf(x), 200)),
           scroll: { top: sc.scrollTop, height: sc.scrollHeight, client: sc.clientHeight },
         };
       }
@@ -733,8 +735,18 @@ function pageMain(req, G) {
       const wantKind = req.rowKind === 'category' ? 'category' : 'leaf';
       const hits = want ? items.filter((x) => x.kind === wantKind && G.normalizeName(x.text) === want) : [];
       if (hits.length !== 1) return { ok: false, reason: hits.length === 0 ? 'no_exact_option' : 'ambiguous_option' };
-      HTMLElement.prototype.click.call(hits[0].el);
-      return { ok: true, clicked: hits[0].text };
+      // ms_src_locate: the click itself is a trusted CDP mouse event sent by the driver at this point. The
+      // popup is virtualized and document-level, so the box is read AFTER scrollIntoView.
+      const tgt = hits[0].el;
+      tgt.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      const b = tgt.getBoundingClientRect();
+      if (!(b.width > 0 && b.height > 0)) return { ok: false, reason: 'not_clickable' };
+      const x = b.left + b.width / 2;
+      const y = b.top + b.height / 2;
+      if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return { ok: false, reason: 'not_clickable' };
+      const topEl = document.elementFromPoint(x, y);
+      if (!topEl || !(tgt.contains(topEl) || topEl.contains(tgt))) return { ok: false, reason: 'covered' };
+      return { ok: true, clicked: hits[0].text, x, y };
     }
     case 'ms_query': {
       // Multiselect search box (multiselect.js): clear the input, then type the query. Refused when any
@@ -884,6 +896,8 @@ function pageMain(req, G) {
 const POLL_MS = 100;
 const POLL_TRIES = 15;
 const SCROLL_CAP = 30;
+/** Source browse: bounded waits after a trusted click (POLL_MS apart): 5 s for a category to expand. */
+const EXPAND_TRIES = 50;
 const SCROLL_SETTLE_MS = 150;
 /** P4: slack (px) allowed between the rows seen and the scroll extent's edges, and between adjacent rows. */
 const COVER_TOL_PX = 4;
@@ -1318,28 +1332,59 @@ export function createAssistedDriver(deps) {
      */
     async msSrcClick(ref, text, rowKind) {
       await pace();
-      let r = await call({ op: 'ms_src_click', ref, optionText: text, rowKind });
-      if (r.ok || r.reason !== 'no_exact_option') return r;
-      const base = await call({ op: 'ms_src_rows', ref });
-      if (!base.ok) return r;
-      const step = Math.max(1, base.scroll.client);
-      for (let top = step, i = 0; i < 30 && top - step < base.scroll.height; top += step, i++) {
-        const s = await call({ op: 'ms_src_scroll', ref, value: top });
-        if (!s.ok) break;
-        await sleep(POLL_MS);
-        r = await call({ op: 'ms_src_click', ref, optionText: text, rowKind });
-        if (r.ok || r.reason !== 'no_exact_option') return r;
+      const locate = () => call({ op: 'ms_src_locate', ref, optionText: text, rowKind });
+      let r = await locate();
+      if (!r.ok && r.reason === 'no_exact_option') {
+        const base = await call({ op: 'ms_src_rows', ref });
+        if (!base.ok) return r;
+        const step = Math.max(1, base.scroll.client);
+        for (let top = step, i = 0; i < 30 && top - step < base.scroll.height; top += step, i++) {
+          const s = await call({ op: 'ms_src_scroll', ref, value: top });
+          if (!s.ok) break;
+          await sleep(POLL_MS);
+          r = await locate();
+          if (r.ok || r.reason !== 'no_exact_option') break;
+        }
       }
-      return r;
+      if (!r.ok) return r;
+      // A trusted mouse click (Input.dispatchMouseEvent): Workday ignores a scripted element.click() here.
+      const sid = /** @type {string} */ (sessionId);
+      const pt = { x: r.x, y: r.y };
+      await deps.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...pt, button: 'none', buttons: 0 }, sid);
+      await deps.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...pt, button: 'left', buttons: 1, clickCount: 1 }, sid);
+      await deps.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...pt, button: 'left', buttons: 0, clickCount: 1 }, sid);
+      return { ok: true, clicked: r.clicked };
+    },
+    /**
+     * After a category click: poll (bounded, 5 s) until the popup shows the expanded category. Expanded means
+     * some visible row is NOT a top-level row, and either a back button is present or it holds a
+     * leaf row. A back button alone never counts (it can be left over), nor does an unchanged row set.
+     * @param {string} ref @param {Array<{ text: string, kind: string }>} topRows
+     * @returns {Promise<{ ok: boolean, reason?: string, rows: Array<{ text: string, kind: string }> }>}
+     */
+    async msSrcAwaitExpanded(ref, topRows) {
+      // One viewport read vs the merged top-level list: "differs" = some visible row is not a top-level row.
+      const topKeys = new Set(topRows.map((x) => JSON.stringify([x.text, x.kind])));
+      const differs = (/** @type {Array<{ text: string, kind: string }>} */ rs) => rs.some((x) => !topKeys.has(JSON.stringify([x.text, x.kind])));
+      let rows = /** @type {Array<{ text: string, kind: string }>} */ ([]);
+      for (let i = 0; i < EXPAND_TRIES; i++) {
+        const r = await call({ op: 'ms_src_rows', ref });
+        if (r.ok) {
+          rows = r.rows;
+          if (rows.length > 0 && differs(rows) && (r.back || rows.some((x) => x.kind === 'leaf'))) return { ok: true, rows };
+        } else if (r.reason !== 'no_popup') return { ok: false, reason: r.reason, rows };
+        await sleep(POLL_MS);
+      }
+      return { ok: false, reason: 'category_not_expanded', rows };
     },
     /**
      * The field's pills, polled briefly (bounded) so a click's pill has time to render; returns whatever
      * is there after the bound (zero pills is a valid answer).
-     * @param {string} ref
+     * @param {string} ref @param {number} [tries]
      */
-    async msSrcPills(ref) {
+    async msSrcPills(ref, tries = 5) {
       let last = /** @type {string[]} */ ([]);
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < tries; i++) {
         const x = await call({ op: 'ms_src_pills', ref });
         if (!x.ok) return { ok: false, reason: x.reason };
         last = x.pills;

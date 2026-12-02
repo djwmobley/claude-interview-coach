@@ -53,6 +53,11 @@ export async function fillSourceBrowse({ driver, ref, board, aliases }) {
   if (!afterCat.ok) return park(afterCat.reason ?? 'pills_failed');
   if ((afterCat.pills ?? []).length > 0) return clean('category_selected');
 
+  // The click can land before the list re-renders: read the leaves only once the category is expanded.
+  const exp = await driver.msSrcAwaitExpanded(ref, top.rows);
+  note(exp.rows ?? []);
+  if (!exp.ok) return park(exp.reason ?? 'category_not_expanded');
+
   const inner = await driver.msSrcRows(ref);
   if (!inner.ok) return park(inner.reason ?? 'rows_failed');
   const leaves = inner.rows.filter((/** @type {any} */ r) => r.kind === 'leaf');
@@ -70,7 +75,7 @@ export async function fillSourceBrowse({ driver, ref, board, aliases }) {
 
   const c = await driver.msSrcClick(ref, leaf, 'leaf');
   if (!c.ok) return park(c.reason ?? 'click_failed');
-  const pr = await driver.msSrcPills(ref);
+  const pr = await driver.msSrcPills(ref, 30);
   if (!pr.ok) return park(pr.reason ?? 'pills_failed');
   const pills = (pr.pills ?? []).map((/** @type {string} */ p) => normalizeText(p));
   if (pills.length === 0) return park('readback_mismatch');

@@ -13,7 +13,7 @@ const TOP = ['Agency', 'Company Website', 'Job Posting Site', 'Recruiting Event'
 const LEAVES = ['Posting Site - Built in Austin', 'Posting Site - GlassDoor', 'Posting Site - Indeed', 'Posting Site - Linkedin', 'Posting Site - Naukri.com'];
 
 /**
- * @param {{ top?: string[], topKinds?: Record<string,string>, children?: Record<string, string[]>, categoryPills?: boolean, leafPills?: (leaf: string) => string[], removeFail?: boolean }} [o]
+ * @param {{ top?: string[], topKinds?: Record<string,string>, children?: Record<string, string[]>, categoryPills?: boolean, neverExpands?: boolean, leafPills?: (leaf: string) => string[], removeFail?: boolean }} [o]
  */
 function fake(o = {}) {
   const top = o.top ?? TOP;
@@ -31,6 +31,10 @@ function fake(o = {}) {
       d.clicks.push([kind, text]);
       if (kind === 'category') { if (o.categoryPills) d.pills = [text]; else d.expanded = text; } else d.pills = o.leafPills ? o.leafPills(text) : [text];
       return { ok: true };
+    },
+    async msSrcAwaitExpanded() {
+      if (o.neverExpands) return { ok: false, reason: 'category_not_expanded', rows: top.map((t) => ({ text: t, kind: 'category' })) };
+      return { ok: true, rows: (d.expanded ? children[d.expanded] ?? [] : []).map((t) => ({ text: t, kind: 'leaf' })) };
     },
     async msSrcPills() { return { ok: true, pills: d.pills }; },
     async msSrcRemovePills() { d.removed++; if (o.removeFail) return { ok: false, reason: 'pill_not_removed' }; d.pills = []; return { ok: true }; },
@@ -74,6 +78,13 @@ describe('source browse', () => {
     assert.deepEqual([r.ok, r.reason], [false, 'category_selected']);
     assert.equal(d.removed, 1);
     assert.deepEqual(d.pills, []);
+  });
+  test('a category that never expands parks category_not_expanded with the labels, no leaf click', async () => {
+    const d = fake({ neverExpands: true });
+    const r = /** @type {any} */ (await run(d, 'Indeed'));
+    assert.deepEqual([r.ok, r.reason], [false, 'category_not_expanded']);
+    assert.ok(r.labels.includes('Agency'));
+    assert.deepEqual(d.clicks, [['category', 'Job Posting Site']]);
   });
   test('a failed pill cleanup says so', async () => {
     const r = /** @type {any} */ (await run(fake({ categoryPills: true, removeFail: true }), 'Indeed'));
