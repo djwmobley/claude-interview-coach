@@ -21,7 +21,11 @@
  * appropriate) instead of proceeding against a page it does not actually recognize.
  */
 import { detectRecaptchaV3Script } from '../../browser/wall.js';
-import { answerCustomFields, fillAndRecord, uploadAndRecord } from './form-fill.js';
+import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
+import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
+
+/** Settle time before the pre-upload captcha look (a late hCaptcha frame). */
+const PRE_UPLOAD_SETTLE_MS = 1500;
 
 /** Selector contract this adapter targets. Grouped here (not inlined) so a future selector fix touches one place. */
 export const SELECTORS = Object.freeze({
@@ -29,7 +33,7 @@ export const SELECTORS = Object.freeze({
   // exactly workday.js's checkCaptcha(cap, ctx, gate) single-probe pattern, run before the auth-gate check
   // even runs, so a captcha wall in front of a guest-reachable posting is caught either way.
   pageProbe: '[data-testid="icimsApplyPage"], .iCIMS_JobsTable, #icims_content_iframe, .icims-content, .iCIMS_MainWrapper',
-  captcha: '.g-recaptcha, iframe[title*="recaptcha" i], [data-sitekey]',
+  captcha: CAPTCHA_SELECTOR,
   // MANDATORY sign-in/registration gate ONLY -- a password input inside the page's single application
   // form, or an explicit blocking "you must sign in to apply" container. A merely-present, dismissible
   // "Sign In" header link (present on nearly every iCIMS page, optional, not part of the application form)
@@ -52,12 +56,12 @@ export const SELECTORS = Object.freeze({
  * @param {import('../apply-capability.js').ApplyCapability} cap
  * @param {any} ctx
  * @param {any} probeResult a prior waitFor() result whose `.text` may carry inline script markup
+ * @param {number} [settleMs] wait before reading frames (a captcha frame can arrive after the page probe)
  */
-async function checkCaptcha(cap, ctx, probeResult) {
-  const captchaHit = await cap.waitFor(SELECTORS.captcha, { optional: true, timeoutMs: 2000 });
+async function checkCaptcha(cap, ctx, probeResult, settleMs = 0) {
+  const captchaHit = await detectCaptcha(cap, { selector: SELECTORS.captcha, settleMs, sleep: ctx.sleep });
   if (captchaHit || (probeResult && typeof probeResult.text === 'string' && detectRecaptchaV3Script(probeResult.text))) {
-    const shot = await cap.screenshot();
-    return { outcome: 'needs_human', pendingQuestion: { kind: 'captcha', label: 'A CAPTCHA challenge is present; this is never solved automatically.', page_url: ctx.applyUrl, screenshot: shot.relPath } };
+    return captchaPark(cap, ctx);
   }
   return null;
 }
@@ -89,10 +93,15 @@ async function fillProfileFieldsIfPresent(cap, ctx, ledger) {
  * @returns {Promise<{ ok: true } | { ok: false, pendingQuestion: any }>}
  */
 async function uploadDocumentsIfPresent(cap, ctx, ledger) {
+  if (ctx.documents.resumePath || ctx.documents.coverletterPath) {
+    // iCIMS injects its hCaptcha frame late; settle, then look again right before the upload.
+    const late = await checkCaptcha(cap, ctx, null, PRE_UPLOAD_SETTLE_MS);
+    if (late) return { ok: false, pendingQuestion: late.pendingQuestion };
+  }
   if (ctx.documents.resumePath) {
-    const uploadedName = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
-    if (!uploadedName) {
-      return { ok: false, pendingQuestion: { kind: 'unrecognized_page', label: 'Resume upload could not be confirmed; the file input did not register a file.', page_url: ctx.applyUrl } };
+    const up = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
+    if (!up.name) {
+      return { ok: false, pendingQuestion: uploadParkQuestion(ctx, up.reason) };
     }
   }
   if (ctx.documents.coverletterPath) {

@@ -14,7 +14,8 @@
  * than guessing.
  */
 import { detectRecaptchaV3Script } from '../../browser/wall.js';
-import { answerCustomFields, fillAndRecord, uploadAndRecord } from './form-fill.js';
+import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
+import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
 
 /** Selector contract this adapter targets. Grouped here (not inlined) so a future selector fix touches one place. */
 export const SELECTORS = Object.freeze({
@@ -24,7 +25,7 @@ export const SELECTORS = Object.freeze({
   phone: 'input[name="phone"], #phone-input',
   resumeUpload: 'input[name="resume"], #resume-upload-input',
   coverLetterUpload: 'input[name="cover_letter"], #cover-letter-upload-input',
-  captcha: '.g-recaptcha, iframe[title*="recaptcha" i], [data-sitekey], .h-captcha',
+  captcha: CAPTCHA_SELECTOR,
   customFields: '[data-qa="additional-question"], .application-question',
   submit: 'button[data-qa="btn-submit-application"], button[type="submit"]',
 });
@@ -47,14 +48,9 @@ export const lever = {
       return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Could not find the Lever application form on this page.', page_url: ctx.applyUrl } };
     }
 
-    const captchaHit = await cap.waitFor(SELECTORS.captcha, { optional: true, timeoutMs: 2000 });
-    if (captchaHit) {
-      const shot = await cap.screenshot();
-      return { outcome: 'needs_human', pendingQuestion: { kind: 'captcha', label: 'A CAPTCHA challenge is present; this is never solved automatically.', page_url: ctx.applyUrl, screenshot: shot.relPath } };
-    }
+    if (await detectCaptcha(cap, { selector: SELECTORS.captcha })) return captchaPark(cap, ctx);
     if (typeof formInfo.text === 'string' && detectRecaptchaV3Script(formInfo.text)) {
-      const shot = await cap.screenshot();
-      return { outcome: 'needs_human', pendingQuestion: { kind: 'captcha', label: 'A reCAPTCHA v3 script is present on this page; this is never solved automatically.', page_url: ctx.applyUrl, screenshot: shot.relPath } };
+      return captchaPark(cap, ctx, 'A reCAPTCHA v3 script is present on this page; this is never solved automatically.');
     }
 
     /** @type {any[]} the fill ledger the click-time audit re-reads */
@@ -64,9 +60,9 @@ export const lever = {
     if (ctx.profile.phone) await fillAndRecord(cap, ledger, { key: 'phone', selector: SELECTORS.phone, label: 'Phone', value: ctx.profile.phone, source: 'contact' });
 
     if (ctx.documents.resumePath) {
-      const uploadedName = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
-      if (!uploadedName) {
-        return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Resume upload could not be confirmed; the file input did not register a file.', page_url: ctx.applyUrl } };
+      const up = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
+      if (!up.name) {
+        return { outcome: 'needs_human', pendingQuestion: uploadParkQuestion(ctx, up.reason) };
       }
     }
     if (ctx.documents.coverletterPath) {

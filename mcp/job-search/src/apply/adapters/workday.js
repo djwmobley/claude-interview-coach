@@ -23,6 +23,7 @@
  * 'email_verification', or 'captcha') instead of proceeding.
  */
 import { detectRecaptchaV3Script } from '../../browser/wall.js';
+import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
 
 // Entry into the apply flow. The apply URL is the job-description page (apply-target.js requires a /job/
 // path); the auth gate only appears after Apply -> Apply Manually. Verified READ-ONLY on 2026-10-05
@@ -68,7 +69,11 @@ export const SELECTORS = Object.freeze({
   createAccountSubmit: '[data-automation-id="noCaptchaWrapper"] [data-automation-id="click_filter"], [data-automation-id="createAccountSubmitButton"]',
   verifyCodeInput: '[data-automation-id="verificationCode"], input[name="verificationCode"]',
   verifySubmit: '[data-automation-id="verifyButton"]',
-  captcha: '.g-recaptcha, iframe[title*="recaptcha" i], [data-sitekey]',
+  captcha: CAPTCHA_SELECTOR,
+  // A removed posting is an HTTP 200 page whose errorContainer holds this message and no Apply control.
+  // errorMessage is ALSO Workday's generic error element (authError above), so the text decides.
+  closedMessage: '[data-automation-id="errorContainer"] [data-automation-id="errorMessage"]',
+  passwordInput: 'input[type="password"]',
   // The wizard: the My Information page id (live, talentmanagementsolution.wd3), its live footer Next
   // button, or the step bar. applyFlowPage alone is NOT enough (it also wraps the auth gate).
   wizardProbe: '[data-automation-id="applyFlowMyInfoPage"], [data-automation-id="pageFooterNextButton"], [data-automation-id="progressBar"]',
@@ -85,10 +90,9 @@ export const VERIFY_POLL_DELAY_MS = 15000;
  * @param {any} probeResult a prior waitFor() result whose `.text` may carry inline script markup
  */
 async function checkCaptcha(cap, ctx, probeResult) {
-  const captchaHit = await cap.waitFor(SELECTORS.captcha, { optional: true, timeoutMs: 2000 });
+  const captchaHit = await detectCaptcha(cap, { selector: SELECTORS.captcha, sleep: ctx.sleep });
   if (captchaHit || (probeResult && typeof probeResult.text === 'string' && detectRecaptchaV3Script(probeResult.text))) {
-    const shot = await cap.screenshot();
-    return { outcome: 'needs_human', pendingQuestion: { kind: 'captcha', label: 'A CAPTCHA challenge is present; this is never solved automatically.', page_url: ctx.applyUrl, screenshot: shot.relPath } };
+    return captchaPark(cap, ctx);
   }
   return null;
 }
@@ -217,6 +221,23 @@ async function verifyEmailIfRequired(cap, ctx, createdAt) {
 }
 
 /**
+ * True only for Workday's "posting removed" page: an errorContainer errorMessage reading "The page you are
+ * looking for doesn't exist" (curly apostrophes normalized) AND no Apply control, no auth gate, no password
+ * input. Any other errorMessage (a sign-in error, a generic failure) is not a closed posting.
+ * @param {import('../apply-capability.js').ApplyCapability} cap
+ */
+async function isPostingClosed(cap) {
+  const found = await cap.waitFor(SELECTORS.closedMessage, { optional: true, timeoutMs: 2000, all: true });
+  const list = Array.isArray(found) ? found : found ? [found] : [];
+  const gone = list.some((el) => typeof el?.text === 'string' && /page you are looking for doesn't exist/i.test(el.text.replace(/[‘’ʼ]/g, "'")));
+  if (!gone) return false;
+  for (const sel of [SELECTORS.applyButton, SELECTORS.authGate, SELECTORS.passwordInput]) {
+    if (await cap.waitFor(sel, { optional: true, timeoutMs: 500 })) return false;
+  }
+  return true;
+}
+
+/**
  * Get from the job-description page to the auth gate (or a guest wizard): Apply, then Apply Manually. Skipped
  * when the page already shows the auth gate. Never clicks the Autofill / Use My Last Application / LinkedIn
  * options. Every step that cannot find what it expects parks as 'unrecognized_page' naming that step.
@@ -234,6 +255,9 @@ async function enterApplyFlow(cap, ctx) {
     if (gateNow) return { outcome: 'ok', gate: gateNow };
   }
   const applyButton = entry ? await cap.waitFor(SELECTORS.applyButton, { optional: true, timeoutMs: 1000 }) : null;
+  if (!entry && await isPostingClosed(cap)) {
+    return { outcome: /** @type {const} */ ('needs_human'), pendingQuestion: { kind: 'posting_closed', label: 'This Workday posting no longer exists (the page says it does not exist). It has been withdrawn and marked expired.', page_url: ctx.applyUrl } };
+  }
   if (!applyButton) return park('Apply button not found: no Workday Apply control or sign-in/create-account form on this page.');
   await cap.click(SELECTORS.applyButton);
 

@@ -56,6 +56,7 @@ function makeCtx(overrides = {}) {
       generatePassword: () => { credCalls.push(['generatePassword']); return 'zz-generated'; },
     },
     log: (f) => events.push(f),
+    sleep: async () => {},
     // Unattended submit spec items 1-4: the adapter's ONLY path to Submit (src/apply/unattended-submit.js).
     submit: async (/** @type {any} */ o) => { submits.push(o); return overrides.submitResult ?? { outcome: 'submitted', confirmationRef: null }; },
     _submits: submits,
@@ -107,6 +108,46 @@ describe('icims adapter', () => {
     assert.equal(result.pendingQuestion.kind, 'captcha');
     assert.ok(result.pendingQuestion.screenshot);
     assert.equal(cap.calls.some((c) => c[0] === 'click' && c[1] === SELECTORS.submit), false);
+  });
+
+  test('an hCaptcha frame at the initial gate -> needs_human (captcha)', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.pageProbe]: EL } });
+    cap.pageState = async () => ({ frames: [{ url: 'https://newassets.hcaptcha.com/captcha/v1/x/hcaptcha.html', text: '' }] });
+    const result = await icims.run(cap, makeCtx());
+    assert.equal(result.pendingQuestion.kind, 'captcha');
+    assert.ok(result.pendingQuestion.screenshot);
+  });
+
+  test('a LATE hCaptcha frame (absent at the gate, present after the pre-upload settle) parks captcha before any upload', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.pageProbe]: EL } });
+    let settled = false;
+    cap.pageState = async () => ({ frames: settled ? [{ url: 'https://hcaptcha.com/x', text: '' }] : [] });
+    const ctx = makeCtx();
+    /** @type {number[]} */
+    const sleeps = [];
+    ctx.sleep = async (ms) => { sleeps.push(ms); if (ms === 1500) settled = true; };
+    const result = await icims.run(cap, ctx);
+    assert.equal(result.outcome, 'needs_human');
+    assert.equal(result.pendingQuestion.kind, 'captcha');
+    assert.ok(sleeps.includes(1500), 'settled 1500 ms before the upload');
+    assert.equal(cap.calls.some((c) => c[0] === 'upload'), false, 'never uploads behind a captcha');
+  });
+
+  test('an upload timeout parks upload_failed with a capped reason and no file path', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.pageProbe]: EL } });
+    cap.upload = async () => { const e = new Error('page.setInputFiles: Timeout 30000ms exceeded. ' + 'x'.repeat(400) + ' C:\\secret\\resume.docx'); e.name = 'TimeoutError'; throw e; };
+    const result = await icims.run(cap, makeCtx());
+    assert.equal(result.outcome, 'needs_human');
+    assert.equal(result.pendingQuestion.kind, 'upload_failed');
+    assert.ok(String(result.pendingQuestion.reason).length <= 200);
+    assert.doesNotMatch(JSON.stringify(result.pendingQuestion), /secret|resume\.docx/);
+  });
+
+  test('a VALIDATION error from upload (bad document path) still throws, never parks', async () => {
+    const { JobSearchError } = await import('../src/core/errors.js');
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.pageProbe]: EL } });
+    cap.upload = async () => { throw new JobSearchError('VALIDATION', 'cannot upload: outside output root'); };
+    await assert.rejects(() => icims.run(cap, makeCtx()), (/** @type {any} */ e) => e.code === 'VALIDATION');
   });
 
   test('a mandatory sign-in panel -> needs_human (credential), never reads or writes a credential, never generates a password', async () => {

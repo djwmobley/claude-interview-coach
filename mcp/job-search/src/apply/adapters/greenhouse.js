@@ -18,7 +18,8 @@
  * fill/submit against a page it does not actually recognize.
  */
 import { detectRecaptchaV3Script } from '../../browser/wall.js';
-import { answerCustomFields, fillAndRecord, uploadAndRecord } from './form-fill.js';
+import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
+import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
 
 /** Selector contract this adapter targets. Grouped here (not inlined) so a future selector fix touches one place. */
 export const SELECTORS = Object.freeze({
@@ -29,7 +30,7 @@ export const SELECTORS = Object.freeze({
   phone: '#phone, input[name="job_application[phone]"]',
   resumeUpload: '#resume_upload_input, input[name="job_application[resume]"]',
   coverLetterUpload: '#cover_letter_upload_input, input[name="job_application[cover_letter]"]',
-  captcha: '.g-recaptcha, iframe[title*="recaptcha" i], [data-sitekey]',
+  captcha: CAPTCHA_SELECTOR,
   customFields: '[data-field-id], .application--field',
   submit: '#submit_app, button[type="submit"]',
 });
@@ -64,15 +65,10 @@ export const greenhouse = {
       return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Could not find the Greenhouse application form on this page.', page_url: ctx.applyUrl } };
     }
 
-    // Captcha wall: detect via a DOM probe (the capability has no raw-HTML read verb), never solve.
-    const captchaHit = await cap.waitFor(SELECTORS.captcha, { optional: true, timeoutMs: 2000 });
-    if (captchaHit) {
-      const shot = await cap.screenshot();
-      return { outcome: 'needs_human', pendingQuestion: { kind: 'captcha', label: 'A CAPTCHA challenge is present; this is never solved automatically.', page_url: ctx.applyUrl, screenshot: shot.relPath } };
-    }
+    // Captcha wall: frames and selectors via the shared detector, never solve.
+    if (await detectCaptcha(cap, { selector: SELECTORS.captcha })) return captchaPark(cap, ctx);
     if (typeof formInfo.text === 'string' && detectRecaptchaV3Script(formInfo.text)) {
-      const shot = await cap.screenshot();
-      return { outcome: 'needs_human', pendingQuestion: { kind: 'captcha', label: 'A reCAPTCHA v3 script is present on this page; this is never solved automatically.', page_url: ctx.applyUrl, screenshot: shot.relPath } };
+      return captchaPark(cap, ctx, 'A reCAPTCHA v3 script is present on this page; this is never solved automatically.');
     }
 
     /** @type {any[]} the fill ledger the click-time audit re-reads (src/apply/submit-gate.js auditForm) */
@@ -84,13 +80,13 @@ export const greenhouse = {
     if (ctx.profile.phone) await fillAndRecord(cap, ledger, { key: 'phone', selector: SELECTORS.phone, label: 'Phone', value: ctx.profile.phone, source: 'contact' });
 
     if (ctx.documents.resumePath) {
-      const uploadedName = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
-      if (!uploadedName) {
+      const up = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
+      if (!up.name) {
         // The browser's own file input never registered a file: uploading is not confirmed even locally,
         // let alone over the (route-policy-gated) network request that follows. Never proceed to submit on
         // an unconfirmed upload -- that is exactly the "silently looks submitted" failure mode the amended
         // spec calls out.
-        return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Resume upload could not be confirmed; the file input did not register a file.', page_url: ctx.applyUrl } };
+        return { outcome: 'needs_human', pendingQuestion: uploadParkQuestion(ctx, up.reason) };
       }
     }
     if (ctx.documents.coverletterPath) {

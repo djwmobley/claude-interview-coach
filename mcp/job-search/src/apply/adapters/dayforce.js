@@ -21,7 +21,8 @@
  * does not actually recognize.
  */
 import { detectRecaptchaV3Script } from '../../browser/wall.js';
-import { answerCustomFields, fillAndRecord, uploadAndRecord } from './form-fill.js';
+import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
+import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
 
 /** Selector contract this adapter targets. Grouped here (not inlined) so a future selector fix touches one place. */
 export const SELECTORS = Object.freeze({
@@ -30,7 +31,7 @@ export const SELECTORS = Object.freeze({
   signInEmail: '#username, input[name="username"], input[name="email"]',
   signInPassword: '#password, input[name="password"]',
   signInSubmit: '#loginButton, button[data-automation="signInSubmitButton"]',
-  captcha: '.g-recaptcha, iframe[title*="recaptcha" i], [data-sitekey]',
+  captcha: CAPTCHA_SELECTOR,
   // Each wizard step renders inside this same container in Dayforce's CandidatePortal shell.
   stepProbe: '[data-automation="wizardStep"], .candidate-portal-step, main[data-automation="applyWizard"]',
   firstName: '#firstName, input[name="firstName"]',
@@ -75,9 +76,9 @@ async function fillProfileFieldsIfPresent(cap, ctx, ledger) {
  */
 async function uploadDocumentsIfPresent(cap, ctx, uploaded, ledger) {
   if (!uploaded.resume && ctx.documents.resumePath && await cap.waitFor(SELECTORS.resumeUpload, { optional: true, timeoutMs: 2000 })) {
-    const uploadedName = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
-    if (!uploadedName) {
-      return { ok: false, pendingQuestion: { kind: 'unrecognized_page', label: 'Resume upload could not be confirmed; the file input did not register a file.', page_url: ctx.applyUrl } };
+    const up = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
+    if (!up.name) {
+      return { ok: false, pendingQuestion: uploadParkQuestion(ctx, up.reason) };
     }
     uploaded.resume = true;
   }
@@ -97,10 +98,9 @@ async function uploadDocumentsIfPresent(cap, ctx, uploaded, ledger) {
  * @param {any} probeResult a prior waitFor() result whose `.text` may carry inline script markup
  */
 async function checkCaptcha(cap, ctx, probeResult) {
-  const captchaHit = await cap.waitFor(SELECTORS.captcha, { optional: true, timeoutMs: 2000 });
+  const captchaHit = await detectCaptcha(cap, { selector: SELECTORS.captcha });
   if (captchaHit || (probeResult && typeof probeResult.text === 'string' && detectRecaptchaV3Script(probeResult.text))) {
-    const shot = await cap.screenshot();
-    return { outcome: 'needs_human', pendingQuestion: { kind: 'captcha', label: 'A CAPTCHA challenge is present; this is never solved automatically.', page_url: ctx.applyUrl, screenshot: shot.relPath } };
+    return captchaPark(cap, ctx);
   }
   return null;
 }

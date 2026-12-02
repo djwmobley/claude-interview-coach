@@ -195,6 +195,30 @@ describe('runApplyWorker: totality', () => {
     assert.equal(row.pending_question.label, 'What is your favorite color?');
   });
 
+  test('posting_closed: parks, then withdraws the application with a posting_closed note and sets the listing expired_at', async () => {
+    const id = await seedApprovedApplication();
+    const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'needs_human', pendingQuestion: { kind: 'posting_closed', label: 'The posting no longer exists.', page_url: 'https://x.example/job/1' } }; } } };
+    const result = await runApplyWorker(id, baseDeps({ adapters: fakeAdapters }));
+    assert.equal(result.status, 'withdrawn');
+    const row = await getApplication(verifyClient, id);
+    assert.equal(row.state, 'withdrawn');
+    const ev = await verifyClient.query(`SELECT kind, to_state, note FROM ic_job_application_events WHERE application_id = $1 ORDER BY id`, [id]);
+    assert.ok(ev.rows.some((e) => e.to_state === 'needs_human'), 'it was parked first');
+    assert.ok(ev.rows.some((e) => e.to_state === 'withdrawn' && e.note === 'posting_closed'), JSON.stringify(ev.rows));
+    const listing = await verifyClient.query('SELECT expired_at FROM ic_job_listings WHERE id = $1', [row.listing_id]);
+    assert.ok(listing.rows[0].expired_at, 'listing marked expired');
+  });
+
+  test('posting_closed keeps an earlier expired_at (coalesce) and a second run is a no-op', async () => {
+    const id = await seedApprovedApplication();
+    const row0 = await getApplication(verifyClient, id);
+    await verifyClient.query(`UPDATE ic_job_listings SET expired_at = '2020-01-01T00:00:00Z' WHERE id = $1`, [row0.listing_id]);
+    const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'needs_human', pendingQuestion: { kind: 'posting_closed', label: 'gone', page_url: null } }; } } };
+    await runApplyWorker(id, baseDeps({ adapters: fakeAdapters }));
+    const listing = await verifyClient.query(`SELECT expired_at FROM ic_job_listings WHERE id = $1`, [row0.listing_id]);
+    assert.equal(new Date(listing.rows[0].expired_at).toISOString(), '2020-01-01T00:00:00.000Z');
+  });
+
   test('an adapter reporting submitted transitions through markSubmitted (listing status flips to applied)', async () => {
     const id = await seedApprovedApplication();
     const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'submitted', confirmationRef: 'conf-123' }; } } };
