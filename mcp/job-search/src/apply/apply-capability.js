@@ -40,6 +40,8 @@ import { writeApplicationScreenshot } from './screenshot.js';
  * @property {(selector: string, value: string) => Promise<void>} fill
  * @property {(selector: string, value: string) => Promise<void>} select
  * @property {(selector: string) => Promise<void>} click
+ * @property {(selector: string, key: string) => Promise<void>} press press one key in the matched element
+ *   (the Workday sign-in Enter fallback)
  * @property {(selector: string, relPath: string) => Promise<string|null>} upload resolves relPath under
  *   output/ and sets it as the file input's value; returns the filename the browser's own file input now
  *   reports (read back from the DOM), or null if the browser did not register a file -- the adapter's own
@@ -289,6 +291,10 @@ export function makeApplyCapability(page, opts) {
     async click(selector) {
       checkAbort();
       await page.click(selector);
+    },
+    async press(selector, key) {
+      checkAbort();
+      await page.press(selector, key);
     },
     async upload(selector, relPath) {
       checkAbort();

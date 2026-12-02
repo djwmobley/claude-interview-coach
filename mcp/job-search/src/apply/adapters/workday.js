@@ -74,9 +74,10 @@ export const SELECTORS = Object.freeze({
   // errorMessage is ALSO Workday's generic error element (authError above), so the text decides.
   closedMessage: '[data-automation-id="errorContainer"] [data-automation-id="errorMessage"]',
   passwordInput: 'input[type="password"]',
-  // The wizard: the My Information page id (live, talentmanagementsolution.wd3), its live footer Next
-  // button, or the step bar. applyFlowPage alone is NOT enough (it also wraps the auth gate).
-  wizardProbe: '[data-automation-id="applyFlowMyInfoPage"], [data-automation-id="pageFooterNextButton"], [data-automation-id="progressBar"]',
+  // The wizard: the My Information page id (live, talentmanagementsolution.wd3) or its live footer Next
+  // button. NOT the step bar (progressBar): Workday renders it above the Sign In form too, so it is no
+  // proof of sign-in. applyFlowPage alone is NOT enough either (it also wraps the auth gate).
+  wizardProbe: '[data-automation-id="applyFlowMyInfoPage"], [data-automation-id="pageFooterNextButton"]',
 });
 
 /** Verify-email poll: attempts and the delay between them (ctx.sleep, test-injectable). */
@@ -102,32 +103,46 @@ const SIGN_IN_TIMEOUT_LABEL = 'Workday sign-in did not complete';
 /** How long to wait after the Sign In click for the wizard, a gone gate, or an error. */
 export const SIGN_IN_WAIT_MS = 15000;
 const SIGN_IN_POLL_MS = 400;
+/** When the password input is still up this long after the Sign In click, press Enter once. */
+export const SIGN_IN_ENTER_AFTER_MS = 3000;
 
 /**
  * After the Sign In click, wait up to SIGN_IN_WAIT_MS for exactly one of:
- *   success    the wizard probe is visible, OR the auth gate is no longer visible (visible state, not attached);
+ *   success    the password input is not visible (hidden or detached) AND the wizard probe is visible;
  *   auth_error errorMessage/alert text that is non-empty, read only while the gate is still visible;
  *   timeout    neither; pageText then carries only the errorMessage/alert text (non-empty, capped), never the page body.
+ * Enter fallback: SIGN_IN_ENTER_AFTER_MS after the click, if the password input is still visible and no
+ * error text shows, Enter is pressed in the password input once (Workday's Sign In click can be swallowed).
  * @param {import('../apply-capability.js').ApplyCapability} cap
  * @param {any} ctx
- * @returns {Promise<{ outcome: 'success' | 'auth_error' | 'timeout', pageText?: string }>}
+ * @returns {Promise<{ outcome: 'success' | 'auth_error' | 'timeout', pageText?: string, enterFallback?: boolean }>}
  */
 async function waitForSignInResult(cap, ctx) {
   const nowMs = typeof ctx.nowMs === 'function' ? ctx.nowMs : Date.now;
   const sleep = typeof ctx.sleep === 'function' ? ctx.sleep : (/** @type {number} */ ms) => new Promise((r) => { setTimeout(r, ms); });
-  const deadline = nowMs() + SIGN_IN_WAIT_MS;
+  const start = nowMs();
+  const deadline = start + SIGN_IN_WAIT_MS;
+  let enterFallback = false;
   /** @param {any} el */
   const textOf = (el) => (el && typeof el.text === 'string' ? el.text.trim() : '');
+  /** @param {any} v */
+  const withFlag = (v) => (enterFallback ? { ...v, enterFallback: true } : v);
   do {
-    if (await cap.waitFor(SELECTORS.wizardProbe, { optional: true, timeoutMs: 200 })) return { outcome: 'success' };
+    const passwordUp = await cap.waitFor(SELECTORS.passwordInput, { optional: true, state: 'visible', timeoutMs: 200 });
+    if (!passwordUp && await cap.waitFor(SELECTORS.wizardProbe, { optional: true, state: 'visible', timeoutMs: 200 })) return withFlag({ outcome: 'success' });
     const gate = await cap.waitFor(SELECTORS.authGate, { optional: true, timeoutMs: 200 });
-    if (!gate) return { outcome: 'success' };
-    const err = await cap.waitFor(SELECTORS.authError, { optional: true, timeoutMs: 200 });
-    if (textOf(err)) return { outcome: 'auth_error' };
+    if (gate || passwordUp) {
+      const err = await cap.waitFor(SELECTORS.authError, { optional: true, timeoutMs: 200 });
+      if (textOf(err)) return withFlag({ outcome: 'auth_error' });
+      if (passwordUp && !enterFallback && nowMs() - start >= SIGN_IN_ENTER_AFTER_MS && typeof cap.press === 'function') {
+        enterFallback = true;
+        await cap.press(SELECTORS.passwordInput, 'Enter');
+      }
+    }
     await sleep(SIGN_IN_POLL_MS);
   } while (nowMs() < deadline);
   const last = textOf(await cap.waitFor(SELECTORS.authError, { optional: true, timeoutMs: 500 })).replace(/\s+/g, ' ').slice(0, 200);
-  return last ? { outcome: 'timeout', pageText: last } : { outcome: 'timeout' };
+  return withFlag(last ? { outcome: 'timeout', pageText: last } : { outcome: 'timeout' });
 }
 
 /**
@@ -153,7 +168,7 @@ async function authenticate(cap, ctx) {
     await cap.click(SELECTORS.signInSubmit);
     const verdict = await waitForSignInResult(cap, ctx);
     // One event per sign-in; the outcome only. Never the email, the password, or any field value.
-    ctx.log?.({ evt: 'workday_sign_in', outcome: verdict.outcome });
+    ctx.log?.({ evt: 'workday_sign_in', outcome: verdict.outcome, ...(verdict.enterFallback ? { enter_fallback: true } : {}) });
     if (verdict.outcome === 'auth_error') {
       return {
         outcome: 'needs_human',

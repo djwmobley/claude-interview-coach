@@ -173,6 +173,41 @@ export async function cdpReachable(cdpUrl) {
 }
 
 /**
+ * Turn off Chrome's password manager in the scan profile only (its save/passkey bubble steals focus from
+ * the apply flow). Merges two keys into <profileDir>/Default/Preferences, creating the file and directory
+ * when missing and preserving every other key. A Preferences file that does not parse as a JSON object is
+ * logged and left untouched. Never throws.
+ * @param {string} profileDir
+ * @param {(f: Record<string, string|number|boolean|null>) => void} log
+ */
+export function disableScanProfilePasswordManager(profileDir, log) {
+  try {
+    const dir = path.join(profileDir, 'Default');
+    const file = path.join(dir, 'Preferences');
+    /** @type {any} */
+    let prefs = {};
+    if (fs.existsSync(file)) {
+      try {
+        prefs = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        prefs = null;
+      }
+      if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) {
+        log({ evt: 'scan_profile_prefs_unparseable' });
+        return;
+      }
+    }
+    prefs.credentials_enable_service = false;
+    if (!prefs.profile || typeof prefs.profile !== 'object' || Array.isArray(prefs.profile)) prefs.profile = {};
+    prefs.profile.password_manager_enabled = false;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(prefs), 'utf8');
+  } catch (err) {
+    log({ evt: 'scan_profile_prefs_failed', ...errFields(err) });
+  }
+}
+
+/**
  * Launch the dedicated scan Chrome, self-healing (src/core/chrome-launch.js's selfHealingLaunch): never
  * the 9222 daily driver (hard refusal, never retried); readiness proven by a real DevTools protocol round
  * trip, never the HTTP probe alone; a zombie chrome-scan-profile process is killed (command-line matched
@@ -200,6 +235,7 @@ export async function launchChrome(env, log, deps = {}) {
     if (!env.CHROME_EXECUTABLE) throw new Error('CHROME_EXECUTABLE is not set; cannot launch the scan Chrome');
     if (!fs.existsSync(env.CHROME_EXECUTABLE)) throw new Error('CHROME_EXECUTABLE does not exist');
     fs.mkdirSync(env.SCAN_PROFILE_DIR, { recursive: true });
+    disableScanProfilePasswordManager(env.SCAN_PROFILE_DIR, log);
     const args = [
       `--user-data-dir=${env.SCAN_PROFILE_DIR}`,
       `--remote-debugging-port=${port}`,
