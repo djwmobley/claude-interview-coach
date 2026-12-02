@@ -56,41 +56,51 @@ function Assert-Target {
   }
 }
 
-Add-Type -Namespace IcJobSearch -Name CredMan -MemberDefinition @'
+# -TypeDefinition (a complete C# compilation unit, usings included) compiles identically in Windows
+# PowerShell 5.1 and pwsh. The member-definition form wraps the text inside a generated class body, so the `using`
+# lines it used to carry failed with CS1519 ("Invalid token 'using' in class, struct, or interface member
+# declaration"). The type stays IcJobSearch.CredMan with a nested CREDENTIAL struct.
+if (-not ('IcJobSearch.CredMan' -as [type])) {
+Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
-[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-public struct CREDENTIAL {
-    public int Flags;
-    public int Type;
-    public string TargetName;
-    public string Comment;
-    public long LastWritten;
-    public int CredentialBlobSize;
-    public IntPtr CredentialBlob;
-    public int Persist;
-    public int AttributeCount;
-    public IntPtr Attributes;
-    public string TargetAlias;
-    public string UserName;
+namespace IcJobSearch {
+public static class CredMan {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct CREDENTIAL {
+        public int Flags;
+        public int Type;
+        public string TargetName;
+        public string Comment;
+        public long LastWritten;
+        public int CredentialBlobSize;
+        public IntPtr CredentialBlob;
+        public int Persist;
+        public int AttributeCount;
+        public IntPtr Attributes;
+        public string TargetAlias;
+        public string UserName;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool CredRead(string target, int type, int reservedFlag, out IntPtr credentialPtr);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool CredWrite(ref CREDENTIAL credential, uint flags);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool CredDelete(string target, int type, int flags);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool CredFree(IntPtr cred);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool CredEnumerate(string filter, int flag, out int count, out IntPtr pCredentials);
 }
-
-[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-public static extern bool CredRead(string target, int type, int reservedFlag, out IntPtr credentialPtr);
-
-[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-public static extern bool CredWrite(ref CREDENTIAL credential, uint flags);
-
-[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-public static extern bool CredDelete(string target, int type, int flags);
-
-[DllImport("advapi32.dll", SetLastError = true)]
-public static extern bool CredFree(IntPtr cred);
-
-[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-public static extern bool CredEnumerate(string filter, int flag, out int count, out IntPtr pCredentials);
+}
 '@
+}
 
 $CRED_TYPE_GENERIC = 1
 $CRED_PERSIST_LOCAL_MACHINE = 2
