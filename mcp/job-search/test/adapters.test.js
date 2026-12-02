@@ -356,9 +356,10 @@ describe('indeed (fake capability)', () => {
 });
 
 describe('linkedin (fake capability)', () => {
-  test('list URL carries f_TPR/sortBy/start, cards map to /jobs/view/<id> with linkedin:<id>, hard cap 3 pages', async () => {
+  test('guest list URL carries f_TPR/start (no sortBy), cards map to /jobs/view/<id> with linkedin:<id>, hard cap 3 pages', async () => {
     const gotos = [];
     const cards = readJsonFixture('adapters/linkedin-cards.json');
+    const guest = (/** @type {any} */ c) => ({ href: `https://www.linkedin.com/jobs/view/${c.title.toLowerCase().replace(/\W+/g, '-')}-at-x-${c.id}?position=1`, urn: `urn:li:jobPosting:${c.id}`, title: c.title, company: c.company, location: c.location, datetime: c.datetime });
     const cap = Object.freeze({
       source: 'linkedin',
       signal: new AbortController().signal,
@@ -370,14 +371,12 @@ describe('linkedin (fake capability)', () => {
         return '';
       },
       async readJson(/** @type {string} */ name) {
-        if (name === 'linkedinJobCards') return gotos.length <= 5 ? [...cards, ...Array.from({ length: 25 }, (_, i) => ({ id: String(5000000000 + gotos.length * 100 + i), title: 'CTO filler', company: 'F', location: 'Houston, TX', datetime: '2026-08-24' }))] : [];
-        if (name === 'linkedinEmptyState') return true;
-        if (name === 'linkedinSearchShell') return { shell: false, path: '/jobs/search/', keywords: null, location: null };
+        if (name === 'linkedinGuestCards') {
+          const all = gotos.length <= 5 ? [...cards, ...Array.from({ length: 25 }, (_, i) => ({ id: String(5000000000 + gotos.length * 100 + i), title: 'CTO filler', company: 'F', location: 'Houston, TX', datetime: '2026-08-24' }))].map(guest) : [];
+          return { cards: all, liCount: all.length };
+        }
         if (name === 'wallMarkers') return { challengeCloudflare: false, challengeForm: false, recaptcha: false };
         throw new Error('unexpected extractor ' + name);
-      },
-      async scrollToBottom() {
-        return { steps: 2, atBottom: true };
       },
     });
     const { ctx } = makeCtx({ maxPages: 5, cap });
@@ -391,10 +390,11 @@ describe('linkedin (fake capability)', () => {
     const n = normalizeListing(cto);
     assert.equal(n.external_id, 'linkedin:4012345678');
     assert.equal(n.url_normalized, 'https://www.linkedin.com/jobs/view/4012345678');
-    assert.equal(linkedinUrl('CTO', 'Houston, TX', 7, 2, 'remote'), 'https://www.linkedin.com/jobs/search/?keywords=CTO&location=Houston%2C+TX&f_TPR=r604800&sortBy=DD&f_WT=2&start=25');
+    assert.equal(linkedinUrl('CTO', 'Houston, TX', 7, 27, 'remote'), 'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=CTO&location=Houston%2C+TX&f_TPR=r604800&f_WT=2&start=27');
     // profile has 9 terms x 1 location; the first query must stop at 3 pages regardless of ctx.maxPages 5
     const firstQuery = gotos.filter((u) => u.includes('keywords=Chief+Technology+Officer'));
     assert.equal(firstQuery.length, 3, 'hard cap of 3 pages per query');
+    assert.deepEqual(firstQuery.map((u) => new URL(u).searchParams.get('start')), ['0', '28', '56'], 'start is the cumulative raw li count (3 fixture cards + 25 filler per page)');
     assert.equal(mapLinkedin({ id: '12', title: 'x' }), null);
   });
 });

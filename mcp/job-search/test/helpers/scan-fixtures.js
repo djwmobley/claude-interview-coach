@@ -196,11 +196,14 @@ export function makeFakeSession(o = {}) {
               case 'indeedMosaicJobs': return o.indeedCards ?? null;
               case 'indeedDomJobs': return [];
               case 'indeedEmptyState': return o.emptyState ?? true;
-              case 'linkedinJobCards': return o.linkedinCards ?? [];
+              // Guest search fragment: o.linkedinCards ({ id, title, company, location, datetime }) become guest cards.
+              case 'linkedinGuestCards': {
+                const cards = (o.linkedinCards ?? []).map((/** @type {any} */ c) => ({ href: `https://www.linkedin.com/jobs/view/${c.id}`, urn: `urn:li:jobPosting:${c.id}`, title: c.title ?? null, company: c.company ?? null, location: c.location ?? null, datetime: c.datetime ?? null }));
+                return { cards, liCount: cards.length };
+              }
               case 'linkedinEmptyState': return o.emptyState ?? true;
-              // LinkedIn hydration probe and search shell: by default the page never renders anything (a permanent skeleton).
+              // LinkedIn hydration probe (still used by the logged-in shell callers).
               case 'linkedinHydration': state.hydrationPolls++; return { cards: (o.linkedinCards ?? []).length, empty: o.emptyState ?? true, shell: false };
-              case 'linkedinSearchShell': return { shell: false, path: '/jobs/search/', keywords: null, location: null };
               case 'linkedinJobDetail': return { title: 't', company: 'c', location: 'l', description: 'Fake LinkedIn detail description text.' };
               case 'wallMarkers': return { challengeCloudflare: false, challengeForm: false, recaptcha: false, title: 'x', url: current.split('?')[0] };
               case 'scrollStep': return { before: 100, after: 100, atBottom: true };

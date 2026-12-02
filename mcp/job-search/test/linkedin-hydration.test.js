@@ -249,36 +249,37 @@ const profileOf = (/** @type {string[]} */ kws) => /** @type {any} */ ({
 let idc = 7100000000;
 const ids = (/** @type {number} */ n) => Array.from({ length: n }, () => String(idc++));
 
+const GUEST_PATH = '/jobs-guest/jobs/api/seeMoreJobPostings/search';
+const guestCard = (/** @type {string} */ id) => ({
+  href: `https://www.linkedin.com/jobs/view/cto-at-acme-${id}?position=1`, urn: `urn:li:jobPosting:${id}`, title: 'CTO ' + id, company: 'Acme', location: 'Houston, TX', datetime: '2026-10-07',
+});
+
 /**
- * A scripted page per goto: `ids` are what the page shows once rendered; `renderAfterWait` false keeps it
- * a skeleton through the wait; `renderAfterReload` true makes a reload render it.
- * @param {Array<{ ids?: string[], renderAfterWait?: boolean, renderAfterReload?: boolean, finalPath?: string, status?: number, markers?: any, shell?: boolean, empty?: boolean }>} pages
- * @param {{ reserveReload?: () => boolean, hydrationThrows?: Error }} [o]
+ * A scripted guest page per goto: `ids` are the cards it carries; `renderAfterReload` true shows nothing until
+ * a reload. The guest endpoint is a static fragment, so the cap never hydrates or scrolls: both throw here.
+ * @param {Array<{ ids?: string[], li?: number, renderAfterReload?: boolean, finalPath?: string, status?: number, markers?: any }>} pages
+ * @param {{ reserveReload?: () => boolean }} [o]
  */
 function harness(pages, o = {}) {
-  const st = { gotos: 0, reloads: 0, waits: /** @type {any[]} */ ([]), snapshots: /** @type {any[]} */ ([]), logs: /** @type {any[]} */ ([]) };
+  const st = { gotos: 0, reloads: 0, snapshots: /** @type {any[]} */ ([]), logs: /** @type {any[]} */ ([]) };
   /** @type {any} */
   let cur = {};
-  let rendered = false;
-  const nav = () => ({ status: cur.status ?? 200, url: `https://www.linkedin.com${cur.finalPath ?? '/jobs/search/'}`, cfMitigated: null });
+  let shown = true;
+  const nav = () => ({ status: cur.status ?? 200, url: `https://www.linkedin.com${cur.finalPath ?? GUEST_PATH}`, cfMitigated: null });
   const cap = {
     source: 'linkedin',
     signal: new AbortController().signal,
-    async goto() { cur = pages[st.gotos] ?? {}; st.gotos++; rendered = false; return nav(); },
-    async reload() { st.reloads++; rendered = Boolean(cur.renderAfterReload); return nav(); },
-    async waitForHydration(/** @type {any} */ opts) {
-      if (o.hydrationThrows) throw o.hydrationThrows;
-      st.waits.push(opts);
-      if (cur.renderAfterWait !== false) rendered = true;
-      return { reason: rendered ? 'cards' : 'timeout', waitedMs: rendered ? 1500 : 15000, cards: rendered ? (cur.ids ?? []).length : 0, empty: false, shell: false };
-    },
+    async goto() { cur = pages[st.gotos] ?? {}; st.gotos++; shown = !cur.renderAfterReload; return nav(); },
+    async reload() { st.reloads++; shown = true; return nav(); },
+    async waitForHydration() { throw new Error('guest pages must never wait for hydration'); },
+    async scrollToBottom() { throw new Error('guest pages must never scroll'); },
     async readHtml() { return '<html><body>page</body></html>'; },
-    async scrollToBottom() { return { steps: 1, atBottom: true }; },
     async readJson(/** @type {string} */ name) {
-      if (name === 'linkedinJobCards') return rendered ? (cur.ids ?? []).map((/** @type {string} */ id) => ({ id, title: 'CTO ' + id, company: 'Acme', location: 'Houston, TX', datetime: '2026-10-07' })) : [];
-      if (name === 'linkedinEmptyState') return Boolean(rendered && cur.empty);
+      if (name === 'linkedinGuestCards') {
+        const cards = shown ? (cur.ids ?? []).map(guestCard) : [];
+        return { cards, liCount: shown ? (cur.li ?? cards.length) : 0 };
+      }
       if (name === 'wallMarkers') return { challengeCloudflare: false, challengeForm: false, recaptcha: false, guestInterstitial: false, loginForm: false, ...(cur.markers ?? {}) };
-      if (name === 'linkedinSearchShell') return { shell: Boolean(rendered && (cur.shell ?? false)), path: cur.finalPath ?? '/jobs/search/', keywords: null, location: null };
       throw new Error('unexpected extractor ' + name);
     },
   };
@@ -314,44 +315,30 @@ async function run(/** @type {any} */ ctx, /** @type {string[]} */ kws) {
   return out;
 }
 
-describe('linkedin adapter: hydration wait, one reload, one wall', () => {
-  test('cards that appear only after the wait are parsed: one navigation, no reload, no wall; page 1 has no shell settle', async () => {
+describe('linkedin adapter (guest): no hydration wait, one reload, one wall', () => {
+  test('cards on the fragment are parsed: one navigation, no reload, no wall, no hydration wait, no scroll', async () => {
     const h = harness([{ ids: ids(6) }]);
     const r = await run(h.ctx, ['CTO']);
     assert.equal(r.listings.length, 6);
     assert.equal(r.walls.length, 0);
-    assert.equal(h.st.gotos, 1);
+    assert.equal(h.st.gotos, 2, 'page 2 is fetched because page 1 had li; it is empty and ends the query');
     assert.equal(h.st.reloads, 0);
-    assert.deepEqual(h.st.waits, [{ maxMs: 15000, settleShellMs: null }]);
   });
-  test('page 2 after a parsed page 1 waits the same full window as page 1: the shell never ends the wait early', async () => {
-    const h = harness([{ ids: ids(25) }, { ids: [], shell: true }]);
-    await run(h.ctx, ['CTO']);
-    assert.deepEqual(h.st.waits[1], { maxMs: 15000, settleShellMs: null });
-  });
-  test('page 2 whose cards render during the wait is parsed, never an end of results', async () => {
-    const h = harness([{ ids: ids(25) }, { ids: ids(12), shell: true }]);
-    const r = await run(h.ctx, ['CTO']);
-    assert.equal(r.listings.length, 37);
-    assert.equal(r.walls.length, 0);
-    assert.equal(h.st.logs.filter((l) => l.evt === 'linkedin_page').at(1)?.classification, 'results');
-  });
-  test('a permanent skeleton yields exactly ONE wall after exactly one reload, with a snapshot basename and the reason', async () => {
-    const h = harness([{ ids: [], renderAfterWait: false }]);
+  test('a page 1 with no li yields exactly ONE wall after exactly one reload, with a snapshot basename and the reason', async () => {
+    const h = harness([{ ids: [], renderAfterReload: false }]);
     const r = await run(h.ctx, ['CTO']);
     assert.equal(h.st.reloads, 1);
     assert.equal(h.st.gotos, 1);
     assert.equal(r.walls.length, 1);
     const w = r.walls[0];
-    assert.equal(w.wallKind, 'unhydrated_after_retry');
+    assert.equal(w.wallKind, 'unknown');
     assert.match(w.detail, /after one reload/);
     assert.equal(w.snapshot, '9-abc-p1.html', 'basename only');
     assert.equal(h.st.snapshots.length, 1, 'one snapshot for the final page, not one per look');
-    assert.equal(h.st.waits.length, 2, 'waited before and after the reload');
     assert.equal(classifyPage(w.signals).stopSource, true);
   });
-  test('cards present but every id fails mapCard: still a wall, with its own reason, and the log reports raw count and rejects', async () => {
-    const h = harness([{ ids: ['123', '456', '789'], renderAfterReload: true }]);
+  test('cards present but every id fails the id rule: still a wall, with its own reason, and the log reports raw count and rejects', async () => {
+    const h = harness([{ ids: ['123', '456', '789'] }]);
     const r = await run(h.ctx, ['CTO']);
     assert.equal(r.listings.length, 0);
     assert.equal(r.walls.length, 1);
@@ -360,18 +347,18 @@ describe('linkedin adapter: hydration wait, one reload, one wall', () => {
     assert.equal(log.deduped_cards, 3);
     assert.equal(log.mapcard_rejects, 3);
   });
-  test('a page that hydrates after the reload is parsed with no wall', async () => {
-    const h = harness([{ ids: ids(6), renderAfterWait: false, renderAfterReload: true }]);
+  test('a page that shows cards only after the reload is parsed with no wall', async () => {
+    const h = harness([{ ids: ids(6), renderAfterReload: true }]);
     const r = await run(h.ctx, ['CTO']);
     assert.equal(h.st.reloads, 1);
     assert.equal(r.walls.length, 0);
     assert.equal(r.listings.length, 6);
   });
-  test('the per-run reload cap: with the real LinkedIn reserver, 5 permanent skeletons reload 3 times and the last 2 are unknown (reload cap reached)', async () => {
-    const h = harness(Array.from({ length: 5 }, () => ({ ids: [], renderAfterWait: false })), { reserveReload: makeReloadReserver('linkedin') });
+  test('the per-run reload cap: with the real LinkedIn reserver, 5 empty page-1s reload 3 times; the last 2 say reload cap reached', async () => {
+    const h = harness(Array.from({ length: 5 }, () => ({ ids: [] })), { reserveReload: makeReloadReserver('linkedin') });
     const r = await run(h.ctx, ['a', 'b', 'c', 'd', 'e']);
     assert.equal(h.st.reloads, 3);
-    assert.deepEqual(r.walls.map((w) => w.wallKind), ['unhydrated_after_retry', 'unhydrated_after_retry', 'unhydrated_after_retry', 'unknown', 'unknown']);
+    assert.deepEqual(r.walls.map((w) => w.wallKind), ['unknown', 'unknown', 'unknown', 'unknown', 'unknown']);
     assert.match(r.walls[4].detail, /reload cap reached/);
   });
   test('makeReloadReserver: 3 for linkedin, then false; other sources never reload', () => {
@@ -380,49 +367,42 @@ describe('linkedin adapter: hydration wait, one reload, one wall', () => {
     assert.equal(makeReloadReserver('indeed')(), false);
     assert.equal(makeReloadReserver('linkedin')(), true, 'each run gets a fresh reserver');
   });
-  test('login is decided before any wait: no hydration wait, no reload', async () => {
-    const h = harness([{ ids: [], renderAfterWait: false, finalPath: '/authwall' }]);
+  test('login is decided from the path with no reload', async () => {
+    const h = harness([{ ids: [], finalPath: '/authwall' }]);
     const r = await run(h.ctx, ['CTO']);
-    assert.equal(h.st.waits.length, 0);
     assert.equal(h.st.reloads, 0);
     assert.equal(r.walls[0].wallKind, 'login');
   });
-  test('an inline login form is decided before any wait', async () => {
-    const h = harness([{ ids: [], renderAfterWait: false, markers: { loginForm: true } }]);
+  test('an inline login form is a login wall with no reload', async () => {
+    const h = harness([{ ids: [], markers: { loginForm: true } }]);
     const r = await run(h.ctx, ['CTO']);
-    assert.equal(h.st.waits.length, 0);
+    assert.equal(h.st.reloads, 0);
     assert.equal(r.walls[0].wallKind, 'login');
   });
-  test('HTTP 429 is throttle_or_block, decided before any wait and never reloaded', async () => {
-    const h = harness([{ ids: [], renderAfterWait: false, status: 429 }]);
+  test('HTTP 429 is throttle_or_block and never reloaded', async () => {
+    const h = harness([{ ids: [], status: 429 }]);
     const r = await run(h.ctx, ['CTO']);
-    assert.equal(h.st.waits.length, 0);
     assert.equal(h.st.reloads, 0);
     assert.equal(r.walls[0].wallKind, 'throttle_or_block');
   });
-  test('a guest interstitial that appears while the page renders is still login (markers are read again after the wait)', async () => {
-    const h = harness([{ ids: ids(5), markers: {} }]);
-    const origRead = h.ctx.capFor;
-    h.ctx.capFor = async () => {
-      const cap = /** @type {any} */ (await origRead());
-      let marks = 0;
-      return { ...cap, async readJson(/** @type {string} */ n) { if (n === 'wallMarkers') return { guestInterstitial: ++marks > 1 }; return cap.readJson(n); } };
-    };
+  test('a guest interstitial over cards is login and yields no listings', async () => {
+    const h = harness([{ ids: ids(5), markers: { guestInterstitial: true } }]);
     const r = await run(h.ctx, ['CTO']);
     assert.equal(r.walls[0].wallKind, 'login');
     assert.equal(r.listings.length, 0);
   });
-  test('an aborted wait (run abort or the run deadline) propagates; no wall, no reload', async () => {
-    const h = harness([{ ids: [], renderAfterWait: false }], { hydrationThrows: new Error('run aborted') });
-    await assert.rejects(run(h.ctx, ['CTO']), /run aborted/);
+  test('an end of results after a parsed page 1 is quiet: no wall, no reload', async () => {
+    const h = harness([{ ids: ids(10) }, { ids: [] }]);
+    const r = await run(h.ctx, ['CTO']);
+    assert.equal(r.walls.length, 0);
     assert.equal(h.st.reloads, 0);
   });
-  test('a cap without waitForHydration or reload (older fakes) still classifies: skeleton is a single unknown wall', async () => {
-    const h = harness([{ ids: [], renderAfterWait: false }]);
+  test('a cap without reload (older fakes) still classifies: an empty page 1 is a single unknown wall', async () => {
+    const h = harness([{ ids: [] }]);
     const origRead = h.ctx.capFor;
     h.ctx.capFor = async () => {
       const cap = /** @type {any} */ (await origRead());
-      const { waitForHydration, reload, ...rest } = cap;
+      const { reload, ...rest } = cap;
       return rest;
     };
     const r = await run(h.ctx, ['CTO']);

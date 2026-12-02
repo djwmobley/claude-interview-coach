@@ -152,6 +152,36 @@ export function linkedinJobCards() {
 }
 
 /**
+ * LinkedIn guest search fragment (/jobs-guest/jobs/api/seeMoreJobPostings/search): one `li` per job card.
+ * Returns each card's raw link href, its data-entity-urn when present, and the text fields; no id is parsed
+ * here (the adapter does that, with the same rule normalize.js uses). `liCount` is the raw number of `li`
+ * elements on the page, which is what the next page's `start` offset advances by.
+ */
+export function linkedinGuestCards() {
+  const text = (/** @type {any} */ root, /** @type {string} */ sel) => {
+    const el = root.querySelector(sel);
+    return el ? String(el.textContent || '').replace(/\s+/g, ' ').trim() : null;
+  };
+  const lis = document.querySelectorAll('li');
+  const cards = [];
+  for (const li of lis) {
+    const a = li.querySelector('a.base-card__full-link');
+    if (!a) continue;
+    const holder = li.getAttribute('data-entity-urn') ? li : li.querySelector('[data-entity-urn]');
+    const time = li.querySelector('time');
+    cards.push({
+      href: a.getAttribute('href'),
+      urn: holder ? holder.getAttribute('data-entity-urn') : null,
+      title: text(li, '.base-search-card__title'),
+      company: text(li, '.base-search-card__subtitle'),
+      location: text(li, '.job-search-card__location'),
+      datetime: time ? time.getAttribute('datetime') : null,
+    });
+  }
+  return { cards, liCount: lis.length };
+}
+
+/**
  * LinkedIn search shell: AFFIRMATIVE evidence that the page is a LinkedIn jobs search results page (a
  * results container, pagination, or the results header), plus the path and the keywords/location params
  * the page actually landed on, so the adapter can tell a real end of results from a redirect to some other
@@ -368,6 +398,7 @@ export const EXTRACTORS = Object.freeze({
   indeedEmptyState,
   indeedChallengeProbe,
   linkedinJobCards,
+  linkedinGuestCards,
   linkedinSearchShell,
   linkedinHydration,
   linkedinEmptyState,

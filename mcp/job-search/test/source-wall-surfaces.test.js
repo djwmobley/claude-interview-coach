@@ -376,10 +376,10 @@ describe('runScan over a permanent LinkedIn skeleton', () => {
     assert.equal(fake.state.reloads, 1);
     const row = await stateRow('linkedin');
     assert.equal(row.consecutive_walls, 1);
-    assert.equal(row.last_wall_kind, 'unhydrated_after_retry');
+    assert.equal(row.last_wall_kind, 'unknown');
     assert.match(row.last_wall_detail, /after one reload/);
     assert.equal(String(row.last_wall_run_id), String(r.run_id));
-    assert.match(row.last_wall_url, /^https:\/\/www\.linkedin\.com\/jobs\/search\//);
+    assert.match(row.last_wall_url, /^https:\/\/www\.linkedin\.com\/jobs-guest\/jobs\/api\/seeMoreJobPostings\/search/);
     assert.match(row.last_wall_snapshot, /^\d+-[0-9a-f]{10}-p1\.html$/);
     assert.equal(row.wall_history.length, 1);
     assert.ok(fs.existsSync(path.join(logDir, 'linkedin-snapshots', row.last_wall_snapshot)), 'the snapshot file exists under the log dir');

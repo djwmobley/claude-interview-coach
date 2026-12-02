@@ -1,31 +1,28 @@
 // @ts-check
 /**
- * LinkedIn Jobs adapter (CDP scan profile, logged in, via the frozen
- * capability object). Hard cap 3 list pages per query (adapters.json
- * maxPagesPerQuery).
+ * LinkedIn Jobs adapter (CDP scan profile via the frozen capability object). Hard cap 3 list pages per
+ * query (adapters.json maxPagesPerQuery).
  *
- *   list    GET https://www.linkedin.com/jobs/search/?keywords=<term>&location=<loc>&f_TPR=r<secs>&sortBy=DD[&f_WT=2]&start=<N>
+ *   list    GET https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=<term>&location=<loc>&f_TPR=r<secs>[&f_WT=<n>]&start=<N>
  *   detail  GET https://www.linkedin.com/jobs/view/<id>
  *
- * The list is scrolled through the capability (a read of the rendered
- * list, no clicks) and parsed with the named `linkedinJobCards` extractor.
- * The list is client-rendered: after navigation the page is waited on (up to 15 s) for cards or the explicit
- * empty state, and reloaded once if nothing appears (see fetchListPage). Zero cards yields a `wall` event
- * (login wall, authwall, challenge, empty state, or a page that never hydrated) for the run loop to
- * classify, EXCEPT a verified end of results
- * (see classifyLinkedInPage in core/linkedin-listclass.js), which ends the query quietly. Detail fetches appear as job
- * views on the logged-in account; they run only under the prescore gate
- * and the details budget.
+ * The list is the guest search endpoint: a static HTML fragment of `li` job cards (no client rendering, no
+ * hydration wait, no scrolling), read with the named `linkedinGuestCards` extractor. `start` is the cumulative
+ * raw `li` count of the earlier pages; paging continues while a page has `li`, up to the page cap. The id of a
+ * card comes from its link's pathname with the one normalizer rule (normalize.js linkedinViewId); a card with no
+ * id, or whose data-entity-urn id differs, is skipped and counted. Zero cards yields a `wall` event (login
+ * wall, authwall, challenge, or an empty page 1) for the run loop to classify, EXCEPT a verified end of results
+ * (see classifyLinkedInPage mode 'guest' in core/linkedin-listclass.js), which ends the query quietly. Detail
+ * fetches appear as job views; they run only under the prescore gate and the details budget.
  */
 import { defineAdapter, rawListing, searchTerms, searchLocations, isoDate } from './base.js';
-import { DETAIL_MIN_CHARS } from '../core/normalize.js';
+import { DETAIL_MIN_CHARS, linkedinViewId } from '../core/normalize.js';
 import { JobSearchError, errFields } from '../core/errors.js';
 import { classifyLinkedInPage, pageStopThreshold } from '../core/linkedin-listclass.js';
 
 export { classifyLinkedInPage, pageStopThreshold };
 
 const BASE = 'https://www.linkedin.com';
-export const PAGE_SIZE = 25;
 
 /**
  * Total classifier over every URL form fetchDetail is expected to see (LinkedIn extractor widening item
@@ -73,23 +70,49 @@ function voyagerIdMatches(data, jobId) {
 }
 
 /**
+ * Guest search endpoint URL. No sortBy (the endpoint ignores it).
  * @param {string} term
  * @param {string} location
  * @param {number} days
- * @param {number} pageIndex 1-based
+ * @param {number} start offset: the cumulative raw `li` count of the earlier pages (0 for page 1)
  * @param {string} remote profile remote setting
  */
-export function listUrl(term, location, days, pageIndex, remote = 'any') {
-  const u = new URL(`${BASE}/jobs/search/`);
+export function listUrl(term, location, days, start, remote = 'any') {
+  const u = new URL(`${BASE}/jobs-guest/jobs/api/seeMoreJobPostings/search`);
   u.searchParams.set('keywords', term);
   if (location) u.searchParams.set('location', location);
   u.searchParams.set('f_TPR', `r${Math.max(1, Math.min(30, days)) * 86400}`);
-  u.searchParams.set('sortBy', 'DD');
   if (remote === 'remote') u.searchParams.set('f_WT', '2');
   else if (remote === 'hybrid') u.searchParams.set('f_WT', '3');
   else if (remote === 'onsite') u.searchParams.set('f_WT', '1');
-  if (pageIndex > 1) u.searchParams.set('start', String((pageIndex - 1) * PAGE_SIZE));
+  u.searchParams.set('start', String(Math.max(0, Math.floor(start))));
   return u.toString();
+}
+
+/**
+ * Turn the raw guest cards into mapCard input: id from the link's pathname (the normalizer rule), and a
+ * card whose data-entity-urn carries a different id, or whose link has no id, is skipped and counted.
+ * @param {any[]} raw
+ * @returns {{ cards: any[], skipped: number }}
+ */
+export function guestCardsToCards(raw) {
+  const cards = [];
+  let skipped = 0;
+  for (const c of raw) {
+    let id = null;
+    try {
+      id = linkedinViewId(new URL(String(c && c.href)).pathname);
+    } catch {
+      id = null;
+    }
+    const urnId = c && typeof c.urn === 'string' ? (/(\d+)$/.exec(c.urn) ?? [])[1] ?? null : null;
+    if (!id || (c.urn && urnId !== id)) {
+      skipped++;
+      continue;
+    }
+    cards.push({ id, title: c.title, company: c.company, location: c.location, datetime: c.datetime });
+  }
+  return { cards, skipped };
 }
 
 /**
@@ -145,19 +168,11 @@ async function saveSnapshot(ctx, cap, meta) {
   }
 }
 
-/** How long a list page may take to render job cards before it counts as not hydrated (spec B). */
-export const HYDRATION_MAX_MS = 15000;
-
 /**
- * Navigate to one list page and read it, with the hydration wait and at most one reload. Order, per the
- * total classification in core/linkedin-listclass.js: a login or block is decided from the URL, status and
- * markers BEFORE any wait (a skeleton carries none of them, so it always waits); otherwise wait up to
- * HYDRATION_MAX_MS for cards or the explicit empty state (the search shell alone never ends the wait, on any
- * page: a slow second result set must not read as a quiet end of results, so a real end of results costs one
- * full wait per query); then classify. A page that is still
- * `unknown` is reloaded ONCE (when ctx.reserveReload grants it: a per-run cap), waited on again and
- * re-classified; the reload does not reserve page budget. Every wait honors the run abort signal inside the
- * capability, which the run deadline also fires.
+ * Navigate to one guest list page and read it, with at most one reload. A guest page is a static fragment:
+ * goto, read the markers and cards, classify (core/linkedin-listclass.js, mode 'guest'); never a hydration
+ * wait or a scroll. A page that classifies `unknown` is reloaded ONCE (when ctx.reserveReload grants it: a
+ * per-run cap) and read again; the reload does not reserve page budget.
  * @param {import('../browser/capability.js').Capability} cap
  * @param {import('./base.js').AdapterCtx} ctx
  * @param {string} url
@@ -167,14 +182,14 @@ async function fetchListPage(cap, ctx, url, o) {
   let nav = await cap.goto(url);
   let retried = false;
   let reloadRefused = false;
-  let pg = await readListPage(cap, nav, o, false);
+  let pg = await readGuestPage(cap, nav, o, false);
   if (pg.verdict.classification === 'unknown' && typeof cap.reload === 'function') {
     const granted = typeof ctx.reserveReload === 'function' ? await ctx.reserveReload() : false;
     if (granted) {
       ctx.log({ evt: 'linkedin_reload', page_index: o.pageIndex, first: pg.verdict.reason });
       nav = await cap.reload();
       retried = true;
-      pg = await readListPage(cap, nav, o, true);
+      pg = await readGuestPage(cap, nav, o, true);
     } else {
       reloadRefused = true;
     }
@@ -183,62 +198,55 @@ async function fetchListPage(cap, ctx, url, o) {
 }
 
 /**
+ * Read one guest page (the normal and the reload path): wall markers, the raw cards and `li` count, the
+ * id rule, then the guest classification.
  * @param {import('../browser/capability.js').Capability} cap
  * @param {{ status: number|null, url: string, cfMitigated: string|null }} nav
  * @param {{ pageIndex: number, page1Parsed: number, requested: { keywords: string, location: string } }} o
  * @param {boolean} retried
  */
-async function readListPage(cap, nav, o, retried) {
+async function readGuestPage(cap, nav, o, retried) {
   let finalPath = '';
   try {
     finalPath = new URL(String(nav.url)).pathname;
   } catch {
     finalPath = '';
   }
-  let markers = /** @type {any} */ ((await cap.readJson('wallMarkers')) ?? {});
-  const base = { pageIndex: o.pageIndex, page1Parsed: o.page1Parsed, status: nav.status, finalPath, cfMitigated: nav.cfMitigated, requested: o.requested, retried };
-  const pre = classifyLinkedInPage({ ...base, deduped: 0, markers });
-  if (pre.classification === 'login' || pre.classification === 'throttle_or_block') {
-    return { verdict: pre, cards: /** @type {any[]} */ ([]), markers, emptyState: false, hydration: null };
-  }
-  const hydration = typeof cap.waitForHydration === 'function'
-    ? await cap.waitForHydration({ maxMs: HYDRATION_MAX_MS, settleShellMs: null })
-    : null;
-  // A page that rendered nothing has nothing to scroll; a list that did render needs it for lazy cards.
-  if (!hydration || hydration.cards > 0) await cap.scrollToBottom(6);
-  const cardsRaw = /** @type {any[]} */ (await cap.readJson('linkedinJobCards'));
-  const cards = Array.isArray(cardsRaw) ? cardsRaw : [];
-  // The page may have raised a challenge or interstitial while it rendered: read the markers again.
-  markers = /** @type {any} */ ((await cap.readJson('wallMarkers')) ?? {});
+  const markers = /** @type {any} */ ((await cap.readJson('wallMarkers')) ?? {});
+  const guest = /** @type {any} */ (await cap.readJson('linkedinGuestCards'));
+  const rawGuest = guest && Array.isArray(guest.cards) ? guest.cards : [];
+  const liCount = guest && Number.isFinite(guest.liCount) ? Number(guest.liCount) : rawGuest.length;
+  const { cards, skipped } = guestCardsToCards(rawGuest);
   const validIds = new Set();
-  for (const c of cards) if (c && typeof c.id === 'string' && mapCard(c)) validIds.add(c.id);
-  const emptyState = validIds.size === 0 ? Boolean(await cap.readJson('linkedinEmptyState')) : false;
-  // Affirmative search-shell evidence decides end of results and unhydrated-vs-unknown, so it is read for any card-less page.
-  const shell = validIds.size === 0 ? /** @type {any} */ (await cap.readJson('linkedinSearchShell')) : null;
-  const verdict = classifyLinkedInPage({ ...base, deduped: validIds.size, markers, emptyState, shell });
-  const rawIds = new Set(cards.map((c) => (c && typeof c.id === 'string' ? c.id : '')).filter(Boolean));
-  return { verdict, cards, markers, emptyState, rawCards: rawIds.size, rejectedCards: rawIds.size - validIds.size, hydration: hydration ? { reason: hydration.reason, waited_ms: hydration.waitedMs } : null };
+  const uniqueIds = new Set();
+  for (const c of cards) {
+    uniqueIds.add(c.id);
+    if (mapCard(c)) validIds.add(c.id);
+  }
+  const verdict = classifyLinkedInPage({ mode: 'guest', pageIndex: o.pageIndex, page1Parsed: o.page1Parsed, deduped: validIds.size, liCount, status: nav.status, finalPath, cfMitigated: nav.cfMitigated, requested: o.requested, retried, markers });
+  const rawCards = uniqueIds.size + skipped;
+  return { verdict, cards, markers, liCount, idSkipped: skipped, rawCards, rejectedCards: skipped + (uniqueIds.size - validIds.size) };
 }
 
 export const linkedin = defineAdapter({
   name: 'linkedin',
   needsBrowser: true,
-  dateOrdered: true,
+  dateOrdered: false,
   domains: ['linkedin.com', 'www.linkedin.com'],
   pathPatterns: [
-    '^/jobs/search/?(\\?|$)', '^/jobs/search-results/?(\\?|$)', '^/jobs/view/\\d+/?(\\?|$)',
+    '^/jobs-guest/jobs/api/seeMoreJobPostings/search/?(\\?|$)', '^/jobs/view/\\d+/?(\\?|$)',
     // Detail-fetch sources A and B (LinkedIn extractor widening item 6b): the logged-in voyager API and
     // the logged-out jobs-guest HTML page, each path-anchored at both ends, digits-only, no query.
     '^/voyager/api/jobs/jobPostings/\\d+/?$', '^/jobs-guest/jobs/api/jobPosting/\\d+/?$',
   ],
   blindSpots: [
-    'card selectors in the linkedinJobCards extractor are from prior knowledge; a markup change yields zero cards and the wall classifier reports UNRECOGNIZED_PAGE rather than a login wall',
-    'the hydration wait (15 s, one reload, 3 reloads per run) is a guess at how slow the Ember app can be: a list slower than two 15 s waits still counts as a wall (unhydrated_after_retry), and a second result set slower than 15 s can still read as a quiet end of results (the SUSPECTED_THROTTLE headline is the backstop); no pagination or results-count marker exists in the extractor set, so end of results has no positive evidence beyond the search shell',
-    'a logged-out profile lands on the authwall; the source is then disabled for 24 h by the cross-run backoff',
+    'guest card selectors (li, a.base-card__full-link, .base-search-card__title/__subtitle, .job-search-card__location, time[datetime]) are from one live capture of the guest endpoint; a markup change yields zero cards and the wall classifier reports an unknown result rather than a login wall',
+    'END_OF_RESULTS on the guest endpoint is "the second or later list returned zero li with HTTP 200 and no wall marker, after a non-empty first list": a soft block that serves an empty 200 fragment reads as a quiet end of results, which the 3-of-3 SUSPECTED_THROTTLE headline is the backstop for',
+    'the guest endpoint takes no sort order (sortBy has no effect) and the cards carry a date only (no time of day), so a listing posted today can sit on the edge of the date window and a date-only card can be dropped by it; the adapter is therefore not date ordered',
+    'the guest endpoint honors keywords and location but is a different listing set than the logged-in search: a job shown only to signed-in members never appears',
+    'a guest request that LinkedIn redirects to /login or /authwall classifies as a login wall; the source is then disabled for 24 h by the cross-run backoff',
     'list cards carry no description or salary; detail fetches count as job views on the account',
-    'the hard cap of 3 pages per query bounds recall for broad terms',
-    'END_OF_RESULTS rests on the linkedinSearchShell selectors (results list, pagination, results header), which are from prior knowledge and unverified against live markup: if they never match, a genuine end of results still reads as UNRECOGNIZED_PAGE (friction, never silent escape); if they match a soft-block response, a throttle reads as a quiet end of results, which the 3-of-3 SUSPECTED_THROTTLE headline is the backstop for',
-    'the keywords/location comparison assumes LinkedIn echoes the requested params in the final URL; a canonicalized location reads as a different query and falls back to the wall path',
+    'the hard cap of 3 pages per query bounds recall for broad terms; start advances by the raw li count served, so an under-filled list shifts later offsets (the repeat guard catches a fully repeated list)',
     // LinkedIn extractor widening (item 6): the logged-in jobs/view/<id> page now renders with hashed
     // per-build classes and no h1/JSON-LD (confirmed live against job 4461489435), so fetchDetail no
     // longer reads that page's DOM at all. Source A is the logged-in voyager API
@@ -268,15 +276,17 @@ export const linkedin = defineAdapter({
         const query = `${term}|${location}`;
         let page1Parsed = 0;
         const seenIds = new Set();
+        // `start` is the cumulative raw li count of the earlier pages.
+        let start = 0;
         for (let pageIndex = 1; pageIndex <= maxPages; pageIndex++) {
           await ctx.reservePage();
-          const fetched = await fetchListPage(cap, ctx, listUrl(term, location, days, pageIndex, profile.remote), { pageIndex, page1Parsed, requested: { keywords: term, location } });
-          const { nav, cards, verdict, markers, emptyState, retried, reloadRefused } = fetched;
-          // Duplicate job ids (data-job-id on a card and data-occludable-job-id on its wrapper) inflate the
-          // raw count; every count below is over unique ids.
+          const fetched = await fetchListPage(cap, ctx, listUrl(term, location, days, start, profile.remote), { pageIndex, page1Parsed, requested: { keywords: term, location } });
+          const { nav, cards, verdict, markers, retried, reloadRefused } = fetched;
+          start += fetched.liCount;
+          // Duplicate job ids inflate the raw li count; every count below is over unique ids.
           const uniqueIds = new Set(cards.map((c) => (c && typeof c.id === 'string' ? c.id : '')).filter(Boolean));
           if (verdict.classification !== 'results') {
-            ctx.log({ evt: 'linkedin_page', query, page_index: pageIndex, deduped_cards: fetched.rawCards, parsed: 0, mapcard_rejects: fetched.rejectedCards, classification: verdict.classification, reason: verdict.reason, retried, hydration: fetched.hydration });
+            ctx.log({ evt: 'linkedin_page', query, page_index: pageIndex, deduped_cards: fetched.rawCards, parsed: 0, mapcard_rejects: fetched.rejectedCards, id_skipped: fetched.idSkipped, classification: verdict.classification, reason: verdict.reason, retried });
             let snapshot = null;
             if (verdict.classification !== 'explicit_empty') {
               snapshot = await saveSnapshot(ctx, cap, { query, pageIndex, classification: verdict.classification });
@@ -287,9 +297,9 @@ export const linkedin = defineAdapter({
               break;
             }
             // Cards were on the page but none survived mapCard: still a wall (visible friction beats silent loss), with its own reason.
-            const unparseable = fetched.rawCards > 0 && fetched.rejectedCards === fetched.rawCards && (verdict.classification === 'unknown' || verdict.classification === 'unhydrated_after_retry');
+            const unparseable = fetched.rawCards > 0 && fetched.rejectedCards === fetched.rawCards && verdict.classification === 'unknown';
             const detail = `${unparseable ? `cards present but unparseable (${fetched.rejectedCards} rejected by mapCard)` : verdict.reason}${retried ? ' after one reload' : ''}${reloadRefused ? '; reload cap reached' : ''}`;
-            yield { kind: 'wall', query, pageIndex, wallKind: verdict.classification, detail, snapshot, signals: { parsed: 0, status: nav.status, cfMitigated: nav.cfMitigated, url: nav.url, challengeCloudflare: !!markers.challengeCloudflare, challengeForm: !!markers.challengeForm, recaptcha: !!markers.recaptcha, guestInterstitial: !!markers.guestInterstitial, loginForm: !!markers.loginForm, emptyState } };
+            yield { kind: 'wall', query, pageIndex, wallKind: verdict.classification, detail, snapshot, signals: { parsed: 0, status: nav.status, cfMitigated: nav.cfMitigated, url: nav.url, challengeCloudflare: !!markers.challengeCloudflare, challengeForm: !!markers.challengeForm, recaptcha: !!markers.recaptcha, guestInterstitial: !!markers.guestInterstitial, loginForm: !!markers.loginForm, emptyState: false } };
             yield { kind: 'batch', query, pageIndex, parsed: 0, status: nav.status, url: nav.url };
             break;
           }
@@ -311,7 +321,7 @@ export const linkedin = defineAdapter({
             page1Parsed = parsed;
             if (parsed > 0) page1NonEmpty++;
           }
-          ctx.log({ evt: 'linkedin_page', query, page_index: pageIndex, deduped_cards: uniqueIds.size, parsed, classification: 'results', reason: 'parsed' });
+          ctx.log({ evt: 'linkedin_page', query, page_index: pageIndex, deduped_cards: uniqueIds.size, parsed, id_skipped: fetched.idSkipped, classification: 'results', reason: 'parsed' });
           // Page-repeat guard: a page past the first whose every parsed id was already seen for this query is
           // the same result set served again (not a wall or throttle): yield it, count it, stop paging.
           const repeated = pageIndex > 1 && parsed > 0 && [...seen].every((id) => seenIds.has(id));
@@ -322,7 +332,9 @@ export const linkedin = defineAdapter({
             ctx.log({ evt: 'linkedin_page_repeat', query, page_index: pageIndex, parsed });
             break;
           }
-          if (stop || (d && d.stopQuery) || parsed < pageStopThreshold(page1Parsed)) break;
+          // Guest paging continues while the page had li (the next page ends the query when it has none);
+          // maxPages is the hard stop. The 0.8 x page-1 threshold of the shell list is not read here.
+          if (stop || (d && d.stopQuery)) break;
         }
       }
     }
