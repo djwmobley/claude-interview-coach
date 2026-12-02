@@ -123,6 +123,16 @@ function linkedinAnchorTexts(html) {
 }
 
 /**
+ * B5 predicate: the line (whitespace squashed, lowercased) equals an anchor text or is a word-prefix of one.
+ * @param {string} line
+ * @param {string[]} texts anchor texts, already squashed and lowercased
+ */
+function matchesAnchor(line, texts) {
+  const a = squashSpace(line).toLowerCase();
+  return texts.some((t) => t === a || t.startsWith(`${a} `));
+}
+
+/**
  * Positional block rule (addendum G1, no badge allow-list): a card is the non-blank lines between the
  * previous boundary (a dashed rule, the "N new jobs match" line, or the previous "View job:" line) and its
  * "View job:" line; title, company, location are its first three lines and anything after (badges of any
@@ -170,13 +180,24 @@ export function analyzeLinkedin(text, now, ctx = {}) {
       r.incomplete++;
       continue;
     }
-    const [title, company, location] = block;
     const texts = anchors.get(idm[1]) ?? [];
-    const t = title.toLowerCase();
-    if (texts.length && !texts.some((a) => a === t || a.startsWith(`${t} `))) {
-      drop(r, 'card_misaligned');
-      continue;
+    let titleIdx = 0;
+    if (texts.length) {
+      // Real alerts put 1-3 long preamble lines before the title: anchor on the first exact match, else the
+      // first word-prefix match; lines before it are discarded.
+      const norm = (/** @type {string} */ l) => squashSpace(l).toLowerCase();
+      titleIdx = block.findIndex((l) => texts.some((t) => norm(l) === t));
+      if (titleIdx === -1) titleIdx = block.findIndex((l) => matchesAnchor(l, texts));
+      if (titleIdx === -1) {
+        drop(r, 'card_misaligned');
+        continue;
+      }
+      if (block.length - titleIdx < 3) {
+        r.incomplete++;
+        continue;
+      }
     }
+    const [title, company, location] = block.slice(titleIdx);
     r.listings.push(rawListing({
       source: 'gmail', externalId: null, url: `https://www.linkedin.com/jobs/view/${idm[1]}`, title, company, location, postedAt: isoDate(now),
     }));
