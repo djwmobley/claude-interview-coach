@@ -2007,7 +2007,8 @@ async function executeRun(p) {
     }
     if (!scoringMarkerWritten) {
       try {
-        const markerClient = await connectBounded(() => (deps.connectDedicated ?? defaultConnectDedicated)({ connectTimeoutMs: A8_CONNECT_TIMEOUT_MS, statementTimeoutMs: A8_STATEMENT_TIMEOUT_MS }), A8_CONNECT_TIMEOUT_MS);
+        const openMarker = () => (deps.connectDedicated ?? defaultConnectDedicated)({ connectTimeoutMs: A8_CONNECT_TIMEOUT_MS, statementTimeoutMs: A8_STATEMENT_TIMEOUT_MS });
+        const markerClient = await connectBounded(openMarker, A8_CONNECT_TIMEOUT_MS);
         try {
           await markerClient.query(SCORING_MARKER_SQL, [runId, scoringOutcome]);
         } finally {
