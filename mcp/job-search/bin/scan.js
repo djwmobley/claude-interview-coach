@@ -243,6 +243,10 @@ export async function launchChrome(env, log, deps = {}) {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-background-networking',
+      // Keep tabs rendering when the window is minimized or covered, so CDP reads and invisible CAPTCHAs work.
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--disable-background-timer-throttling',
       'about:blank',
     ];
     const child = spawnImpl(env.CHROME_EXECUTABLE, args, { detached: true, stdio: 'ignore', windowsHide: false });
