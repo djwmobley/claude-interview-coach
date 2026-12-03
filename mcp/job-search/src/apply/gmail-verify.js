@@ -92,6 +92,114 @@ export function extractVerification(parts) {
  * @typedef {{ ok: true, code: string|null, link: string|null } | { ok: false, reason: string }} VerifyResult
  */
 
+export const GREENHOUSE_CODE_SENDER = 'no-reply@us.greenhouse-mail.io';
+const GREENHOUSE_CODE_SUBJECT_PREFIX = 'security code for your application to ';
+const GREENHOUSE_CODE_LINE_RE = /^#\s*([A-Za-z0-9]{6,12})\s*$/m;
+/** Clock slack (ms) between the click and Gmail's internalDate. */
+const GREENHOUSE_CODE_SLACK_MS = 2000;
+
+/** @param {any} msg @param {string} name */
+function headerValue(msg, name) {
+  const hs = msg && msg.payload && Array.isArray(msg.payload.headers) ? msg.payload.headers : [];
+  const h = hs.find((/** @type {any} */ x) => x && String(x.name).toLowerCase() === name);
+  return h ? String(h.value ?? '') : '';
+}
+
+/**
+ * Sender ADDRESS only: the angle-bracket address when present, else the whole trimmed header; lowercased.
+ * @param {string} from
+ */
+function senderAddress(from) {
+  const m = /<([^<>]+)>/.exec(from);
+  return (m ? m[1] : from).trim().toLowerCase();
+}
+
+/**
+ * One Gmail message to a Greenhouse security code, or null when it is not one. Match requires the sender
+ * address equal to GREENHOUSE_CODE_SENDER, a subject starting "Security code for your application to ",
+ * an internalDate no earlier than sentAfterMs - 2 s, and a plain-text body line "# <code>" (6 to 12
+ * alphanumerics). Total: anything else is null.
+ * @param {any} msg
+ * @param {number} sentAfterMs
+ * @returns {{ code: string, internalDate: number }|null}
+ */
+export function parseGreenhouseCodeMessage(msg, sentAfterMs) {
+  if (!msg || typeof msg !== 'object') return null;
+  if (senderAddress(headerValue(msg, 'from')) !== GREENHOUSE_CODE_SENDER) return null;
+  if (!headerValue(msg, 'subject').trim().toLowerCase().startsWith(GREENHOUSE_CODE_SUBJECT_PREFIX)) return null;
+  const internalDate = Number(msg.internalDate);
+  if (!Number.isFinite(internalDate) || internalDate < sentAfterMs - GREENHOUSE_CODE_SLACK_MS) return null;
+  /** @type {{ text: string|null, html: string|null }} */
+  const parts = { text: null, html: null };
+  collectBodyParts(msg.payload, parts);
+  const m = GREENHOUSE_CODE_LINE_RE.exec(parts.text ?? '');
+  return m ? { code: m[1], internalDate } : null;
+}
+
+/**
+ * @typedef {{ ok: true, code: string|null } | { ok: false, reason: string }} GreenhouseCodeResult
+ */
+
+/**
+ * Find the emailed Greenhouse security code sent after `sentAfterMs` (one email per Submit click). Reuses
+ * classifyAndConnect and collectBodyParts exactly like findVerificationMessage; the newest matching message
+ * wins. Never throws: auth and network problems are `{ ok: false, reason }`; no match is `{ ok: true, code: null }`.
+ * @param {{ tokenFile: string, sentAfterMs: number, fetch?: typeof fetch,
+ *   deps?: { readTokenFile?: Function, makeOAuthClient?: Function, getAccessToken?: Function } }} o
+ * @returns {Promise<GreenhouseCodeResult>}
+ */
+export async function findGreenhouseCode(o) {
+  if (typeof o.tokenFile !== 'string' || !o.tokenFile) return { ok: false, reason: 'no_token_file' };
+  const { state, accessToken } = await classifyAndConnect(o.tokenFile, { gmailRead: true }, o.deps ?? {});
+  if (state.state !== 'ok' || !accessToken) return { ok: false, reason: `gmail_auth_${state.state}` };
+
+  const fetchFn = o.fetch ?? fetch;
+  const listUrl = new URL(GMAIL_MESSAGES_URL);
+  listUrl.searchParams.set('q', `from:${GREENHOUSE_CODE_SENDER} after:${Math.floor(o.sentAfterMs / 1000)}`);
+  listUrl.searchParams.set('maxResults', '10');
+  const authHeader = { Authorization: `Bearer ${accessToken}` };
+
+  let listRes;
+  try {
+    listRes = await fetchFn(listUrl.toString(), { headers: authHeader });
+  } catch (err) {
+    return { ok: false, reason: `gmail_list_network_error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) };
+  }
+  if (listRes.status === 401) return { ok: false, reason: 'gmail_list_401' };
+  if (listRes.status !== 200) return { ok: false, reason: `gmail_list_http_${listRes.status}` };
+  /** @type {any} */
+  let listJson;
+  try {
+    listJson = await listRes.json();
+  } catch {
+    return { ok: false, reason: 'gmail_list_bad_json' };
+  }
+  const ids = Array.isArray(listJson.messages) ? listJson.messages.map((/** @type {any} */ m) => String(m.id)) : [];
+
+  /** @type {{ code: string, internalDate: number }|null} */
+  let best = null;
+  for (const id of ids) {
+    let getRes;
+    try {
+      getRes = await fetchFn(`${GMAIL_MESSAGES_URL}/${id}?format=full`, { headers: authHeader });
+    } catch {
+      continue;
+    }
+    if (getRes.status === 401) return { ok: false, reason: 'gmail_get_401' };
+    if (getRes.status !== 200) continue;
+    /** @type {any} */
+    let msg;
+    try {
+      msg = await getRes.json();
+    } catch {
+      continue;
+    }
+    const hit = parseGreenhouseCodeMessage(msg, o.sentAfterMs);
+    if (hit && (!best || hit.internalDate > best.internalDate)) best = hit;
+  }
+  return { ok: true, code: best ? best.code : null };
+}
+
 /**
  * Search the owner's Gmail inbox for a Workday tenant's verification email sent after `sentAfter`, and
  * extract a code and/or link from the newest matching message. Never throws for an auth or network
