@@ -106,8 +106,10 @@ describe('gap source against the database', () => {
     // Juliet: a hiring VP but no URL on the chosen listing.
     await listing('Juliet', 'Director of Engineering', { url: null });
     // Kilo: VP with a prior departure signal; Lima: VP with none.
-    await listing('Kilo', 'VP of Technology Platform');
-    await listing('Lima', 'Head of Engineering');
+    // A pinned posted date: without one the event date falls back to first_seen (the real clock), which
+    // lands in the future relative to the fixed NOW and flips the verdict to needs-review (date_future).
+    await listing('Kilo', 'VP of Technology Platform', { posted: '2026-10-10' });
+    await listing('Lima', 'Head of Engineering', { posted: '2026-10-10' });
     await client.query(
       `INSERT INTO ic_target_signals (url_hash, source, extracted) VALUES ($1, $2, $3::jsonb)`,
       [`${SRC}-dep`, SRC, JSON.stringify({ trigger_kind: 'exec_departure', parse_outcome: 'parsed', company_norm: `${PFX} Kilo`.toLowerCase(), alias_norms: [] })],
