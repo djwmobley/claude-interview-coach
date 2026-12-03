@@ -103,8 +103,8 @@ export function shuffle(arr) {
 
 /**
  * The budget day of `now`: the UTC date by default (every scan and LinkedIn pool, the submit cap), or the
- * local date in `timezone` when one is given (unblock-auto-apply Item 5, A7: only the workday_assisted
- * pool passes America/Chicago, so an evening attempt never consumes the next local morning's cap).
+ * local date in `timezone` when one is given (unblock-auto-apply Item 5, A7: a caller may pass a zone such
+ * as America/Chicago so an evening attempt never consumes the next local morning's cap).
  * @param {Date} [now]
  * @param {string|null} [timezone] IANA zone; omitted or null means UTC
  */

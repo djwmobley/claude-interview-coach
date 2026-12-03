@@ -31,11 +31,11 @@
  * The in-process signals (the dashboard's apply runner and Apply now chain) are passed in by the route,
  * because only the dashboard process knows them.
  *
- * The daily budget IS charged on the run after a resume (src/apply/worker.js charges the assisted ATS's
- * cap at the start gate of every attempt: workday_assisted for Workday, linkedin_easy_apply plus the
- * LinkedIn detail budget for Easy Apply), so an exhausted budget refuses budget_exhausted here instead of
- * leaving an approved row that the worker can only defer. Non-assisted ATS types have no breaker, slot, or
- * per-attempt budget, so those three checks apply to ASSISTED_ATS_TYPES only.
+ * The LinkedIn Easy Apply daily budget IS charged on the run after a resume (src/apply/worker.js charges
+ * linkedin_easy_apply plus the LinkedIn detail budget at the start gate of every attempt), so an exhausted
+ * budget refuses budget_exhausted here instead of leaving an approved row that the worker can only defer.
+ * Workday has no daily cap. Non-assisted ATS types have no breaker, slot, or per-attempt budget, so those
+ * three checks apply to ASSISTED_ATS_TYPES only.
  */
 import { withTransaction } from '../core/db.js';
 import { JobSearchError } from '../core/errors.js';
@@ -47,9 +47,8 @@ import {
   SUBMIT_UNCONFIRMED_KIND, UNCONFIRMED_SUBMIT_KINDS, submitUnconfirmedQuestion, recordApplicationEvent,
 } from '../core/applications.js';
 import { SUBMIT_GATE_KIND, SUBMIT_ERROR_KIND } from './submit-gate.js';
-import { breakerStatus, EASY_APPLY_BUDGET_SOURCE, WORKDAY_ASSISTED_BUDGET_SOURCE, WORKDAY_BUDGET_TIMEZONE } from '../core/easy-apply-state.js';
+import { breakerStatus, EASY_APPLY_BUDGET_SOURCE } from '../core/easy-apply-state.js';
 import { AWAITING_SUBMIT_KIND } from '../core/easy-apply-tabs.js';
-import { workdayAssistedConfig } from './assisted/gate.js';
 import { EASY_APPLY_DEFAULTS } from './easy-apply-policy.js';
 import { walkDuplicateRoot, collectDuplicateTreeIds } from './exclusions.js';
 
@@ -243,20 +242,14 @@ export function classifyResume(row, ctx = {}) {
 }
 
 /**
- * Whether the assisted ATS's daily budget has no attempt left today (the same caps the worker's start
- * gates charge). A non-assisted ATS is never exhausted here.
+ * Whether the LinkedIn Easy Apply daily budget has no attempt left today (the same caps the worker's start
+ * gate charges). Workday and non-assisted ATS types are never exhausted here.
  * @param {import('pg').ClientBase} client
  * @param {string} ats
  * @param {any} config
  * @param {Date} now
  */
 async function isBudgetExhausted(client, ats, config, now) {
-  if (ats === 'workday') {
-    const cfg = workdayAssistedConfig(config);
-    // A7: the Workday pool counts by the America/Chicago local day, the same day its reservation charges.
-    const r = await remainingBudget(client, WORKDAY_ASSISTED_BUDGET_SOURCE, { dailyPages: cfg.assistedDaily, dailyDetails: 1_000_000_000 }, now, WORKDAY_BUDGET_TIMEZONE);
-    return r.pages < 1;
-  }
   if (ats === 'linkedin_easy') {
     const cfg = { ...EASY_APPLY_DEFAULTS, ...(config?.autoApply?.linkedin ?? {}) };
     const mine = await remainingBudget(client, EASY_APPLY_BUDGET_SOURCE, { dailyPages: cfg.easyApplyDaily, dailyDetails: 1_000_000_000 }, now);

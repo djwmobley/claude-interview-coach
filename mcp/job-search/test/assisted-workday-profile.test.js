@@ -28,7 +28,6 @@ describe('Workday profile shape', () => {
     assert.equal(WORKDAY_PROFILE.runnerToolName, 'assisted_apply');
     assert.equal(WORKDAY_PROFILE.leaseEnv, ASSISTED_LEASE_ENV);
     assert.equal(WORKDAY_PROFILE.breakerKey, 'workday');
-    assert.equal(WORKDAY_PROFILE.budgetSource, 'workday_assisted');
     assert.equal(WORKDAY_PROFILE.uncertainLastStepIsSuccess, false);
     assert.ok(Object.isFrozen(R) && Object.isFrozen(R.advanceKinds));
   });

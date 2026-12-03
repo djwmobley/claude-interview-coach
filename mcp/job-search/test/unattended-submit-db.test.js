@@ -202,7 +202,7 @@ describe('reconcileStale (spec item 4, C9)', () => {
 });
 
 describe('resume gate (C11)', () => {
-  const ROOMY = { autoApply: { workday: { assistedDaily: 25 }, linkedin: { easyApplyDaily: 25 } }, adapters: { adapters: { linkedin: { dailyPages: 100, dailyDetails: 100 } } } };
+  const ROOMY = { autoApply: { linkedin: { easyApplyDaily: 25 } }, adapters: { adapters: { linkedin: { dailyPages: 100, dailyDetails: 100 } } } };
 
   test('submit_unconfirmed and submit_error are refused by name; submit_gate (a pre-click park) resumes', async () => {
     for (const kind of ['submit_unconfirmed', 'submit_error']) {
@@ -400,9 +400,8 @@ describe('config (spec item 6)', () => {
 
   test("Workday's start gate accepts both submit modes and refuses anything else", async () => {
     for (const mode of ['assisted', 'unattended']) {
-      const g = await workdayStartGate(db, { config: { autoApply: { workday: { submitMode: mode, assistedDaily: 25 } } }, now: new Date() });
+      const g = await workdayStartGate(db, { config: { autoApply: { workday: { submitMode: mode } } }, now: new Date() });
       assert.notEqual(/** @type {any} */ (g).reason, 'submit_mode_unsupported', mode);
-      if (g.ok) await db.query('UPDATE ic_scan_budget SET pages = GREATEST(pages - 1, 0) WHERE source = $1 AND day = $2', ['workday_assisted', new Date().toISOString().slice(0, 10)]);
     }
     const bad = await workdayStartGate(db, { config: { autoApply: { workday: { submitMode: 'auto' } } }, now: new Date() });
     assert.equal(/** @type {any} */ (bad).reason, 'submit_mode_unsupported');
