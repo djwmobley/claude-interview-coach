@@ -46,7 +46,7 @@ const credStore = new Map();
 
 /** Config with budgets nobody can exhaust, so only the budget test decides budget_exhausted. */
 const ROOMY = {
-  autoApply: { workday: { assistedDaily: 1_000_000 }, linkedin: { easyApplyDaily: 1_000_000 } },
+  autoApply: { linkedin: { easyApplyDaily: 1_000_000 } },
   adapters: { adapters: { linkedin: { dailyPages: 1_000_000, dailyDetails: 1_000_000 } } },
 };
 
@@ -316,13 +316,6 @@ describe('resumeParkedApplication(): the DB-backed gate', () => {
       const wd = await seed('needs_human', { kind: 'unrecognized_page', label: 'x' }, { ats: 'workday' });
       const out = await resumeParkedApplication(c, wd, { config: ROOMY });
       assert.equal(out.reason, 'slot_busy');
-    });
-
-    test('an exhausted Workday daily budget refuses budget_exhausted; a roomy one approves', async () => {
-      const wd = await seed('needs_human', { kind: 'unrecognized_page', label: 'x' }, { ats: 'workday' });
-      const out = await resumeParkedApplication(c, wd, { config: { ...ROOMY, autoApply: { ...ROOMY.autoApply, workday: { assistedDaily: 0 } } } });
-      assert.equal(out.reason, 'budget_exhausted');
-      assert.equal((await resumeParkedApplication(c, wd, { config: ROOMY })).outcome, 'approved');
     });
 
     test('an exhausted LinkedIn Easy Apply cap refuses budget_exhausted', async () => {

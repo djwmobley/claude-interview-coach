@@ -57,7 +57,7 @@ import { createEasyApplyRunner } from './easy-apply-runner.js';
 import { parkAwaitingSubmit } from '../core/easy-apply-state.js';
 import { profileForAts } from './assisted/profiles/index.js';
 import { runAssistedHandoff } from './assisted/handoff.js';
-import { workdayStartGate, refundWorkdayCharge, workdayAssistedConfig } from './assisted/gate.js';
+import { workdayStartGate, workdayAssistedConfig } from './assisted/gate.js';
 import { createAssistedRunner } from './assisted/runner.js';
 import { spawn as nodeSpawn } from 'node:child_process';
 
@@ -409,8 +409,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
       const charge = easyApplyCharge;
       easyApplyCharge = null;
       try {
-        if (charge.kind === 'workday') await refundWorkdayCharge(client, charge);
-        else await refundEasyApplyCharge(client, charge);
+        await refundEasyApplyCharge(client, charge);
         log({ evt: 'easy_apply_charge_refunded', application_id: applicationId });
       } catch (err) {
         log({ evt: 'easy_apply_charge_refund_failed', application_id: applicationId, ...errFields(err) });

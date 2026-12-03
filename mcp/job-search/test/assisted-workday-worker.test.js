@@ -219,6 +219,7 @@ describe('assisted Workday handoff in the worker', () => {
       return { exitCode: 0 };
     }
     const budgetUses = async () => Number((await c.query(`SELECT coalesce(sum(pages), 0) AS n FROM ic_scan_budget WHERE source = 'workday_assisted'`)).rows[0].n);
+    // Workday has no daily cap: nothing is charged, so the count stays 0 through a re-run.
 
     test('one auth_lost then a clean finish: re-run once, logged, and the daily charge is not repeated', async () => {
       const id = await seedApproved();
@@ -232,7 +233,7 @@ describe('assisted Workday handoff in the worker', () => {
       assert.equal(h.ran, 2);
       assert.equal(h.prepared, 2);
       assert.equal(logs.filter((l) => l.evt === 'assisted_auth_retry').length, 1);
-      assert.equal(await budgetUses(), 1, 'workdayStartGate charged once');
+      assert.equal(await budgetUses(), 0, 'workdayStartGate charges nothing');
     });
 
     test('a second auth_lost parks as assisted_auth_lost (no third run)', async () => {
@@ -398,7 +399,19 @@ describe('assisted Workday handoff in the worker', () => {
   });
 });
 
-describe('Workday start gate (own breaker, slot, budget)', () => {
+describe('Workday start gate (own breaker and slot; no daily cap)', () => {
+  test('many prior attempts today never defer a Workday run, and the run charges nothing', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    await c.query(`INSERT INTO ic_scan_budget (source, day, pages) VALUES ('workday_assisted', $1, 1000) ON CONFLICT (source, day) DO UPDATE SET pages = 1000`, [day]);
+    const id = await seedApproved();
+    const { h, deps } = harness();
+    /** @type {any} */ (h).appId = id;
+    const r = await runApplyWorker(id, deps());
+    assert.equal(r.status, 'awaiting_submit', JSON.stringify(r));
+    const pages = Number((await c.query(`SELECT coalesce(sum(pages), 0) AS n FROM ic_scan_budget WHERE source = 'workday_assisted'`)).rows[0].n);
+    assert.equal(pages, 1000, 'the legacy row is neither read nor charged');
+  });
+
   test('a tripped LinkedIn breaker and an in-flight LinkedIn row do not block Workday', async () => {
     await tripBreaker(c, { reason: 'challenge', applicationId: null, hours: 24 });
     const li = await seedApproved('linkedin_easy');

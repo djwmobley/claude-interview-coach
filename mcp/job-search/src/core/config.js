@@ -495,12 +495,10 @@ export const autoApplySchema = z.object({
   // Assisted Workday (spec v1 clause 8): the model fills the wizard and stops before Submit. submitMode
   // 'assisted' leaves the verified Review page open for Damian to submit; 'unattended' (unattended submit
   // spec item 2) lets a scripted worker step (never the model, never a tool verb) click the single Submit
-  // control after a verified finish, behind src/apply/submit-gate.js classifyPreSubmit. assistedDaily is
-  // Workday's own daily attempt cap (ic_scan_budget source 'workday_assisted'); breakerHours sizes the
-  // Workday breaker trip.
+  // control after a verified finish, behind src/apply/submit-gate.js classifyPreSubmit. There is no Workday daily
+  // cap; breakerHours sizes the Workday breaker trip.
   workday: z.object({
     submitMode: z.enum(['assisted', 'unattended']).default('assisted'),
-    assistedDaily: z.number().int().min(0).max(25).default(5),
     breakerHours: z.number().positive().default(24),
     runTimeoutMinutes: z.number().int().min(8).max(30).default(15),
   }).default({}),

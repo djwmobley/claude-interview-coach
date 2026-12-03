@@ -223,7 +223,6 @@ export const WORKDAY_PROFILE = deepFreeze({
   acceptPrefilledNonSensitive: true,
   /** Success only from a verified finish; there is no uncertain_last_step success path (A11). */
   uncertainLastStepIsSuccess: false,
-  budgetSource: 'workday_assisted',
   breakerKey: 'workday',
   runTimeoutMinutes: 15,
   prompt: WORKDAY_PROMPT,
