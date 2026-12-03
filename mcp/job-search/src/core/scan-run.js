@@ -95,6 +95,9 @@ export const LOCK_KEY = 730193001;
 export const A8_CONNECT_TIMEOUT_MS = 10_000;
 export const A8_STATEMENT_TIMEOUT_MS = 15_000;
 
+/** Scoring-done marker write (merges into stats, never touches finished_at). Outcome: 'ok' | 'error' | 'skipped'. */
+const SCORING_MARKER_SQL = `UPDATE ic_scan_runs SET stats = coalesce(stats,'{}'::jsonb) || jsonb_build_object('scoring', jsonb_build_object('done', true, 'outcome', $2::text)) WHERE id = $1`;
+
 /**
  * Open a connection, but never wait longer than `ms` for it. A connection that arrives after the timeout is
  * closed so it cannot leak.
@@ -1963,6 +1966,12 @@ async function executeRun(p) {
   if (!dryRun) {
     /** @type {any} */
     let triageStats = { configured: Boolean(config.triage && config.triage.present) };
+    // Scoring-done marker (auto-apply wait gate): stats.scoring = { done: true, outcome } is written right after
+    // fit scoring ('ok' on the open triage client, 'error' / 'skipped' on a fresh bounded connection). Best
+    // effort: a failed write is logged and never fails the run. finished_at is not touched.
+    /** @type {'ok'|'error'|'skipped'} */
+    let scoringOutcome = 'ok';
+    let scoringMarkerWritten = false;
     try {
       const connectTriage = deps.connectDedicated ?? defaultConnectDedicated;
       const triageClient = await connectTriage();
@@ -1972,6 +1981,16 @@ async function executeRun(p) {
           await triageClient.query('UPDATE ic_scan_runs SET stats = stats || $2::jsonb WHERE id = $1', [runId, JSON.stringify({ triage: triageStats })]);
         } catch (err) {
           log({ evt: 'triage_stats_write_failed', run_id: runId, ...errFields(err) });
+        }
+        if (!triageStats.configured) {
+          scoringOutcome = 'skipped';
+        } else {
+          try {
+            await triageClient.query(SCORING_MARKER_SQL, [runId, 'ok']);
+            scoringMarkerWritten = true;
+          } catch (err) {
+            log({ evt: 'scoring_marker_write_failed', run_id: runId, ...errFields(err) });
+          }
         }
       } finally {
         try {
@@ -1984,6 +2003,20 @@ async function executeRun(p) {
       const f = errFields(err);
       log({ evt: 'triage_failed', run_id: runId, ...f });
       triageStats = { configured: Boolean(config.triage && config.triage.present), error: f.err_code };
+      scoringOutcome = 'error';
+    }
+    if (!scoringMarkerWritten) {
+      try {
+        const openMarker = () => (deps.connectDedicated ?? defaultConnectDedicated)({ connectTimeoutMs: A8_CONNECT_TIMEOUT_MS, statementTimeoutMs: A8_STATEMENT_TIMEOUT_MS });
+        const markerClient = await connectBounded(openMarker, A8_CONNECT_TIMEOUT_MS);
+        try {
+          await markerClient.query(SCORING_MARKER_SQL, [runId, scoringOutcome]);
+        } finally {
+          await markerClient.end().catch(() => {});
+        }
+      } catch (err) {
+        log({ evt: 'scoring_marker_write_failed', run_id: runId, ...errFields(err) });
+      }
     }
     // Merged into the same in-memory stats object `response` is built from below (spec section 5, item
     // 6), not only written to the database above, so result.stats.triage is available synchronously to

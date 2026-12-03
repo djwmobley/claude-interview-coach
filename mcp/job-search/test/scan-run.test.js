@@ -878,6 +878,52 @@ describe('runScan persisted', () => {
     assert.ok(row.rows[0].finished_at);
   });
 
+  describe('scoring-done marker (auto-apply wait gate)', () => {
+    async function runWith(/** @type {any} */ extraDeps, /** @type {(c: any) => any} */ mutate = (c) => c) {
+      const cfg = mutate(testConfig());
+      const deps = offlineDeps({ config: cfg, fetch: makeFixtureFetch(ZZ_MAP), ...extraDeps });
+      const r = /** @type {any} */ (await runScanWaiting({ profile: PROFILE, sources: ['greenhouse'], dryRun: false, wait: true }, deps, { trigger: 'cli', log: () => {}, now: FIXTURE_NOW }, 30000));
+      const row = await client.query(`SELECT status, finished_at, stats->'scoring' AS scoring, stats->'scoring'->>'done' AS done FROM ic_scan_runs WHERE id = $1`, [r.run_id]);
+      return { r, row: row.rows[0] };
+    }
+
+    test('marker written with outcome ok (or skipped when triage is not configured) after scoring, finished_at untouched', async () => {
+      const { r, row } = await runWith({});
+      assert.equal(row.done, 'true');
+      assert.equal(row.scoring.outcome, r.stats.triage.configured ? 'ok' : 'skipped');
+      assert.ok(row.finished_at);
+    });
+
+    test('marker outcome skipped when triage is absent', async () => {
+      const { row } = await runWith({}, (c) => ({ ...c, triage: { ...c.triage, present: false } }));
+      assert.equal(row.done, 'true');
+      assert.equal(row.scoring.outcome, 'skipped');
+    });
+
+    test('marker outcome error when the scoring step throws', async () => {
+      let n = 0;
+      const real = (await import('../src/core/db.js')).connectDedicated;
+      const { row } = await runWith({ connectDedicated: async (/** @type {any} */ o) => { n++; if (n === 2) throw new Error('triage connect boom'); return real(o); } });
+      assert.equal(row.done, 'true');
+      assert.equal(row.scoring.outcome, 'error');
+    });
+
+    test('a failed marker write never fails the run and leaves the run pending (no marker)', async () => {
+      const real = (await import('../src/core/db.js')).connectDedicated;
+      const { r, row } = await runWith({
+        connectDedicated: async (/** @type {any} */ o) => {
+          const c = await real(o);
+          const q = c.query.bind(c);
+          c.query = (/** @type {any} */ sql, /** @type {any} */ ...a) => (typeof sql === 'string' && sql.includes("'scoring'") ? Promise.reject(new Error('marker write boom')) : q(sql, ...a));
+          return c;
+        },
+      });
+      assert.notEqual(r.status, 'failed');
+      assert.notEqual(row.status, 'running');
+      assert.equal(row.done, null);
+    });
+  });
+
   test('(F4) the wall-clock cap firing mid-item cuts that item immediately, well before its own slow network call would otherwise finish', async () => {
     const CO = 'ZZ-TEST-SCAN-WALLCLOCK-F4';
     const jk = 'eeee7777ffff8888';

@@ -22,12 +22,13 @@ describe('classifyScanState: pure, total classification', () => {
   });
 
   test('status ok, started today -> finished_today', () => {
-    const c = classifyScanState({ id: 1, status: 'ok', started_at: NOON_UTC, heartbeat_at: NOON_UTC }, NOON_UTC, TZ, 10);
+    const c = classifyScanState({ id: 1, status: 'ok', started_at: NOON_UTC, heartbeat_at: NOON_UTC, scoring_done: 'true' }, NOON_UTC, TZ, 10);
     assert.equal(c.state, 'finished_today');
+    assert.equal(c.detail.scoring_pending, undefined);
   });
 
   test('status partial, started today -> finished_today (partial counts as finished)', () => {
-    const c = classifyScanState({ id: 1, status: 'partial', started_at: NOON_UTC }, NOON_UTC, TZ, 10);
+    const c = classifyScanState({ id: 1, status: 'partial', started_at: NOON_UTC, scoring_done: 'true' }, NOON_UTC, TZ, 10);
     assert.equal(c.state, 'finished_today');
   });
 
@@ -148,7 +149,7 @@ function fakeClockAndSleep(startMs) {
 
 describe('waitForScan: two-deadline poll loop', () => {
   test('finished_today resolves immediately, no deadline hit, exactly one poll', async () => {
-    const client = { async query() { return { rows: [{ id: 1, status: 'ok', started_at: NOON_UTC, heartbeat_at: NOON_UTC }] }; } };
+    const client = { async query() { return { rows: [{ id: 1, status: 'ok', started_at: NOON_UTC, heartbeat_at: NOON_UTC, scoring_done: 'true' }] }; } };
     const { clock, sleep } = fakeClockAndSleep(NOON_UTC.getTime());
     const result = await waitForScan(client, {
       timezone: TZ, softDeadline: localDeadline(NOON_UTC, TZ, '07:40'), hardDeadline: localDeadline(NOON_UTC, TZ, '07:55'),
@@ -267,5 +268,62 @@ describe('waitForScan: two-deadline poll loop', () => {
     assert.equal(result.polls, 1, 'resolved on the first poll, no deadline math, no waiting');
     assert.equal(queryCalls, 1);
     assert.equal(sleepCalls, 0, 'never slept waiting on a deadline for a run that will never finish');
+  });
+});
+
+describe('scoring marker: ok/partial wait for stats.scoring.done', () => {
+  for (const [label, scoring_done] of [['absent', undefined], ["'false'", 'false'], ["''", ''], ['null', null], ['boolean true (non-string)', true], ['number 1', 1]]) {
+    test(`classify: ok with scoring_done ${label} -> finished_today with scoring_pending`, () => {
+      const row = { id: 1, status: 'ok', started_at: NOON_UTC, ...(scoring_done === undefined ? {} : { scoring_done }) };
+      const c = classifyScanState(/** @type {any} */ (row), NOON_UTC, TZ, 10);
+      assert.equal(c.state, 'finished_today');
+      assert.equal(c.detail.scoring_pending, true);
+    });
+  }
+
+  test('classify: partial without marker is pending; with marker is not', () => {
+    assert.equal(classifyScanState({ id: 1, status: 'partial', started_at: NOON_UTC }, NOON_UTC, TZ, 10).detail.scoring_pending, true);
+    assert.equal(classifyScanState({ id: 1, status: 'partial', started_at: NOON_UTC, scoring_done: 'true' }, NOON_UTC, TZ, 10).detail.scoring_pending, undefined);
+  });
+
+  test('other statuses unchanged by the marker (failed stays failed, running stays running)', () => {
+    assert.equal(classifyScanState({ id: 1, status: 'failed', started_at: NOON_UTC }, NOON_UTC, TZ, 10).state, 'failed');
+    assert.equal(classifyScanState({ id: 1, status: 'running', started_at: NOON_UTC, heartbeat_at: NOON_UTC }, NOON_UTC, TZ, 10).state, 'running');
+  });
+
+  test('wait: marker-less ok keeps polling, then releases once the marker appears', async () => {
+    let calls = 0;
+    const client = { async query() { calls++; return { rows: [{ id: 1, status: 'ok', started_at: NOON_UTC, scoring_done: calls >= 4 ? 'true' : null }] }; } };
+    const { clock, sleep } = fakeClockAndSleep(NOON_UTC.getTime());
+    const result = await waitForScan(client, {
+      timezone: TZ, softDeadline: localDeadline(NOON_UTC, TZ, '07:40'), hardDeadline: localDeadline(NOON_UTC, TZ, '07:55'),
+      pollSeconds: 60, staleHeartbeatMinutes: 10, clock, sleep,
+    });
+    assert.equal(result.state, 'finished_today');
+    assert.equal(result.deadlineHit, null);
+    assert.equal(result.polls, 4);
+  });
+
+  test('wait: marker-less ok at the hard deadline returns finished_today with deadlineHit hard', async () => {
+    const client = { async query() { return { rows: [{ id: 1, status: 'partial', started_at: NOON_UTC }] }; } };
+    const { clock, sleep } = fakeClockAndSleep(NOON_UTC.getTime());
+    const result = await waitForScan(client, {
+      timezone: TZ, softDeadline: localDeadline(NOON_UTC, TZ, '07:40'), hardDeadline: localDeadline(NOON_UTC, TZ, '07:55'),
+      pollSeconds: 60, staleHeartbeatMinutes: 10, clock, sleep,
+    });
+    assert.equal(result.state, 'finished_today');
+    assert.equal(result.deadlineHit, 'hard');
+    assert.ok(result.polls > 1);
+  });
+
+  test('wait: hard deadline already past on entry with a marker-less row returns at once, one poll', async () => {
+    const client = { async query() { return { rows: [{ id: 1, status: 'ok', started_at: NOON_UTC }] }; } };
+    const { clock, sleep } = fakeClockAndSleep(NOON_UTC.getTime());
+    const result = await waitForScan(client, {
+      timezone: TZ, softDeadline: localDeadline(NOON_UTC, TZ, '06:00'), hardDeadline: localDeadline(NOON_UTC, TZ, '06:30'),
+      pollSeconds: 60, staleHeartbeatMinutes: 10, clock, sleep,
+    });
+    assert.equal(result.deadlineHit, 'hard');
+    assert.equal(result.polls, 1);
   });
 });
