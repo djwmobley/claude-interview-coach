@@ -14,7 +14,9 @@ import { dayforce, parseList } from '../src/adapters/dayforce.js';
 import { indeed, listUrl as indeedUrl, mapCard as mapIndeed } from '../src/adapters/indeed.js';
 import { linkedin, listUrl as linkedinUrl, mapCard as mapLinkedin } from '../src/adapters/linkedin.js';
 import { exec, parseBoardHtml, jobPostingsFromJsonLd } from '../src/adapters/exec-generic.js';
-import { gmail, deps as gmailAuthDeps, extractSenderAddress, collectBodyParts } from '../src/adapters/gmail.js';
+import { gmail, deps as gmailAuthDeps, extractSenderAddress, collectBodyParts, keepTitle } from '../src/adapters/gmail.js';
+import { classifyTitle } from '../src/core/title-gate.js';
+import { cleanTitleText } from '../src/core/normalize.js';
 import { normalizeListing } from '../src/core/normalize.js';
 import { classifyUrl, buildRegistry } from '../src/core/urlguard.js';
 import { readFixture, readJsonFixture, testConfig, makeFixtureFetch, DEFAULT_MAP, fakeGmailAuthDeps } from './helpers/scan-fixtures.js';
@@ -619,6 +621,66 @@ describe('gmail', () => {
       // Every request's HOST is gmail.googleapis.com; job-board domains appear only inside the Gmail
       // search `q` query string (as `from:` terms), never as a fetch target.
       assert.ok(requests.every((r) => new URL(r.url).hostname === 'gmail.googleapis.com'));
+    }),
+  );
+
+  describe('keepTitle: profile term, then the existing title floor', () => {
+    const p = /** @type {any} */ ({
+      keywords: ['CTO', 'CIO', 'COO'], phrases: ['Chief Digital Officer', 'VP Technology'], exclude_terms: ['Assistant', 'Intern'],
+    });
+    const EXAMPLES = [
+      'Chief Technology Officer', 'VP, Technology', 'VP, Software Engineering & Delivery', 'VP, Platform Operations',
+      'Chief Product & Technology Officer', 'VP of Information Technology', 'Chief Information Officer', 'SVP Enterprise Payments',
+    ];
+
+    test('each of the eight example titles passes classifyTitle and is kept', () => {
+      for (const t of EXAMPLES) {
+        assert.equal(classifyTitle(cleanTitleText(t)).verdict, 'pass', t);
+        assert.ok(keepTitle(t, p), `kept: ${t}`);
+      }
+    });
+
+    test('term versus classifier attribution', () => {
+      assert.equal(keepTitle('CTO, Acme', p), 'term');
+      assert.equal(keepTitle('VP, Technology', p), 'classifier');
+      assert.equal(keepTitle('Chief Information Officer', p), 'classifier');
+    });
+
+    test('negatives: Director of IT, VP Sales, blank all drop', () => {
+      assert.equal(keepTitle('Director of IT', p), null);
+      assert.equal(keepTitle('VP Sales', p), null);
+      for (const t of ['', '   ', null, undefined]) assert.equal(keepTitle(t, p), null);
+    });
+
+    test('an exclude term drops a title the floor would pass (step 2 runs before step 4)', () => {
+      for (const t of ['Assistant VP, Technology', 'VP, Platform Operations Intern', 'Chief Information Officer Assistant']) {
+        assert.equal(classifyTitle(cleanTitleText(t)).verdict, 'pass', `precondition: floor passes ${t}`);
+        assert.equal(keepTitle(t, p), null, t);
+      }
+    });
+  });
+
+  test(
+    'fixture run: a title with no profile term is kept by the title floor and counted in matched_by_classifier',
+    withFakeAuth(async () => {
+      // A profile whose terms match nothing in the fixtures: every kept listing got in through classifyTitle.
+      const noTerm = /** @type {any} */ ({ ...profile, keywords: ['zzqq'], phrases: ['zzqq phrase'], exclude_terms: [] });
+      const { ctx } = makeCtx({ maxPages: 1 });
+      const gen = gmail.search(noTerm, ctx);
+      const kept = [];
+      let stats = null;
+      for (;;) {
+        const s = await gen.next();
+        if (s.done) break;
+        if (s.value.kind === 'listing') kept.push(s.value.listing);
+        else if (s.value.kind === 'source_stats') stats = s.value.stats;
+      }
+      assert.ok(kept.length > 0, 'floor keeps some fixture listings with no profile term');
+      for (const l of kept) assert.equal(classifyTitle(cleanTitleText(l.title)).verdict, 'pass', l.title);
+      assert.ok(kept.some((l) => /vp|vice president|chief|director/i.test(l.title)), `kept titles: ${kept.map((l) => l.title).join(' | ')}`);
+      const by = Object.values(stats.by_sender);
+      assert.equal(by.reduce((n, b) => n + b.matched_by_classifier, 0), kept.length);
+      assert.equal(by.reduce((n, b) => n + b.matched, 0), kept.length);
     }),
   );
 

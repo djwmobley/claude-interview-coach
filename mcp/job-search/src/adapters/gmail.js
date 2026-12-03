@@ -26,7 +26,8 @@
  * gmail.search().
  */
 import { defineAdapter, titleMatches } from './base.js';
-import { normalizeTitle, htmlToText } from '../core/normalize.js';
+import { normalizeTitle, htmlToText, cleanTitleText } from '../core/normalize.js';
+import { classifyTitle } from '../core/title-gate.js';
 import { readTokenFile, makeOAuthClient, getAccessToken, classifyAndConnect } from '../core/google.js';
 import { errFields } from '../core/errors.js';
 import { PARSER_SPECS, PARSER_INPUT } from './gmail-parsers.js';
@@ -189,7 +190,7 @@ export const gmail = defineAdapter({
       if (!stats.by_sender[address]) {
         stats.by_sender[address] = {
           emails: 0, ok: 0, partial: 0, parse_empty: 0, no_job_markers: 0, parse_error: 0, no_body: 0, fetch_error: 0,
-          listings: 0, matched: 0, markers: 0, incomplete: 0, dropped: {}, parser: cfg.parser, parser_version: PARSER_SPECS[cfg.parser]?.version ?? null,
+          listings: 0, matched: 0, matched_by_classifier: 0, markers: 0, incomplete: 0, dropped: {}, parser: cfg.parser, parser_version: PARSER_SPECS[cfg.parser]?.version ?? null,
         };
       }
       return stats.by_sender[address];
@@ -289,8 +290,9 @@ export const gmail = defineAdapter({
         }
         let matched = 0;
         for (const l of listingsForMsg) {
-          const titleNorm = normalizeTitle(l.title).title_norm;
-          if (!(titleMatches(l.title, profile) || titleMatches(titleNorm, profile))) continue;
+          const keep = keepTitle(l.title, profile);
+          if (!keep) continue;
+          if (keep === 'classifier') b.matched_by_classifier++;
           matched++;
           b.matched++;
           parsed++;
@@ -332,6 +334,33 @@ export const gmail = defineAdapter({
     yield { kind: 'source_stats', stats };
   },
 });
+
+/**
+ * Gmail alert keep rule. Order: blank drops; a profile exclude term (case-insensitive substring, as
+ * base.js titleMatches) in the raw or normalized title drops; a profile term keeps ('term'); otherwise the
+ * existing title floor decides on the string listing save classifies ('classifier' only for verdict 'pass').
+ * A classifyTitle throw drops.
+ * @param {string} title
+ * @param {any} profile
+ * @returns {'term'|'classifier'|null}
+ */
+export function keepTitle(title, profile) {
+  const t = String(title ?? '');
+  if (!t.trim()) return null;
+  const titleNorm = normalizeTitle(t).title_norm;
+  const lowT = t.toLowerCase();
+  const lowN = String(titleNorm ?? '').toLowerCase();
+  for (const ex of profile.exclude_terms ?? []) {
+    const e = String(ex ?? '').toLowerCase();
+    if (e && (lowT.includes(e) || lowN.includes(e))) return null;
+  }
+  if (titleMatches(t, profile) || titleMatches(titleNorm, profile)) return 'term';
+  try {
+    return classifyTitle(cleanTitleText(t)).verdict === 'pass' ? 'classifier' : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Per-message outcome after a parse (Gmail intake addendum, rows 6-9 of the per-message table; rows 1-5
