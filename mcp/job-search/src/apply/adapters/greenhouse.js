@@ -20,6 +20,7 @@
 import { detectRecaptchaV3Script } from '../../browser/wall.js';
 import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
 import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
+import { unattendedSubmitConfig } from '../submit-gate.js';
 
 /** Selector contract this adapter targets. Grouped here (not inlined) so a future selector fix touches one place. */
 export const SELECTORS = Object.freeze({
@@ -43,6 +44,87 @@ function splitName(fullName) {
   const parts = String(fullName).trim().split(/\s+/);
   if (parts.length === 1) return { first: parts[0], last: '' };
   return { first: parts.slice(0, -1).join(' '), last: parts[parts.length - 1] };
+}
+
+/** The security code prompt: one single-character input per code character (8 on Greenhouse). */
+export const CODE_INPUT_SELECTOR = 'input[maxlength="1"]';
+const CODE_INPUT_MIN = 6;
+export const PROMPT_WAIT_MS = 5000;
+export const PROMPT_STEP_MS = 500;
+export const CODE_POLL_MS = 10000;
+export const CODE_MAX_WAIT_MS = 180000;
+export const CODE_KEY_MS = 150;
+
+/**
+ * Post-click hook for runGuardedSubmit (src/apply/unattended-submit.js): Greenhouse answers the first Submit
+ * with a security code prompt and emails the code. When the prompt appears, read the code from Gmail
+ * (ctx.gmailCode), type it, and click Submit once more through cap.clickSingle (the same application's
+ * continuation: no second marker, no second cap slot). Returns undefined (no prompt: the existing
+ * confirmation poll runs on the original baseline), { baseline } (code entered and Submit clicked again), or
+ * { park } (park submit_unconfirmed; Submit is never clicked a third time).
+ * @param {any} ctx
+ * @returns {import('../unattended-submit.js').PostClickHook}
+ */
+export function makeSecurityCodeHook(ctx) {
+  const codeProbe = { extras: [{ key: 'codeInputs', selector: CODE_INPUT_SELECTOR }] };
+  return async ({ T, cap, baseline, loadConfig }) => {
+    const peek = async () => {
+      try {
+        return await cap.pageState(codeProbe);
+      } catch {
+        return null;
+      }
+    };
+    const promptShown = (/** @type {any} */ s) => Boolean(s && s.extras && s.extras.codeInputs && s.extras.codeInputs.count >= CODE_INPUT_MIN);
+    const baseUrl = baseline && typeof baseline.url === 'string' ? baseline.url : '';
+
+    // A2: up to 5 s in 500 ms steps for the prompt or a URL change; neither falls through to the poll.
+    let prompt = false;
+    for (let waited = 0; ; waited += PROMPT_STEP_MS) {
+      const s = await peek();
+      if (promptShown(s)) { prompt = true; break; }
+      if (s && typeof s.url === 'string' && s.url !== baseUrl) return undefined;
+      if (waited >= PROMPT_WAIT_MS) break;
+      await ctx.sleep(PROMPT_STEP_MS);
+    }
+    if (!prompt) return undefined;
+
+    // Poll Gmail every 10 s for up to 180 s.
+    /** @type {string|null} */
+    let code = null;
+    for (let waited = 0; waited <= CODE_MAX_WAIT_MS; waited += CODE_POLL_MS) {
+      const r = await ctx.gmailCode({ sentAfterMs: T.getTime() });
+      if (!r || r.ok !== true) return { park: `the emailed security code could not be read (${String(r && r.reason ? r.reason : 'gmail unavailable').slice(0, 100)})` };
+      if (r.code) { code = r.code; break; }
+      if (waited + CODE_POLL_MS > CODE_MAX_WAIT_MS) break;
+      await ctx.sleep(CODE_POLL_MS);
+    }
+    if (!code) return { park: 'the emailed security code did not arrive within 3 minutes' };
+
+    // Type the code into the first single-character input with the keyboard, one key at a time.
+    await cap.click(`${CODE_INPUT_SELECTOR} >> nth=0`);
+    for (const ch of code) {
+      await cap.press(`${CODE_INPUT_SELECTOR}:focus`, ch);
+      await ctx.sleep(CODE_KEY_MS);
+    }
+
+    // A1: re-snapshot the baseline only here, after the code is typed and right before the second click.
+    const fresh = await peek();
+    if (!fresh) return { park: 'the page could not be read after the security code was typed' };
+    if (!promptShown(fresh)) return undefined;
+
+    // A3: re-read config; kill switch, Greenhouse disabled, or a config throw parks with no click.
+    try {
+      const usc = unattendedSubmitConfig(loadConfig());
+      if (usc.enabled !== true || usc.ats.greenhouse !== true) return { park: 'unattended submit was switched off before the security code step; the second Submit was not clicked' };
+    } catch {
+      return { park: 'the config could not be read before the security code step; the second Submit was not clicked' };
+    }
+
+    const click = await cap.clickSingle(SELECTORS.submit, { names: null });
+    if (!click.clicked) return { park: `the submit control changed at the security code step (${click.count} matches); the second Submit was not clicked` };
+    return { baseline: fresh };
+  };
 }
 
 export const greenhouse = {
@@ -99,6 +181,6 @@ export const greenhouse = {
     }
 
     // The click-time gate, the submit marker, the single click, and the confirmation check (D1, D2).
-    return ctx.submit({ submitSelector: SELECTORS.submit, scopeSelector: SELECTORS.formProbe, ledger });
+    return ctx.submit({ submitSelector: SELECTORS.submit, scopeSelector: SELECTORS.formProbe, ledger, onPostClick: makeSecurityCodeHook(ctx) });
   },
 };

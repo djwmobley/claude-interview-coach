@@ -43,14 +43,14 @@ import { SUBMIT_GATE_KIND } from './submit-gate.js';
 import { classifyExclusion, loadExclusionConfig, walkDuplicateRoot } from './exclusions.js';
 import { resolveOutputPath } from '../core/documents.js';
 import { checkResumeFile } from '../core/resume-content-gate.js';
-import { hostsForAts } from './ats-detect.js';
+import { hostsForAts, greenhouseEmbedUrl } from './ats-detect.js';
 import { parseAnswerBank, matchQuestion } from './answers.js';
 import { buildRegistry, guardUrl } from '../core/urlguard.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
 import { makeApplyCapability } from './apply-capability.js';
 import { ADAPTERS } from './adapters/index.js';
 import { credentialTarget, readCredential, writeCredential, generatePassword } from '../core/credentials.js';
-import { findVerificationMessage } from './gmail-verify.js';
+import { findVerificationMessage, findGreenhouseCode } from './gmail-verify.js';
 import { easyApplyStartGate, runAssistedEasyApply, easyApplyConfig, refundEasyApplyCharge } from './easy-apply-flow.js';
 import { findManualLock } from '../core/manual-lock.js';
 import { createEasyApplyRunner } from './easy-apply-runner.js';
@@ -239,6 +239,8 @@ function checkLinkedResume(outputRoot, relPath) {
  *   apply pipeline slice 6 test seam: override ctx.gmailVerify (backed by src/apply/gmail-verify.js's
  *   findVerificationMessage, reusing the SAME Gmail auth path src/adapters/gmail.js already uses, by
  *   default). An adapter never touches env.GOOGLE_TOKEN_FILE or google.js directly.
+ * @property {(o: { sentAfterMs: number }) => Promise<import('./gmail-verify.js').GreenhouseCodeResult>} [gmailCode]
+ *   test seam: override ctx.gmailCode (findGreenhouseCode, the Greenhouse emailed security code lookup).
  * @property {(ms: number) => Promise<void>} [sleep] apply pipeline slice 6 test seam: ctx.sleep, used by an
  *   adapter's own bounded poll loop (e.g. Workday's verify-email wait). Real `setTimeout` by default.
  * @property {import('./easy-apply-flow.js').EasyApplyDeps} [easyApply] assisted LinkedIn Easy Apply seams
@@ -302,6 +304,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
     },
   };
   const gmailVerify = deps.gmailVerify ?? ((/** @type {{ tenantHost: string, sentAfter: Date }} */ o) => findVerificationMessage({ tokenFile: env.GOOGLE_TOKEN_FILE, tenantHost: o.tenantHost, sentAfter: o.sentAfter }));
+  const gmailCode = deps.gmailCode ?? ((/** @type {{ sentAfterMs: number }} */ o) => findGreenhouseCode({ tokenFile: env.GOOGLE_TOKEN_FILE, sentAfterMs: o.sentAfterMs }));
   const sleep = deps.sleep ?? ((/** @type {number} */ ms) => new Promise((resolve) => { setTimeout(resolve, ms); }));
   // Stable, well-known path (NOT the per-run --run-marker apply-runner.js uses to detect this process
   // started -- that one is fresh-per-run, mirroring scan-runner.js's own correlation marker). This one is
@@ -521,7 +524,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
           },
         })
         : await runOneApplication({
-          client, app, controller, adapters, outputRoot, bank, env, config, connectSession, progress, log, lookup: deps.lookup, targetMarkerFile, credentials, gmailVerify, sleep,
+          client, app, controller, adapters, outputRoot, bank, env, config, connectSession, progress, log, lookup: deps.lookup, targetMarkerFile, credentials, gmailVerify, gmailCode, sleep,
           loadFreshConfig, clickTimeExclusionCheck: runClickTimeExclusion, submitTiming,
         });
     } catch (err) {
@@ -643,7 +646,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
   }
 
   /**
-   * @param {{ client: import('pg').Client, app: any, controller: AbortController, adapters: Record<string, any>, outputRoot: string, bank: import('./answers.js').AnswerBank, env: any, config: any, connectSession: typeof defaultConnectSession, progress: (f: any) => void, log: (f: any) => void, lookup?: import('../core/urlguard.js').Lookup, targetMarkerFile?: string, credentials: WorkerDeps['credentials'], gmailVerify: WorkerDeps['gmailVerify'], sleep: (ms: number) => Promise<void>, loadFreshConfig: () => any, clickTimeExclusionCheck: (client: import('pg').ClientBase, app: any) => Promise<{ branch: string, reason?: string }>, submitTiming: { pollMs?: number, maxPolls?: number, settleMs?: number } }} p
+   * @param {{ client: import('pg').Client, app: any, controller: AbortController, adapters: Record<string, any>, outputRoot: string, bank: import('./answers.js').AnswerBank, env: any, config: any, connectSession: typeof defaultConnectSession, progress: (f: any) => void, log: (f: any) => void, lookup?: import('../core/urlguard.js').Lookup, targetMarkerFile?: string, credentials: WorkerDeps['credentials'], gmailVerify: WorkerDeps['gmailVerify'], gmailCode: NonNullable<WorkerDeps['gmailCode']>, sleep: (ms: number) => Promise<void>, loadFreshConfig: () => any, clickTimeExclusionCheck: (client: import('pg').ClientBase, app: any) => Promise<{ branch: string, reason?: string }>, submitTiming: { pollMs?: number, maxPolls?: number, settleMs?: number } }} p
    */
   async function runOneApplication(p) {
     const { client: c, app, controller, adapters: adapterRegistry, outputRoot: outRoot, bank: rawBank, env: e, config: cfg, connectSession: connectSess, progress: prog, log: lg } = p;
@@ -696,8 +699,13 @@ export async function runApplyWorker(applicationId, deps = {}) {
 
     const registry = buildRegistry(cfg);
     const navSource = app.ats_type === 'indeed_easy' ? 'indeed' : app.ats_type === 'linkedin_easy' ? 'linkedin' : app.ats_type;
+    // Greenhouse hosted postings may redirect to a company page with the form in an iframe: navigate the
+    // top-level embed form built from the apply target's own tenant and job id instead (null = unchanged).
+    // The guard runs on the apply target itself (the registry's path patterns do not list /embed/job_app);
+    // the embed URL is derived from that guarded URL and is always on the same fixed host.
     const guarded = await guardUrl(app.apply_url, registry, { source: navSource, lookup: p.lookup });
-    await page.goto(guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
+    const embedUrl = app.ats_type === 'greenhouse' ? greenhouseEmbedUrl(guarded.url.toString()) : null;
+    await page.goto(embedUrl ?? guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
 
     const cap = makeApplyCapability(page, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot });
     const documents = await loadLinkedDocuments(c, app);
@@ -724,8 +732,8 @@ export async function runApplyWorker(applicationId, deps = {}) {
       // Unattended submit (spec items 1-4, v2 C1-C6): the ONLY way a form adapter reaches its final Submit.
       // There is no other submit hook in ctx: the gate, the atomic marker, the single click, and the
       // confirmation check cannot be skipped by an adapter.
-      submit: (/** @type {{ submitSelector: string, scopeSelector: string, ledger: any[] }} */ o) => runGuardedSubmit({
-        client: c, app, cap, mode: 'form', submitSelector: o.submitSelector, scopeSelector: o.scopeSelector, ledger: o.ledger,
+      submit: (/** @type {{ submitSelector: string, scopeSelector: string, ledger: any[], onPostClick?: import('./unattended-submit.js').PostClickHook }} */ o) => runGuardedSubmit({
+        client: c, app, cap, mode: 'form', submitSelector: o.submitSelector, scopeSelector: o.scopeSelector, ledger: o.ledger, onPostClick: o.onPostClick,
         loadConfig: p.loadFreshConfig, exclusionCheck: p.clickTimeExclusionCheck,
         resumeHash: () => hashLinkedFile(outRoot, documents.resumePath),
         resumeContent: () => checkLinkedResume(outRoot, documents.resumePath),
@@ -742,6 +750,8 @@ export async function runApplyWorker(applicationId, deps = {}) {
         target: credentialTarget(tenantHost),
       },
       gmailVerify: (/** @type {{ sentAfter: Date }} */ o) => p.gmailVerify({ tenantHost, sentAfter: o.sentAfter }),
+      // Greenhouse emailed security code (src/apply/gmail-verify.js findGreenhouseCode), wired in parallel to gmailVerify.
+      gmailCode: (/** @type {{ sentAfterMs: number }} */ o) => p.gmailCode(o),
       sleep: p.sleep,
     };
 

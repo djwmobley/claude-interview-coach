@@ -349,3 +349,30 @@ export function classifyApplyUrl(url, opts = {}) {
 
   return { ...UNKNOWN };
 }
+
+/**
+ * Greenhouse hosted-posting to embed-form URL. Some tenants (company-hosted careers pages) redirect
+ * https://job-boards.greenhouse.io/<tenant>/jobs/<id> to their own site, where the form sits inside an
+ * iframe the adapter cannot reach; the embed URL renders the same form top-level. Built ONLY from the apply
+ * target's own tenant (classifyApplyUrl) and job id (the same path regex), never from a redirect target.
+ * Returns null for anything that is not a hosted posting on exactly job-boards.greenhouse.io (an embed URL,
+ * another host, a look-alike host, an unparseable URL): the caller then navigates the apply URL as today.
+ * @param {unknown} applyUrl
+ * @returns {string|null}
+ */
+export function greenhouseEmbedUrl(applyUrl) {
+  if (typeof applyUrl !== 'string') return null;
+  const cls = classifyApplyUrl(applyUrl);
+  if (cls.ats !== 'greenhouse' || cls.confidence !== 'exact' || !cls.tenant) return null;
+  /** @type {URL} */
+  let u;
+  try {
+    u = new URL(applyUrl.trim());
+  } catch {
+    return null;
+  }
+  if (u.hostname.toLowerCase() !== 'job-boards.greenhouse.io') return null;
+  const m = GREENHOUSE_JOBS_PATH_RE.exec(u.pathname);
+  if (!m) return null;
+  return `https://job-boards.greenhouse.io/embed/job_app?for=${encodeURIComponent(cls.tenant)}&token=${encodeURIComponent(m[2])}`;
+}

@@ -81,6 +81,14 @@ export async function clickTimeExclusionCheck(client, app, exclusionConfig) {
 }
 
 /**
+ * @typedef {{ T: Date, cap: any, baseline: any, loadConfig: () => any, log: (f: Record<string, unknown>) => void }} PostClickArgs
+ * @typedef {(a: PostClickArgs) => Promise<void | { park: string } | { baseline: any }>} PostClickHook
+ *   Returns nothing (run the poll against the pre-click baseline), { park: why } (park submit_unconfirmed,
+ *   no further click), or { baseline } (the poll compares against this fresh baseline). T is now() taken
+ *   just before the first click.
+ */
+
+/**
  * @typedef {Object} GuardedSubmitParams
  * @property {import('pg').ClientBase} client the worker's dedicated connection (holds the per-app lock)
  * @property {{ id: number, listing_id: number, apply_url: string|null, ats_type: string, resume_hash: string|null }} app
@@ -100,6 +108,8 @@ export async function clickTimeExclusionCheck(client, app, exclusionConfig) {
  *   uploaded, against the CURRENT project index, on every attempt. Required: absent or throwing parks.
  * @property {(ms: number) => Promise<void>} sleep
  * @property {(f: Record<string, unknown>) => void} log
+ * @property {PostClickHook} [onPostClick] optional adapter hook run after the click and before the
+ *   confirmation poll (Greenhouse's emailed security code). Undefined keeps the path unchanged.
  * @property {() => Date} [now]
  * @property {number} [pollMs]
  * @property {number} [maxPolls]
@@ -204,6 +214,7 @@ export async function runGuardedSubmit(p) {
     const target = mode === 'workday' ? WORKDAY_SUBMIT_TARGET : { selector: String(p.submitSelector), names: null };
     /** @type {{ clicked: boolean, count: number }} */
     let click;
+    const firstClickAt = now();
     try {
       click = await cap.clickSingle(target.selector, { names: target.names });
     } catch (err) {
@@ -226,6 +237,28 @@ export async function runGuardedSubmit(p) {
         return null;
       }
     };
+    if (typeof p.onPostClick === 'function') {
+      /** @type {string|null} */
+      let parkWhy = null;
+      try {
+        const r = await p.onPostClick({ T: firstClickAt, cap, baseline, loadConfig: p.loadConfig, log });
+        if (r && typeof r === 'object' && 'park' in r) parkWhy = String(r.park);
+        else if (r && typeof r === 'object' && 'baseline' in r) baseline = r.baseline;
+      } catch (err) {
+        log({ evt: 'submit_post_click_threw', application_id: app.id, ...errFields(err) });
+        parkWhy = 'the post-click step failed';
+      }
+      if (parkWhy !== null) {
+        log({ evt: 'submit_unconfirmed', application_id: app.id, why: 'post_click_park' });
+        const q = submitUnconfirmedQuestion(pageUrl, parkWhy);
+        try {
+          q.screenshot = (await cap.screenshot()).relPath;
+        } catch {
+          /* no screenshot: the park still stands */
+        }
+        return { outcome: 'needs_human', clicked: true, gate: null, pendingQuestion: q };
+      }
+    }
     /** @type {any} */
     let after = null;
     for (let i = 0; i < maxPolls; i++) {
