@@ -40,12 +40,13 @@ export const SCAN_STATES = Object.freeze(['finished_today', 'never_started', 'fa
  *   (authoritative, per the spec amendment: "status ok/partial (finished_at set OR NULL; status is authoritative)"),
  *   never off finished_at's mere presence.
  * @property {Date|string|null} [heartbeat_at]
+ * @property {string|null} [scoring_done] stats->'scoring'->>'done' as text; only 'true' means fit scoring finished.
  */
 
 /**
  * @typedef {Object} ScanStateClassification
  * @property {typeof SCAN_STATES[number]} state
- * @property {{ runId: number|string|null, status: string|null }} detail
+ * @property {{ runId: number|string|null, status: string|null, scoring_pending?: boolean }} detail
  */
 
 /**
@@ -81,7 +82,9 @@ export function classifyScanState(row, now, timezone, staleHeartbeatMinutes, run
   switch (status) {
     case 'ok':
     case 'partial':
-      return { state: startedToday ? 'finished_today' : 'never_started', detail: { runId, status } };
+      if (!startedToday) return { state: 'never_started', detail: { runId, status } };
+      // Scoring marker: only the exact string 'true' counts as done; absent/'false'/''/null/non-string is pending.
+      return { state: 'finished_today', detail: { runId, status, ...(row.scoring_done === 'true' ? {} : { scoring_pending: true }) } };
     case 'failed':
     case 'locked':
       return { state: startedToday ? 'failed' : 'never_started', detail: { runId, status } };
@@ -135,7 +138,7 @@ function isInProgressState(state) {
 /**
  * @typedef {Object} WaitForScanResult
  * @property {typeof SCAN_STATES[number]} state the final classification observed
- * @property {{ runId: number|string|null, status: string|null }} detail
+ * @property {{ runId: number|string|null, status: string|null, scoring_pending?: boolean }} detail
  * @property {'soft'|'hard'|'abandoned'|null} deadlineHit which deadline stopped the wait; 'abandoned' when
  *   the run was classified 'abandoned' and the wait resolved immediately with no deadline consulted at
  *   all (independent review Finding 3); null when the wait resolved because the scan finished (no
@@ -183,6 +186,16 @@ export async function waitForScan(client, opts) {
       : classifyScanState(row, nowTick, opts.timezone, opts.staleHeartbeatMinutes, opts.runCapMinutes);
 
     if (classified.state === 'finished_today') {
+      if (classified.detail.scoring_pending === true) {
+        // ok/partial but fit scoring not yet marked done: keep polling until the hard deadline, then release
+        // exactly as before (callers see finished_today with deadlineHit 'hard').
+        if (nowTick.getTime() >= opts.hardDeadline.getTime()) {
+          return { ...classified, deadlineHit: 'hard', polls };
+        }
+        log({ evt: 'auto_apply_wait_poll', state: 'finished_today', scoring_pending: true, deadline_kind: 'hard', remaining_ms: opts.hardDeadline.getTime() - nowTick.getTime() });
+        await sleep(opts.pollSeconds * 1000);
+        continue;
+      }
       return { ...classified, deadlineHit: null, polls };
     }
     if (classified.state === 'abandoned') {
@@ -208,6 +221,6 @@ export async function waitForScan(client, opts) {
  * @returns {Promise<ScanRunRow|null>}
  */
 export async function defaultQueryLatestScanRun(client) {
-  const r = await client.query('SELECT id, status, started_at, finished_at, heartbeat_at FROM ic_scan_runs ORDER BY started_at DESC LIMIT 1');
+  const r = await client.query("SELECT id, status, started_at, finished_at, heartbeat_at, stats->'scoring'->>'done' AS scoring_done FROM ic_scan_runs ORDER BY started_at DESC LIMIT 1");
   return r.rows[0] ?? null;
 }
