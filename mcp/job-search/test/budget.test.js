@@ -141,8 +141,11 @@ describe('workday_assisted pool counts by the America/Chicago local day (A7)', (
   });
   test('LinkedIn pools stay on the UTC day', async () => {
     const evening = new Date('2026-10-08T01:00:00Z');
-    await reserveBudget(client, SRC, { details: 1 }, { dailyPages: 5, dailyDetails: 5 }, evening);
-    const row = await client.query('SELECT day::text AS day FROM ic_scan_budget WHERE source = $1 AND details > 0 ORDER BY day DESC LIMIT 1', [SRC]);
-    assert.equal(row.rows[0].day, '2026-10-08');
+    // A source of its own: SRC already holds rows dated by the real clock from the tests above, which an
+    // "ORDER BY day DESC" read would pick up instead of the pinned-clock row.
+    const own = `${SRC}-li`;
+    await reserveBudget(client, own, { details: 1 }, { dailyPages: 5, dailyDetails: 5 }, evening);
+    const row = await client.query('SELECT day::text AS day FROM ic_scan_budget WHERE source = $1 AND details > 0', [own]);
+    assert.deepEqual(row.rows.map((x) => x.day), ['2026-10-08']);
   });
 });
