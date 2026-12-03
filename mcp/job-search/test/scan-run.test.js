@@ -882,6 +882,21 @@ describe('runScan persisted', () => {
     const CO = 'ZZ-TEST-SCAN-WALLCLOCK-F4';
     const jk = 'eeee7777ffff8888';
     const card = { jobkey: jk, title: 'Chief Technology Officer', company: CO, location: 'Houston, TX', remote: false, postedMs: Date.now(), salaryText: '$300,000 - $350,000' };
+    // Deterministic, load-independent: no real cap timer and no wall-clock elapsed threshold. The run's
+    // cap timer is intercepted by its unique delay (never scheduled) and fired by hand from inside the
+    // item's own detail navigation, i.e. exactly when the item is provably mid-flight. That navigation
+    // then blocks on a gate that is only released in `finally`, so the only way the run can finish
+    // while it is held is the cap cutting the in-flight item.
+    const CAP_MINUTES = 1234567 / 60000;
+    const CAP_DELAY_MS = CAP_MINUTES * 60000;
+    const realSetTimeout = globalThis.setTimeout;
+    /** @type {null | (() => void)} */
+    let capCallback = null;
+    /** @type {() => void} */
+    let releaseGate = () => {};
+    const gate = new Promise((res) => { releaseGate = () => res(undefined); });
+    let gateReleasedBeforeRunEnd = false;
+    let runEnded = false;
     const base = makeFakeSession({ indeedCards: [card] });
     const connectSession = async () => {
       const session = await base.connectSession();
@@ -890,7 +905,12 @@ describe('runScan persisted', () => {
         const page = await realAttach();
         const realGoto = page.goto.bind(page);
         page.goto = async (/** @type {string} */ url) => {
-          if (String(url).includes(`jk=${jk}`)) await new Promise((res) => setTimeout(res, 800));
+          if (String(url).includes(`jk=${jk}`)) {
+            assert.ok(capCallback, 'the run cap timer must have been registered before the item navigation');
+            capCallback();
+            await gate;
+            if (!runEnded) gateReleasedBeforeRunEnd = true;
+          }
           return realGoto(url);
         };
         return page;
@@ -898,23 +918,30 @@ describe('runScan persisted', () => {
       return session;
     };
     const cfg = testConfig();
-    // The cap fires at ~60ms; detailFetchTimeoutMs is deliberately generous (30s) so a cut here can only
-    // be the wall-clock cap, never the per-item DETAIL_TIMEOUT from (F1).
+    // detailFetchTimeoutMs is deliberately generous (30s) so a cut here can only be the wall-clock cap,
+    // never the per-item DETAIL_TIMEOUT from (F1).
     const fastCap = {
       ...cfg,
       adapters: {
         ...cfg.adapters,
-        run: { ...cfg.adapters.run, runTimeoutMinutes: 0.001 },
+        run: { ...cfg.adapters.run, runTimeoutMinutes: CAP_MINUTES },
         adapters: { ...cfg.adapters.adapters, indeed: { ...cfg.adapters.adapters.indeed, detailFetchTimeoutMs: 30000 } },
       },
     };
     const deps = offlineDeps({ config: fastCap, connectSession, reserveBudget: memoryReserve({ details: 99 }) });
     await client.query(`INSERT INTO ic_source_state (source, manual_disable) VALUES ('indeed', false) ON CONFLICT (source) DO UPDATE SET manual_disable = false, disabled_until = NULL, consecutive_walls = 0`);
+    // @ts-ignore test-only interception, restored in finally
+    globalThis.setTimeout = (/** @type {any} */ fn, /** @type {any} */ ms, ...rest) => {
+      if (ms === CAP_DELAY_MS) {
+        capCallback = fn;
+        return realSetTimeout(() => {}, 0);
+      }
+      return realSetTimeout(fn, ms, ...rest);
+    };
     try {
-      const started = Date.now();
       const r = /** @type {any} */ (await runScanWaiting({ profile: PROFILE, sources: ['indeed'], dryRun: false, wait: true }, deps, { trigger: 'mcp', log: () => {} }, 30000));
-      const elapsed = Date.now() - started;
-      assert.ok(elapsed < 700, `expected the cap to cut the in-flight item well before its own 800ms network delay finished, took ${elapsed}ms`);
+      runEnded = true;
+      assert.equal(gateReleasedBeforeRunEnd, false, 'the run must finish by cutting the in-flight item, not by the held navigation completing');
       assert.notEqual(r.status, 'failed', JSON.stringify(r.errors));
       assert.ok(r.errors.some((/** @type {any} */ e) => e.code === 'RUN_WALLCLOCK_EXCEEDED'), JSON.stringify(r.errors));
       assert.ok(r.stats.detail_skipped_cancelled >= 1, JSON.stringify(r.stats));
@@ -923,6 +950,9 @@ describe('runScan persisted', () => {
       assert.equal(row.rows[0].detail_outcome, 'skipped_cancelled', 'cut by the cap, not treated as a DETAIL_TIMEOUT error');
       assert.equal(row.rows[0].description, null);
     } finally {
+      globalThis.setTimeout = realSetTimeout;
+      runEnded = true;
+      releaseGate();
       await client.query(`UPDATE ic_source_state SET manual_disable = false, disabled_until = NULL, consecutive_walls = 0 WHERE source = 'indeed'`);
       await client.query(`DELETE FROM ic_job_review_queue WHERE candidate_id IN (SELECT id FROM ic_job_listings WHERE company = $1)`, [CO]);
       await client.query(`DELETE FROM ic_scan_run_items WHERE listing_id IN (SELECT id FROM ic_job_listings WHERE company = $1)`, [CO]);
