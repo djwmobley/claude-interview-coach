@@ -564,13 +564,16 @@
       "source": "learned"
     },
     "sponsorship alias": {
-      "action": "park",
-      "reason": "not_exact_learned",
-      "bankKey": "sponsorship_needed"
+      "action": "fill",
+      "value": "No",
+      "bankKey": "sponsorship_needed",
+      "source": "alias"
     },
     "sponsorship alias optional": {
-      "action": "skip_optional",
-      "reason": "not_exact_learned"
+      "action": "fill",
+      "value": "No",
+      "bankKey": "sponsorship_needed",
+      "source": "alias"
     },
     "sponsorship near miss": {
       "action": "park",

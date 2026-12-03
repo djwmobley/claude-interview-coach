@@ -451,7 +451,20 @@ export const EEO_TAXONOMY = Object.freeze({
       'Prefer not to answer',
     ]),
   }),
+  eeo_veteran: Object.freeze({
+    not_protected_veteran: Object.freeze([
+      'I am not a veteran',
+      'not a protected veteran',
+    ]),
+  }),
 });
+
+/**
+ * Keys whose taxonomy variants are an ORDERED preference list (each variant tried as its own candidate, the
+ * first with exactly one matching option wins) instead of one union set. Veteran sites word the same answer
+ * two ways and a form may offer both; the first-listed wording is the one taken.
+ */
+const ORDERED_TAXONOMY_KEYS = Object.freeze(['eeo_veteran']);
 
 /**
  * Forward direction: canonical enum value -> the normalized set of site-option strings accepted for it.
@@ -542,10 +555,14 @@ export function boardCandidate(source) {
  */
 export function matchCandidates(candidates, siteOptions, key) {
   for (const c of candidates) {
-    const acceptable = new Set(taxonomyOptionsFor(key, c.value) ?? [normalizeText(String(c.value))]);
-    const hits = [...new Set(siteOptions.filter((o) => acceptable.has(normalizeText(o))))];
-    if (hits.length >= 2) return { ok: false, reason: 'multiple_candidates', rank: c.rank };
-    if (hits.length === 1) return { ok: true, selectedOption: hits[0], rank: c.rank };
+    const variants = taxonomyOptionsFor(key, c.value);
+    // Ordered keys: one acceptable set per variant, in order; every other key: one union set.
+    const sets = variants && ORDERED_TAXONOMY_KEYS.includes(key) ? variants.map((v) => new Set([v])) : [new Set(variants ?? [normalizeText(String(c.value))])];
+    for (const acceptable of sets) {
+      const hits = [...new Set(siteOptions.filter((o) => acceptable.has(normalizeText(o))))];
+      if (hits.length >= 2) return { ok: false, reason: 'multiple_candidates', rank: c.rank };
+      if (hits.length === 1) return { ok: true, selectedOption: hits[0], rank: c.rank };
+    }
   }
   return { ok: false, reason: 'zero_candidates' };
 }

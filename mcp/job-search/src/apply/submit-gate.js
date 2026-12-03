@@ -167,29 +167,31 @@ export function isPlaceholder(value, label) {
   return false;
 }
 
-/** Ledger sources that count as "your own data" (spec item 1: learned tier, contact data, account email). */
-const BASE_SOURCES = Object.freeze(['learned', 'contact', 'account_email']);
+/** The CLOSED set of ledger sources that count as "your own data"; any other value is refused. */
+export const ALLOWED_SOURCES = Object.freeze(['learned', 'alias', 'synonym', 'contact', 'account_email', 'one_time', 'salary_floor', 'derived']);
+/** The only sources a sensitive (or consent) label accepts; salary_floor additionally needs a pay label. */
+const SENSITIVE_SOURCES = Object.freeze(['learned', 'alias', 'one_time', 'salary_floor']);
 
 /**
  * Is a ledger entry's source allowed for its label (C10)? Total.
  *   - a file entry: only 'document' (the approved, hash-checked resume or cover letter);
- *   - a sensitive label: 'learned', a recorded ranked fallback (fallback_used with a bank key), or for a pay
- *     label the configured salary floor ('salary_floor'); contact data and anything else park;
- *   - any other label: learned, contact, account email, or a recorded ranked fallback.
+ *   - a source outside ALLOWED_SOURCES: never allowed;
+ *   - a sensitive or consent label: 'learned', 'alias', 'one_time', or for a pay label 'salary_floor';
+ *     synonym, contact, derived and anything else are refused;
+ *   - any other label: every source in ALLOWED_SOURCES.
  * @param {{ source?: unknown, fallback_used?: unknown, fallbackUsed?: unknown, bank_key?: unknown, bankKey?: unknown, controlType?: unknown, kind?: unknown }} entry
  * @param {string} label
  */
 export function sourceAllowed(entry, label) {
   if (!entry || typeof entry !== 'object') return false;
   const source = typeof entry.source === 'string' ? entry.source : '';
-  const bankKey = typeof entry.bank_key === 'string' ? entry.bank_key : typeof entry.bankKey === 'string' ? entry.bankKey : '';
-  const fallback = (entry.fallback_used === true || entry.fallbackUsed === true) && bankKey.length > 0;
   if (entry.controlType === 'file' || entry.kind === 'file') return source === 'document';
-  if (SENSITIVE_LABEL_RE.test(label)) {
-    if (source === 'learned' || fallback) return true;
-    return source === 'salary_floor' && PAY_LABEL_RE.test(label);
+  if (!ALLOWED_SOURCES.includes(source)) return false;
+  if (SENSITIVE_LABEL_RE.test(label) || CONSENT_LABEL_RE.test(label)) {
+    if (!SENSITIVE_SOURCES.includes(source)) return false;
+    return source !== 'salary_floor' || PAY_LABEL_RE.test(label);
   }
-  return BASE_SOURCES.includes(source) || fallback;
+  return true;
 }
 
 /**

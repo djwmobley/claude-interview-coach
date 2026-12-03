@@ -43,8 +43,9 @@ import { recordAssistedNextClick } from '../core/applications.js';
 import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText, normalizeLabel } from '../apply/answers.js';
 import { fillMultiselect } from '../apply/assisted/multiselect.js';
 import { fillSourceBrowse } from '../apply/assisted/source-browse.js';
-import { resolveFieldAnswer, sanitizeValue } from '../apply/assisted/answers.js';
-import { preResolvePolicy, sensitivePrefillPolicy, sanitizeOptions, FILLABLE_KINDS } from '../apply/assisted/field-policy.js';
+import { resolveFieldAnswer, sanitizeValue, candidatesFor } from '../apply/assisted/answers.js';
+import { loadDataFacts } from '../apply/assisted/data-facts.js';
+import { preResolvePolicy, sensitivePrefillPolicy, sanitizeOptions, profileRegex, FILLABLE_KINDS } from '../apply/assisted/field-policy.js';
 import { verifyResumeCards } from '../apply/assisted/guard.js';
 import { createAssistedDriver } from '../apply/assisted/driver.js';
 import { profileForAts } from '../apply/assisted/profiles/index.js';
@@ -79,6 +80,8 @@ const MAX_STALE_RETRIES = 2;
 const SETTLE_POLL_MS = 300;
 const SETTLE_CAP_MS = 3000;
 /** A previous action of one of these kinds can leave a late re-render behind (the phone block after a country pick). */
+const UPLOAD_POLL_MS = 500;
+const UPLOAD_POLL_CAP_MS = 5000;
 const RERENDER_KINDS = Object.freeze(['select', 'multiselect', 'radio']);
 
 /**
@@ -125,6 +128,7 @@ function makeTeeLogger(logDir, now) {
  * @property {(lease: any, profile: any) => Promise<any>} [openDriver] returns an attached driver for lease.target_id
  * @property {import('../apply/answers.js').AnswerBank} [bank]
  * @property {string} [outputRoot]
+ * @property {string} [dataDir] the owner's data directory (default: data/ beside the output root)
  * @property {() => Date} [now]
  * @property {{ info: (fields: any) => void }} [log] test seam for the stop and park logs
  */
@@ -144,6 +148,7 @@ export function makeAssistedApplyTool(seams = {}) {
   const slog = seams.log ?? makeTeeLogger(seams.logDir ?? getEnv().JOBSEARCH_LOG_DIR, now);
   const sleep = seams.sleep ?? ((/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const outputRoot = seams.outputRoot ?? path.join(repoRoot(), 'output');
+  const dataDir = seams.dataDir ?? path.join(path.dirname(outputRoot), 'data');
   /** Per-process session cache (one MCP server process per headless run). @type {Map<number, any>} */
   const sessions = new Map();
 
@@ -172,7 +177,7 @@ export function makeAssistedApplyTool(seams = {}) {
       const lease = await deps.withClient((c) => validateLease(c, leaseToken(), now()));
       let s = sessions.get(lease.id);
       if (!s) {
-        const app = await deps.withClient(async (c) => (await c.query('SELECT id, account_email, answers, resume_doc_id, resume_hash, apply_url, ats_type, (SELECT l.source FROM ic_job_listings l WHERE l.id = ic_job_applications.listing_id) AS listing_source FROM ic_job_applications WHERE id = $1', [lease.application_id])).rows[0]);
+        const app = await deps.withClient(async (c) => (await c.query('SELECT id, account_email, answers, resume_doc_id, resume_hash, apply_url, ats_type, salary_floor, (SELECT l.source FROM ic_job_listings l WHERE l.id = ic_job_applications.listing_id) AS listing_source, (SELECT l.company FROM ic_job_listings l WHERE l.id = ic_job_applications.listing_id) AS listing_company FROM ic_job_applications WHERE id = $1', [lease.application_id])).rows[0]);
         // Total: an application whose ats_type has no assisted profile never reaches a driver.
         const profile = profileForAts(app ? app.ats_type : null);
         if (!profile) {
@@ -181,7 +186,7 @@ export function makeAssistedApplyTool(seams = {}) {
         }
         const opened = await openDriver(lease, profile);
         s = {
-          lease, app, profile, driver: opened.driver, close: opened.close, bank: loadBank(),
+          lease, app, profile, driver: opened.driver, close: opened.close, bank: loadBank(), facts: loadDataFacts(dataDir),
           ledger: Array.isArray(lease.ledger) ? lease.ledger : [],
           visited: new Set(), snap: null, landedStepKey: lease.state?.landedStepKey ?? null, sawResumeStep: false, resumeUploaded: null,
           prefilled: new Set(Array.isArray(lease.state?.prefilledUnledgered) ? lease.state.prefilledUnledgered : []),
@@ -272,6 +277,28 @@ export function makeAssistedApplyTool(seams = {}) {
         return stop('parked', { park: { question: f.question, reason, bank_key: bankKey, kind: f.kind, options: so.options, ...(so.dropped > 0 ? { options_dropped: so.dropped } : {}) } });
       }
 
+      /**
+       * The resolver context. The data facts are built once per session (sess.facts); the one-time answers
+       * and the board are rebuilt on every call (a human can post an answer mid-session).
+       */
+      function buildAnswerCtx() {
+        const board = boardCandidate(sess.app.listing_source);
+        // One-time answers a human posted for this application (ic_job_applications.answers, keyed by the
+        // normalized label, source 'human'); they outrank everything for that exact label only.
+        /** @type {Record<string, string>} */
+        const oneTime = {};
+        const stored = sess.app.answers && typeof sess.app.answers === 'object' ? sess.app.answers : {};
+        for (const [k, e] of Object.entries(stored)) {
+          if (e && typeof e === 'object' && /** @type {any} */ (e).source === 'human' && typeof /** @type {any} */ (e).value === 'string') oneTime[k] = /** @type {any} */ (e).value;
+        }
+        const floor = sess.app.salary_floor ?? sess.bank.meta?.salary_floor ?? null;
+        return {
+          bank: sess.bank, accountEmail: sess.app.account_email ?? null, contactLabels: sess.profile.contactLabels, board, oneTime,
+          salaryFloor: floor === null ? null : Number(floor), facts: sess.facts, company: sess.app.listing_company ?? null,
+          consentRe: profileRegex(sess.profile.consentLabel), sensitiveRe: profileRegex(sess.profile.sensitiveLabel),
+        };
+      }
+
       const fresh = await freshSnapshot();
       if (fresh.stopped) return fresh.stopped;
       const snap = fresh.snap;
@@ -283,7 +310,9 @@ export function makeAssistedApplyTool(seams = {}) {
         if (!f) return { ok: false, code: 'VALIDATION', message: 'ref is not a field in the current step; call snapshot' };
         // Profile policy before resolution (A3 consent, A6 label limits, unsupported required fields). The
         // bank key always comes from the field's own label text, never from the model.
-        const pol = preResolvePolicy({ question: f.question, kind: f.kind, required: f.required, filled: f.filled }, { profile: sess.profile, bank: sess.bank });
+        const answerCtx = buildAnswerCtx();
+        const board = answerCtx.board;
+        const pol = preResolvePolicy({ question: f.question, kind: f.kind, required: f.required, filled: f.filled }, { profile: sess.profile, bank: sess.bank, oneTime: answerCtx.oneTime });
         if (pol.action === 'park') return stop('parked', { park: { question: f.question, reason: /** @type {any} */ (pol).reason, bank_key: null, kind: f.kind } });
         if (pol.action === 'leave_prefilled') {
           sess.visited.add(f.ref);
@@ -293,16 +322,6 @@ export function makeAssistedApplyTool(seams = {}) {
         }
         const isMulti = f.kind === 'multiselect' && sess.profile.multiselectSearch === true;
         if (!FORM_KINDS.includes(f.kind) && !isMulti) return { ok: false, code: 'VALIDATION', message: `ref is a ${f.kind} element, not a form field` };
-        const board = boardCandidate(sess.app.listing_source);
-        // One-time answers a human posted for this application (ic_job_applications.answers, keyed by the
-        // normalized label, source 'human'); they outrank the bank for that exact label only.
-        /** @type {Record<string, string>} */
-        const oneTime = {};
-        const stored = sess.app.answers && typeof sess.app.answers === 'object' ? sess.app.answers : {};
-        for (const [k, e] of Object.entries(stored)) {
-          if (e && typeof e === 'object' && /** @type {any} */ (e).source === 'human' && typeof /** @type {any} */ (e).value === 'string') oneTime[k] = /** @type {any} */ (e).value;
-        }
-        const answerCtx = { bank: sess.bank, accountEmail: sess.app.account_email ?? null, contactLabels: sess.profile.contactLabels, board, oneTime };
 
         // A Workday re-render can invalidate a field ref between the snapshot and the operation. On a
         // stale_ref the field is re-located ONCE by exact normalized label plus kind; exactly one match
@@ -356,7 +375,7 @@ export function makeAssistedApplyTool(seams = {}) {
         let settledBeforeType = false;
         // A listbox's (or multiselect's) options exist only once it is open or searched, so its value is first
         // resolved as text; it is opened only when the server has a value to pick.
-        let decision = resolveFieldAnswer({ question: pol.question, kind: f.kind === 'listbox' || isMulti ? 'text' : f.kind, required: f.required, options: f.options }, answerCtx);
+        let decision = resolveFieldAnswer({ question: pol.question, kind: f.kind === 'listbox' || isMulti ? 'text' : f.kind, required: f.required, options: f.options, probe: f.kind === 'listbox' || isMulti }, answerCtx);
         const probeWant = decision.action === 'fill' ? (typeof decision.value === 'boolean' ? (decision.value ? 'checked' : '') : sanitizeValue(decision.value)) : '';
         // A5: a value the SITE prefilled in a sensitive class must equal the bank's, or park.
         const sp = sensitivePrefillPolicy({ question: f.question, kind: f.kind, filled: f.filled, value: f.value }, decision, probeWant, sess.profile);
@@ -392,13 +411,24 @@ export function makeAssistedApplyTool(seams = {}) {
         if (isMulti) {
           // Multiselect search box: single bank value only (a multi-value fact already parked above as
           // unsupported_fact_type). A pill already present parks before anything is typed.
-          const mDecision = /** @type {{ action: 'fill', value: string|boolean, bankKey: string, source: 'contact'|'learned' }} */ (decision);
-          if (f.filled) return parkWithOptions(f, 'multiselect_prefilled', mDecision.bankKey, []);
+          const mDecision = /** @type {{ action: 'fill', value: string|boolean, bankKey: string, source: string }} */ (decision);
           const mFact = sess.bank.facts.get(mDecision.bankKey) ?? null;
-          // The source field is browsed (choose the job board category first, then the leaf), never searched.
-          const res = mDecision.bankKey === 'how_did_you_hear' && sess.profile.sourceBrowse
-            ? await fillSourceBrowse({ driver: sess.driver, ref: f.ref, board, aliases: sess.profile.sourceBrowse.categoryAliases })
-            : await fillMultiselect({ driver: sess.driver, ref: f.ref, candidates: answerCandidates(mFact, mDecision.value, board), key: mDecision.bankKey });
+          const mCands = candidatesFor(mFact, mDecision.value, board);
+          /** @type {any} */
+          let res;
+          if (f.filled) {
+            // A value already present stands only when it is one of the resolver's own candidates.
+            const cur = await sess.driver.readField(f.ref);
+            const curNorm = cur.ok ? normalizeText(String(cur.value ?? '')) : '';
+            const idx = curNorm ? mCands.findIndex((c) => normalizeText(String(c.value)) === curNorm) : -1;
+            if (idx < 0) return parkWithOptions(f, 'multiselect_prefilled', mDecision.bankKey, []);
+            res = { ok: true, picked: String(cur.value), rank: mCands[idx].rank };
+          } else if (mDecision.bankKey === 'how_did_you_hear' && sess.profile.sourceBrowse) {
+            // The source field is browsed (choose the job board category first, then the leaf), never searched.
+            res = await fillSourceBrowse({ driver: sess.driver, ref: f.ref, candidates: mCands.map((c) => String(c.value)), aliases: sess.profile.sourceBrowse.categoryAliases });
+          } else {
+            res = await fillMultiselect({ driver: sess.driver, ref: f.ref, candidates: mCands, key: mDecision.bankKey });
+          }
           if (!res.ok) return parkWithOptions(f, res.reason, mDecision.bankKey, res.labels);
           const rb = await sess.driver.readField(f.ref);
           if (!rb.ok || normalizeText(String(rb.value ?? '')) !== normalizeText(res.picked)) return parkWithOptions(f, 'readback_mismatch', mDecision.bankKey, [res.picked]);
@@ -425,10 +455,11 @@ export function makeAssistedApplyTool(seams = {}) {
             const firstValue = decision.action === 'fill' ? decision.value : null;
             let seen = lo.options;
             decision = resolveFieldAnswer({ question: pol.question, kind: 'select', required: f.required, options: lo.options }, answerCtx);
+            // A derived/contact/salary decision has no bank fact: its candidates are just its own value.
             // No leaf matched: expand the ONE category whose text exactly equals a candidate (one level
             // only) and match its leaves. Nothing there -> park (the session ends, the popup is left).
             if (decision.action === 'park' && decision.reason === 'no_exact_option' && firstKey && Array.isArray(lo.categories) && lo.categories.length > 0) {
-              const cands = answerCandidates(sess.bank.facts.get(firstKey) ?? null, firstValue, board);
+              const cands = candidatesFor(sess.bank.facts.get(firstKey) ?? null, firstValue, board);
               const mc = matchCandidates(cands, lo.categories, firstKey);
               if (mc.ok) {
                 const ex = await sess.driver.expandCategory(mc.selectedOption);
@@ -504,8 +535,18 @@ export function makeAssistedApplyTool(seams = {}) {
         const after = await freshSnapshot();
         if (after.stopped) return after.stopped;
         if (sess.profile.resumeCheck === 'uploadedItem') {
-          // Clause 5 (Workday): exactly one uploaded-file item, named exactly as the file sent.
-          const items = Array.isArray(after.snap.uploadedFiles) ? after.snap.uploadedFiles.filter((/** @type {unknown} */ n) => collapse(n) === collapse(expected)) : [];
+          // Clause 5 (Workday): exactly one uploaded-file item whose name EQUALS the file sent (no
+          // normalization; old_resume.docx is not resume.docx). The item can render late, so a fresh snapshot is
+          // polled for up to UPLOAD_POLL_CAP_MS while none matches; two or more matches stop at once.
+          const exactItems = (/** @type {any} */ sn) => (Array.isArray(sn?.uploadedFiles) ? sn.uploadedFiles.filter((/** @type {unknown} */ n) => typeof n === 'string' && n.trim() === expected) : []);
+          let items = exactItems(after.snap);
+          for (let waited = 0; items.length === 0 && waited < UPLOAD_POLL_CAP_MS; waited += UPLOAD_POLL_MS) {
+            await sleep(UPLOAD_POLL_MS);
+            const again = await freshSnapshot();
+            if (again.stopped) return again.stopped;
+            items = exactItems(again.snap);
+            after.snap = again.snap;
+          }
           if (items.length !== 1) return stop('resume_upload_unverified', { message: 'The uploaded-file item did not show the resume exactly once.' });
         } else {
           const cards = verifyResumeCards(after.snap.resumeCards, expected);
@@ -521,6 +562,7 @@ export function makeAssistedApplyTool(seams = {}) {
         const f = snap.fields.find((/** @type {any} */ x) => x.ref === args.ref);
         const suppliedLabel = typeof args.label === 'string' ? args.label.trim().slice(0, 300) : '';
         slog.info({ evt: 'assisted_park_args', app: sess.app.id, ref: args.ref ?? null, found: Boolean(f), kind: f ? f.kind : null, question: f ? String(f.question).slice(0, 200) : null, label: suppliedLabel || null });
+        if (!f && args.ref === undefined) return stop('parked', { park: { question: null, reason: 'model_parked', bank_key: null, kind: null, ...(suppliedLabel ? { label_hint: suppliedLabel } : {}) } });
         if (!f) {
           // The ref is not in the current snapshot. First miss: tell the model so it re-snapshots and parks
           // with a real ref. Second miss: park with whatever it supplied; the flow maps a park with no
@@ -528,6 +570,21 @@ export function makeAssistedApplyTool(seams = {}) {
           sess.parkMisses = (sess.parkMisses ?? 0) + 1;
           if (sess.parkMisses < 2) return { ok: false, error: 'unknown_ref', message: 'park ref is not a field in the current step. Call snapshot, then park with a ref from that snapshot.' };
           return stop('parked', { park: { question: null, reason: 'model_parked', bank_key: null, kind: null, ...(suppliedLabel ? { label_hint: suppliedLabel } : {}) } });
+        }
+        // Park only for a fact absent from all data: a field the resolver CAN fill is not parked; the model is
+        // told to answer it. A field it keeps parking on (a repeat for the same ref) still stops, so a loop ends.
+        const pctx = buildAnswerCtx();
+        const ppol = preResolvePolicy({ question: f.question, kind: f.kind, required: f.required, filled: f.filled }, { profile: sess.profile, bank: sess.bank, oneTime: pctx.oneTime });
+        const pMulti = f.kind === 'multiselect' && sess.profile.multiselectSearch === true;
+        if (ppol.action === 'resolve' && (FORM_KINDS.includes(f.kind) || pMulti)) {
+          const probeKind = f.kind === 'listbox' || pMulti;
+          const d = resolveFieldAnswer({ question: ppol.question, kind: probeKind ? 'text' : f.kind, required: f.required, options: f.options, probe: probeKind }, pctx);
+          const continues = (sess.parkContinues = sess.parkContinues ?? new Map());
+          const n = continues.get(f.ref) ?? 0;
+          if ((d.action === 'fill' || d.action === 'skip_optional' || d.action === 'leave') && n < 1) {
+            continues.set(f.ref, n + 1);
+            return { ok: true, result: 'continue', message: 'The server can fill this field. Call answer with this ref, then continue; do not park it.' };
+          }
         }
         return stop('parked', { park: { question: f.question, reason: 'model_parked', bank_key: null, kind: f.kind } });
       }

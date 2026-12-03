@@ -183,11 +183,16 @@ describe('auditForm', () => {
 });
 
 describe('sources and placeholders (C10)', () => {
-  test('sensitive labels need the learned tier, a recorded ranked fallback, or (pay only) the salary floor', () => {
+  test('sensitive labels need learned, alias, one_time, or (pay only) the salary floor; the source set is closed', () => {
     assert.equal(sourceAllowed({ source: 'contact' }, 'Are you authorized to work in the US?'), false);
     assert.equal(sourceAllowed({ source: 'learned' }, 'Are you authorized to work in the US?'), true);
-    assert.equal(sourceAllowed({ source: 'contact', fallback_used: true, bank_key: 'work_auth' }, 'Will you require sponsorship?'), true);
-    assert.equal(sourceAllowed({ source: 'contact', fallback_used: true }, 'Will you require sponsorship?'), false);
+    assert.equal(sourceAllowed({ source: 'alias' }, 'Are you authorized to work in the US?'), true);
+    assert.equal(sourceAllowed({ source: 'one_time' }, 'Are you authorized to work in the US?'), true);
+    assert.equal(sourceAllowed({ source: 'synonym' }, 'Are you authorized to work in the US?'), false);
+    assert.equal(sourceAllowed({ source: 'derived' }, 'Will you require sponsorship?'), false);
+    assert.equal(sourceAllowed({ source: 'synonym' }, 'City'), true);
+    assert.equal(sourceAllowed({ source: 'derived' }, 'Have you previously worked for Acme?'), true);
+    assert.equal(sourceAllowed({ source: 'made_up', fallback_used: true, bank_key: 'work_auth' }, 'City'), false);
     assert.equal(sourceAllowed({ source: 'salary_floor' }, 'Desired salary'), true);
     assert.equal(sourceAllowed({ source: 'salary_floor' }, 'Veteran status'), false);
     assert.equal(sourceAllowed({ source: 'default' }, 'Gender'), false);
