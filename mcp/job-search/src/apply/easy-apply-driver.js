@@ -79,6 +79,10 @@ function pageMain(req, G) {
     // anyContainer (Workday): the selector itself identifies the scope; anything but exactly one visible
     // match is no scope at all (no fields, no clicks).
     if (sc.anyContainer === true) return all.length === 1 ? all[0] : null;
+    // bodyFallback (company_site): one visible match is the scope, anything else is the page body.
+    const fb = G.pickBodyFallbackScope(sc, all.length);
+    if (fb === 'single') return all[0];
+    if (fb === 'body') return document.body;
     const classRe = toRe(sc.classPattern);
     const headerRe = toRe(sc.headerPattern);
     if (!classRe || !headerRe) return null;

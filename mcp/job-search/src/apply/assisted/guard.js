@@ -370,5 +370,18 @@ export function pickFingerprintMatch(entries, fp) {
   return -1;
 }
 
+/**
+ * Body-fallback scope choice (company_site): with scope.bodyFallback true, exactly one visible container match
+ * is the scope and anything else is the whole page body, so a page with visible inputs never has no scope.
+ * Null when the profile does not opt in (the caller keeps its own class/header or anyContainer path).
+ * @param {any} sc the profile's scope rules
+ * @param {number} matchCount visible containers matching sc.containerSelector
+ * @returns {'single'|'body'|null}
+ */
+export function pickBodyFallbackScope(sc, matchCount) {
+  if (!sc || typeof sc !== 'object' || sc.bodyFallback !== true) return null;
+  return matchCount === 1 ? 'single' : 'body';
+}
+
 /** The functions the driver injects into the page by source text (see the module doc comment). */
-export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, pickFingerprintMatch]);
+export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, pickFingerprintMatch, pickBodyFallbackScope]);

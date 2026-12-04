@@ -79,11 +79,15 @@ export function outcomeForStop(row, profile, pageUrl) {
   }
   if (entry && entry.kind === 'question') {
     const pk = fr.park && typeof fr.park === 'object' ? fr.park : {};
-    const label = typeof pk.question === 'string' && pk.question.trim() ? pk.question.trim().slice(0, 500) : `${ats} needs an answer (${String(pk.reason ?? 'unknown')}).`;
+    const qText = typeof pk.question === 'string' ? pk.question.trim().slice(0, 500) : '';
+    const hint = typeof pk.label_hint === 'string' ? pk.label_hint.trim().slice(0, 300) : '';
+    const label = qText || (hint ? `${ats} stopped: ${hint}` : `${ats} needs an answer (${String(pk.reason ?? 'unknown')}).`);
     return {
       outcome: 'needs_human', keepTab: false, trip: false, stopReason,
       pendingQuestion: {
-        kind: 'question', label, page_url: pageUrl, assisted_reason: pk.reason ?? stopReason,
+        // No question text: the stopped kind, never a question card with nothing to answer (easy-apply-flow.js).
+        kind: qText ? 'question' : 'assisted_stopped', label, page_url: pageUrl, assisted_reason: pk.reason ?? stopReason,
+        ...(hint ? { label_hint: hint } : {}),
         ...(typeof pk.bank_key === 'string' ? { suggestion: { key: pk.bank_key, value: null } } : {}),
         // Answer-fallback spec F4: a parked choice field's captured options (re-sanitized, F5).
         ...pendingOptionFields(pk, profile),
