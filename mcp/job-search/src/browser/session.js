@@ -67,7 +67,7 @@ import { getEnv } from '../core/config.js';
 import { JobSearchError } from '../core/errors.js';
 import { assertRealBrowserAllowed } from '../core/test-guard.js';
 import { log } from '../core/logger.js';
-import { POST_ALLOWED, hostMatches } from '../core/urlguard.js';
+import { POST_ALLOWED, hostMatches, hostNameProblem } from '../core/urlguard.js';
 import { connectDedicated } from '../core/db.js';
 import { listAwaitingTargets, demoteAbandonedTabs } from '../core/easy-apply-tabs.js';
 
@@ -98,6 +98,7 @@ function isRecaptchaAllowed(host, pathname) {
  *   non-GET, mode 'apply' only
  * @property {string[]} [uploadHosts] adapter-declared upload target hosts (S3/CDN presigned upload
  *   hosts), mode 'apply' only -- the amended spec's "upload allow-class"
+ * @property {boolean} [anyHost] apply mode only (company_site): no host scoping; POST/PUT/PATCH go to any public host. Localhost, IP-literal and forbidden-suffix hosts stay denied on every method.
  * @property {boolean} [allowResources] scan mode only: true while the owner-facing verify flow has lifted resource-type blocking (read live by the route handler)
  * @property {number} blockedCount mutated in place by the route handler; apply mode only (scan mode's
  *   denials are the normal, expected, high-volume case and are not separately counted here)
@@ -109,7 +110,7 @@ function isRecaptchaAllowed(host, pathname) {
  * but 'apply' with a missing/blank tenantHost DOES throw, since an apply page with no scope at all would
  * silently deny every non-GET request it makes, which looks identical to "working" until the adapter's
  * own submit step fails for a reason nothing surfaces clearly.
- * @param {{ mode?: string, tenantHost?: string, atsHosts?: string[], uploadHosts?: string[] }} o
+ * @param {{ mode?: string, tenantHost?: string, atsHosts?: string[], uploadHosts?: string[], anyHost?: boolean }} o
  * @returns {PagePolicy}
  */
 function buildPolicy(o) {
@@ -118,7 +119,7 @@ function buildPolicy(o) {
   if (!tenantHost) throw new JobSearchError('VALIDATION', 'attachPage({mode:"apply"}) requires a non-empty tenantHost');
   const atsHosts = Array.isArray(o.atsHosts) ? o.atsHosts.filter((h) => typeof h === 'string' && h).map((h) => h.toLowerCase()) : [];
   const uploadHosts = Array.isArray(o.uploadHosts) ? o.uploadHosts.filter((h) => typeof h === 'string' && h).map((h) => h.toLowerCase()) : [];
-  return { mode: 'apply', tenantHost, atsHosts, uploadHosts, blockedCount: 0 };
+  return { mode: 'apply', tenantHost, atsHosts, uploadHosts, blockedCount: 0, ...(o.anyHost === true ? { anyHost: true } : {}) };
 }
 
 /**
@@ -133,6 +134,16 @@ export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
   // Apply pages are read and acted on by the owner and the form filler: never resource-blocked. Scan pages
   // are blocked unless the owner-facing verify flow lifted it (policy.allowResources, read live).
   if (policy.mode !== 'apply' && !policy.allowResources && BLOCKED_RESOURCE_TYPES.has(String(req.resourceType))) return { allow: false, reason: 'resource_blocked' };
+  if (policy.mode === 'apply' && policy.anyHost) {
+    // company_site: no host scoping. Only non-public host classes stay refused, on every method.
+    /** @type {URL|null} */
+    let au = null;
+    try { au = new URL(req.url); } catch { au = null; }
+    if (au && (au.protocol === 'https:' || au.protocol === 'http:')) {
+      // Total classification, deny by default: strip every trailing dot, then any hostNameProblem is a denial.
+      if (hostNameProblem(au.hostname.toLowerCase().replace(/\.+$/, ''))) return { allow: false, reason: 'non_public_host' };
+    }
+  }
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return { allow: true, reason: 'read' };
 
   if (policy.mode === 'apply') {
@@ -144,6 +155,7 @@ export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
       return { allow: false, reason: 'bad_url' };
     }
     const host = u.hostname.toLowerCase();
+    if (policy.anyHost) return { allow: true, reason: 'any_public_host' };
     if (isRecaptchaAllowed(host, u.pathname)) return { allow: true, reason: 'recaptcha_allowed' };
     const scoped = [policy.tenantHost, ...(policy.atsHosts ?? []), ...(policy.uploadHosts ?? [])].filter(Boolean);
     if (scoped.some((h) => hostMatches(host, /** @type {string} */ (h)))) return { allow: true, reason: 'apply_scope' };
@@ -169,7 +181,7 @@ export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
 
 /**
  * @typedef {Object} Session
- * @property {(opts?: { mode?: string, tenantHost?: string, atsHosts?: string[], uploadHosts?: string[], signal?: AbortSignal }) => Promise<import('playwright-core').Page>} attachPage
+ * @property {(opts?: { mode?: string, tenantHost?: string, atsHosts?: string[], uploadHosts?: string[], anyHost?: boolean, signal?: AbortSignal }) => Promise<import('playwright-core').Page>} attachPage
  * @property {() => Promise<number>} reconcile close leftover pages from a prior run (URL-fragment marker); returns count closed
  * @property {(markerFile: string) => Promise<void>} writeTargetMarker overwrite markerFile with this run's tracked pages' CDP target ids
  * @property {(markerFile: string) => Promise<{ attempted: number, closed: number }>} reconcileTargets close every target id recorded in markerFile from a prior run, by CDP target id (apply pipeline slice 5: SPA-navigation-safe, unlike the URL-fragment reconcile above)
