@@ -40,6 +40,7 @@ import { errFields } from '../core/errors.js';
 import { classifyExclusion as defaultClassifyExclusion } from './exclusions.js';
 import { UNATTENDED_ATS } from './submit-gate.js';
 import { summarizeReroute } from './reroute.js';
+import { resumeDocDecision } from '../core/ready-resumes.js';
 
 /** classifyApproved's branches (closed). */
 export const DRIVER_BRANCHES = Object.freeze(['drive', 'park', 'easy_apply_path', 'reroute']);
@@ -52,6 +53,7 @@ const PARK_LABELS = Object.freeze({
   blocked_sibling_active: 'Another application for this same job is already approved or submitted. Nothing was submitted. Withdraw this one.',
   listing_closed: 'The listing has expired. Nothing was submitted. Withdraw this application.',
   missing_resume: 'No resume is linked to this approved application. Link one and re-approve.',
+  resume_review_not_pass: 'The linked resume failed its review, or is a generated resume with no passing review. Fix or replace it and re-approve.',
   ats_not_drivable: 'This application\'s ATS is not one the morning run submits through. Apply by hand or withdraw.',
   classify_error: 'The morning run could not check this application. Nothing was submitted. Review it.',
   worker_result_unknown: 'The morning run got an unrecognized result from the apply worker. Check the application before retrying.',
@@ -59,7 +61,7 @@ const PARK_LABELS = Object.freeze({
 
 /**
  * @param {{ ats_type: string, apply_easy_only: boolean|null, submitMarker: boolean, partialDraft: { marked: boolean, allowed: boolean },
- *   exclusionBranch: string, blockers: { blocked: boolean, blockedReason: string|null, siblingActive: boolean }, expired: boolean, resume_doc_id: number|null }} f
+ *   exclusionBranch: string, blockers: { blocked: boolean, blockedReason: string|null, siblingActive: boolean }, expired: boolean, resume_doc_id: number|null, resumeReviewBlocked?: boolean }} f
  * @param {{ atsAllow: string[] }} ctx
  * @returns {{ branch: 'drive'|'park'|'easy_apply_path'|'reroute', reason: string|null }}
  */
@@ -71,6 +73,7 @@ export function classifyApproved(f, ctx) {
   if (f.blockers.siblingActive) return { branch: 'park', reason: 'blocked_sibling_active' };
   if (f.expired) return { branch: 'park', reason: 'listing_closed' };
   if (!f.resume_doc_id) return { branch: 'park', reason: 'missing_resume' };
+  if (f.resumeReviewBlocked) return { branch: 'park', reason: 'resume_review_not_pass' };
   if (f.ats_type === 'linkedin_easy') {
     return f.apply_easy_only === false ? { branch: 'reroute', reason: null } : { branch: 'easy_apply_path', reason: null };
   }
@@ -324,6 +327,7 @@ export async function runApprovedDriver(deps) {
       ats_type: app.ats_type, apply_easy_only: l.apply_easy_only === null || l.apply_easy_only === undefined ? null : Boolean(l.apply_easy_only),
       submitMarker: await hasSubmitRequestSentEver(client, app.id), partialDraft: await partialDraftDriveStatus(client, app.id),
       exclusionBranch: excl.branch, blockers, expired: Boolean(l.expired_at), resume_doc_id: app.resume_doc_id ?? null,
+      resumeReviewBlocked: app.resume_doc_id ? (await resumeDocDecision(client, Number(app.resume_doc_id))).blocked : false,
     }, { atsAllow: Array.isArray(deps.freshConfig()?.autoApply?.atsAllow) ? deps.freshConfig().autoApply.atsAllow : [] });
   }
 }
