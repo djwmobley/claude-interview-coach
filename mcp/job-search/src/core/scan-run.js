@@ -1761,10 +1761,10 @@ async function executeRun(p) {
             if (isVerificationWall(verdict.reason) && !dryRun) {
               // Same mechanism as detail pages: pop the page, notify, wait for the owner to clear it.
               const waited = await verify.onBlocked(s.name, { url: ev.signals.url ?? null, reason: `blocked:${verdict.reason}` });
-              if (waited === 'cleared') {
-                // The clearance cookie is in the scan profile: the next query of this source fetches normally.
+              if (waited === 'cleared' && !ev.retried) {
+                // Same item continues: the scheduler re-fetches this query once with the clearance cookie.
                 log({ evt: 'list_verify_cleared', run_id: runId, source: s.name });
-                return { stopSource: false };
+                return { stopSource: false, retry: true };
               }
               log({ evt: 'list_verify_fallback', run_id: runId, source: s.name, reason: verdict.reason });
             }

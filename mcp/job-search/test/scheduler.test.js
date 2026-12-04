@@ -253,3 +253,52 @@ describe('scheduler: source_stats and unknown event kinds (Gmail intake addendum
     assert.match(warnings[0].message, /mystery/);
   });
 });
+
+describe('runSearch: a cleared wall re-fetches the same query once', () => {
+  /** @param {number} wallsBeforeOk how many searches wall on q2 before it serves listings */
+  function wallThenOk(wallsBeforeOk) {
+    let search = 0;
+    const adapter = defineAdapter({
+      name: 'fake', needsBrowser: false, dateOrdered: true, domains: ['fake.test'], pathPatterns: ['^/'], blindSpots: [],
+      async *search() {
+        search++;
+        for (const query of ['q1', 'q2']) {
+          if (query === 'q2' && search <= wallsBeforeOk) {
+            yield { kind: 'wall', query, pageIndex: 1, signals: { parsed: 0, challengeCloudflare: true } };
+            continue;
+          }
+          yield { kind: 'listing', query, pageIndex: 1, listing: rawListing({ source: 'fake', url: `https://fake.test/${query}`, title: `T-${query}`, company: 'C', postedAt: NOW.toISOString() }) };
+          yield { kind: 'batch', query, pageIndex: 1, parsed: 1 };
+        }
+      },
+    });
+    return { adapter };
+  }
+  const run = (/** @type {any} */ adapter, /** @type {any} */ onWall, /** @type {string[]} */ got) => runSearch(adapter, /** @type {any} */ ({}), /** @type {any} */ ({ signal: new AbortController().signal }), {
+    onListing: async (ev) => { got.push(ev.query); },
+    onWall,
+  }, { maxPages: 2, windowStart: WINDOW });
+
+  test('challenge, cleared, re-fetch returns listings: processed; the finished query is not processed twice', async () => {
+    const { adapter } = wallThenOk(1);
+    /** @type {string[]} */
+    const got = [];
+    /** @type {boolean[]} */
+    const flags = [];
+    const r = await run(adapter, async (/** @type {any} */ ev) => { flags.push(ev.retried); return { stopSource: false, retry: true }; }, got);
+    assert.deepEqual(got, ['q1', 'q2']);
+    assert.deepEqual(flags, [false]);
+    assert.equal(r.completed, true);
+  });
+
+  test('walls again after the re-fetch: onWall sees retried=true and the retry is not repeated', async () => {
+    const { adapter } = wallThenOk(5);
+    /** @type {string[]} */
+    const got = [];
+    /** @type {boolean[]} */
+    const flags = [];
+    await run(adapter, async (/** @type {any} */ ev) => { flags.push(ev.retried); return ev.retried ? { stopSource: true } : { stopSource: false, retry: true }; }, got);
+    assert.deepEqual(flags, [false, true]);
+    assert.deepEqual(got, ['q1']);
+  });
+});

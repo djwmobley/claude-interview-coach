@@ -42,7 +42,7 @@ export const STALE_LIMIT = 3;
  * @property {(ev: import('../adapters/base.js').ListingEvent) => Promise<void>} onListing
  * @property {(ev: import('../adapters/base.js').PageEvent) => Promise<void>} [onBatch]
  * @property {(ev: import('../adapters/base.js').WarningEvent) => Promise<void>} [onWarning]
- * @property {(ev: import('../adapters/base.js').WallEvent) => Promise<{ stopSource: boolean }>} [onWall]
+ * @property {(ev: import('../adapters/base.js').WallEvent & { retried?: boolean }) => Promise<{ stopSource: boolean, retry?: boolean }>} [onWall]
  * @property {(ev: { kind: 'source_stats', stats: any }) => Promise<void>} [onSourceStats] a source's own
  *   end-of-search counters (Gmail intake addendum: stats.gmail)
  * @property {(ev: { kind: 'mail_intake', rows: any[], rulesVersion: string }) => Promise<void>} [onMailIntake] the Gmail
@@ -69,7 +69,12 @@ export async function runSearch(adapter, profile, ctx, handlers, opts) {
   /** @type {ScheduleResult} */
   const result = { pages: 0, listings: 0, stale: 0, deepestPage: 0, completed: false, stoppedBy: null, queries, warnings: 0 };
 
-  const gen = adapter.search(profile, ctx);
+  let gen = adapter.search(profile, ctx);
+  // Wall retry (cleared human verification): the adapter is restarted ONCE and queries that already ran are
+  // fast-forwarded with stopQuery, so only the walled query is fetched again.
+  let retried = false;
+  /** @type {Set<string>} */
+  const skipQueries = new Set();
   /** @type {import('../adapters/base.js').Directive} */
   let directive = undefined;
   try {
@@ -79,6 +84,10 @@ export async function runSearch(adapter, profile, ctx, handlers, opts) {
       if (step.done) break;
       const ev = step.value;
       directive = undefined;
+      if (skipQueries.has(/** @type {any} */ (ev).query)) {
+        directive = { stopQuery: true };
+        continue;
+      }
       if (ev.kind === 'listing') {
         const q = state(ev.query);
         if (q.stoppedBy) {
@@ -113,7 +122,15 @@ export async function runSearch(adapter, profile, ctx, handlers, opts) {
       } else if (ev.kind === 'wall') {
         const q = state(ev.query);
         q.stoppedBy = 'wall';
-        const r = handlers.onWall ? await handlers.onWall(ev) : { stopSource: true };
+        const r = handlers.onWall ? await handlers.onWall({ ...ev, retried }) : { stopSource: true };
+        if (r.retry && !retried) {
+          retried = true;
+          for (const name of Object.keys(queries)) if (name !== ev.query && queries[name].pages > 0) skipQueries.add(name);
+          queries[ev.query] = { pages: 0, listings: 0, stale: 0, consecutiveStale: 0, stoppedBy: null };
+          await gen.return(undefined);
+          gen = adapter.search(profile, ctx);
+          continue;
+        }
         if (r.stopSource) {
           result.stoppedBy = 'wall';
           await gen.return(undefined);
