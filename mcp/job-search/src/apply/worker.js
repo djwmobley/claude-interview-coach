@@ -62,6 +62,9 @@ import { workdayStartGate, workdayAssistedConfig } from './assisted/gate.js';
 import { createAssistedRunner } from './assisted/runner.js';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { makePreludeHooks } from './prelude-hooks.js';
+import { gateApplyUrl } from './apply-target.js';
+import { makePageClassifier } from './page-classifier.js';
+import { applyMark } from '../tools/mark_jobs.js';
 import { resumeAfterReroute } from './reroute.js';
 
 /** A credential store read/write failure raised through ctx.credentials; the worker parks these in needs_human. */
@@ -244,6 +247,7 @@ function checkLinkedResume(outputRoot, relPath) {
  *   default). An adapter never touches env.GOOGLE_TOKEN_FILE or google.js directly.
  * @property {(o: { sentAfterMs: number }) => Promise<import('./gmail-verify.js').GreenhouseCodeResult>} [gmailCode]
  *   test seam: override ctx.gmailCode (findGreenhouseCode, the Greenhouse emailed security code lookup).
+ * @property {(input: any) => Promise<unknown>} [classifyPage] company_site page-step test seam: replaces the single-shot claude -p classifier (src/apply/page-classifier.js)
  * @property {(ms: number) => Promise<void>} [sleep] apply pipeline slice 6 test seam: ctx.sleep, used by an
  *   adapter's own bounded poll loop (e.g. Workday's verify-email wait). Real `setTimeout` by default.
  * @property {import('./easy-apply-flow.js').EasyApplyDeps} [easyApply] assisted LinkedIn Easy Apply seams
@@ -489,6 +493,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
         ttlMs, breakerHours: wdCfg.breakerHours,
         prelude: () => runPrelude({
           client, app, controller, adapter: adapters[app.ats_type], outputRoot, bank, env, config, connectSession, progress, log, lookup: deps.lookup, targetMarkerFile, credentials, gmailVerify, sleep,
+          classifyPage: deps.classifyPage,
           ...makePreludeHooks({
             client, applicationId, config, log, sleep, exclusionConfig, freshConfig: loadFreshConfig,
             verify: deps.verify, reroute: deps.reroute, rerouteBudget: deps.rerouteBudget,
@@ -614,6 +619,16 @@ export async function runApplyWorker(applicationId, deps = {}) {
         log({ evt: 'apply_rerouted_resumed', application_id: applicationId, resumed: rr.resumed, reason: rr.reason });
         if (rr.resumed) return { ok: true, status: 'approved' };
       }
+      if (result.pendingQuestion?.kind === 'job_closed') {
+        // company_site page step: the model said closed but the scripted check did not agree. The application
+        // leaves the queue (withdrawn, same terminal state as posting_closed); the listing is left alone.
+        const w = await withdrawApplication(client, applicationId, { actor: 'apply', note: 'job_closed (unconfirmed by the page text)' });
+        if (w.outcome !== 'refused') {
+          log({ evt: 'apply_job_closed', application_id: applicationId, listing_id: app.listing_id });
+          progress({ applicationId, message: 'withdrawn' });
+          return { ok: true, status: 'withdrawn' };
+        }
+      }
       if (result.pendingQuestion?.kind === 'posting_closed') {
         // The posting is gone: nothing a human can finish. Park first (above), then withdraw (its own
         // transaction, so the three steps run in order rather than nested: withTransaction does not
@@ -622,6 +637,14 @@ export async function runApplyWorker(applicationId, deps = {}) {
         const w = await withdrawApplication(client, applicationId, { actor: 'apply', note: 'posting_closed' });
         if (w.outcome !== 'refused') {
           await client.query('UPDATE ic_job_listings SET expired_at = coalesce(expired_at, now()) WHERE id = $1', [app.listing_id]);
+          if (result.pendingQuestion.listing_dead === true) {
+            // company_site page step: model and scripted check agreed, so the listing is dead (with a note).
+            try {
+              await withTransaction(client, (c) => applyMark(c, { id: app.listing_id, status: 'dead', statusNote: 'posting closed (careers page says so; no Apply control)' }, { now: new Date(), explicit: true, actor: 'apply' }));
+            } catch (err) {
+              log({ evt: 'apply_listing_dead_failed', application_id: applicationId, listing_id: app.listing_id, ...errFields(err) });
+            }
+          }
           log({ evt: 'apply_posting_closed', application_id: applicationId, listing_id: app.listing_id });
           progress({ applicationId, message: 'withdrawn' });
           return { ok: true, status: 'withdrawn' };
@@ -823,7 +846,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
    * verification; there is no submit hook in its ctx), assert exactly one page, and hand back the tab's
    * target id with a release(keepTab) that unroutes-and-leaves-open or closes. The route policy stays
    * active until release.
-   * @param {{ client: import('pg').Client, app: any, controller: AbortController, adapter: any, outputRoot: string, bank: import('./answers.js').AnswerBank, env: any, config: any, connectSession: typeof defaultConnectSession, progress: (f: any) => void, log: (f: any) => void, lookup?: import('../core/urlguard.js').Lookup, targetMarkerFile?: string, credentials: WorkerDeps['credentials'], gmailVerify: WorkerDeps['gmailVerify'], sleep: WorkerDeps['sleep'] }} p
+   * @param {{ client: import('pg').Client, app: any, controller: AbortController, adapter: any, outputRoot: string, bank: import('./answers.js').AnswerBank, env: any, config: any, connectSession: typeof defaultConnectSession, progress: (f: any) => void, log: (f: any) => void, lookup?: import('../core/urlguard.js').Lookup, targetMarkerFile?: string, credentials: WorkerDeps['credentials'], gmailVerify: WorkerDeps['gmailVerify'], sleep: WorkerDeps['sleep'], classifyPage?: (input: any) => Promise<unknown> }} p
    * @returns {Promise<import('./assisted/handoff.js').PreludeResult>}
    */
   async function runPrelude(p) {
@@ -866,7 +889,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
     session = await connectSess({ cdpUrl: e.SCAN_CDP_URL });
     if (p.targetMarkerFile) await session.reconcileTargets(p.targetMarkerFile);
     await session.reconcile();
-    const page = await session.attachPage({
+    let page = await session.attachPage({
       mode: 'apply', tenantHost, atsHosts: hostsForAts(app.ats_type), uploadHosts: adapter.uploadHosts ?? [], anyHost: app.ats_type === 'company_site', signal: controller.signal,
     });
     // A8: the marker lists this tab BEFORE any lease is issued.
@@ -878,10 +901,21 @@ export async function runApplyWorker(applicationId, deps = {}) {
     const guarded = gt.guarded;
     await page.goto(guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
 
-    const cap = makeApplyCapability(page, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot, policyFor: (/** @type {any} */ pg) => session?.policyFor(pg) });
+    const capFor = (/** @type {any} */ pg) => makeApplyCapability(pg, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot, policyFor: (/** @type {any} */ pg2) => session?.policyFor(pg2) });
+    const cap = capFor(page);
     // Kept for the worker's own scripted post-finish submit step (workdaySubmitStep), never handed to
     // prepare() or to the model.
     preludeCap = cap;
+    // company_site page step: the model classifier (injected in tests) and the listing it is told about.
+    const classifyPage = app.ats_type === 'company_site' ? (p.classifyPage ?? makePageClassifier({ env: e, signal: controller.signal })) : undefined;
+    /** @type {{ title: string|null, company: string|null }} */
+    let listing = { title: null, company: null };
+    if (classifyPage) {
+      try {
+        const lr = await c.query('SELECT title, company FROM ic_job_listings WHERE id = $1', [app.listing_id]);
+        if (lr.rows[0]) listing = { title: lr.rows[0].title ?? null, company: lr.rows[0].company ?? null };
+      } catch { /* the classifier works without the listing names */ }
+    }
     const b = p.bank;
     // A15: no submit hook here; prepare() has no path to a submit control.
     const ctx = {
@@ -917,12 +951,30 @@ export async function runApplyWorker(applicationId, deps = {}) {
       },
       verify: p.verify ?? null,
       reroute: p.reroute ?? null,
+      classifyPage,
+      listing,
+      // A click that opened a new tab: take it only when its URL passes the gate (the opener tab is then
+      // closed so the one-tab check below holds); otherwise the adapter parks.
+      takePopup: async () => {
+        const extra = typeof session.otherPages === 'function' ? session.otherPages(page) : [];
+        if (extra.length === 0) return null;
+        const popup = extra[0];
+        try { await popup.waitForLoadState('domcontentloaded', { timeout: 5000 }); } catch { /* read it as it stands */ }
+        const g = gateApplyUrl(popup.url(), { allowChase: false });
+        if (extra.length > 1 || g.verdict !== 'target') return { park: true };
+        const old = page;
+        page = popup;
+        const newCap = capFor(popup);
+        preludeCap = newCap;
+        try { await old.close(); } catch { /* a closed opener is what we want */ }
+        return { cap: newCap };
+      },
     };
     const prep = await adapter.prepare(cap, ctx);
     if (!prep || prep.outcome !== 'ok') {
       // Best-effort evidence for the dashboard card: the page is still open here (release closes it later).
       // Same outputRoot as the dashboard's screenshot route (repoRoot()/output).
-      try { await cap.screenshot(); } catch { /* a missing screenshot never changes the park */ }
+      try { await (preludeCap ?? cap).screenshot(); } catch { /* a missing screenshot never changes the park */ }
       return fail(prep && prep.pendingQuestion ? prep.pendingQuestion : { kind: 'unrecognized_page', label: 'The scripted Workday entry did not finish.', page_url: app.apply_url });
     }
     // A12: exactly one page after prepare (a popup or a second tab means the model could act elsewhere).

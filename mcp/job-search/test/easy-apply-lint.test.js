@@ -42,6 +42,9 @@ const FLOW_FILES = [
   path.join('apply', 'easy-apply-morning.js'),
   path.join('apply', 'adapters', 'linkedin-easy.js'),
   path.join('apply', 'worker.js'),
+  path.join('apply', 'company-site-page.js'),
+  path.join('apply', 'page-classifier.js'),
+  path.join('apply', 'adapters', 'company-site.js'),
   path.join('tools', 'easy_apply.js'),
   // Assisted apply modules (PR #80 reviewer note; assisted Workday PR-2). assisted/driver.js only
   // re-exports the driver and is listed too: it must never grow page actions of its own.

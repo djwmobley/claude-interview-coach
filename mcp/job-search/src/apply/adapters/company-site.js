@@ -19,6 +19,8 @@ import { gateApplyUrl } from '../apply-target.js';
 import { normalizeTargetKey } from '../../core/ready-link.js';
 import { detectCaptcha, captchaPark } from '../captcha.js';
 import { COMPANY_SITE_FORM_SELECTOR } from '../assisted/profiles/company-site.js';
+import { MAX_PAGE_STEPS, refuseControl, scriptedClosedAgrees } from '../company-site-page.js';
+import { PAGE_TEXT_LIMIT, validatePageClass } from '../page-classifier.js';
 
 /** Hosts that are identity providers: a landing here is a sign-in wall, never a form to fill. */
 export const IDP_HOST_SUFFIXES = Object.freeze([
@@ -108,11 +110,14 @@ function park(ctx, kind, label, extra = {}) {
 }
 
 /**
+ * The landing checks (steps 1-2): captcha and verification wall, URL gate, known-ATS reroute, other tabs,
+ * login, already applied, existing application, and (only when no page classifier is injected) the talent
+ * community hint park. Run on the first landing and again after every page-step click.
  * @param {import('../apply-capability.js').ApplyCapability} cap
  * @param {any} ctx
- * @returns {Promise<{ outcome: 'ok', landedUrl: string } | { outcome: 'needs_human', pendingQuestion: any }>}
+ * @returns {Promise<{ outcome: 'needs_human', pendingQuestion: any } | { state: any, landedHost: string|null }>}
  */
-async function prepare(cap, ctx) {
+async function landingChecks(cap, ctx) {
   /** Read the landed page; a verification wall pops and waits through the shared coordinator (one retry). */
   const read = async () => /** @type {any} */ (await cap.pageState());
   let state = await read();
@@ -156,20 +161,105 @@ async function prepare(cap, ctx) {
     if (key && keys.has(key)) return park(ctx, 'unrecognized_page', 'Another application already targets this same careers page; nothing is filled.', { assisted_reason: 'existing_application' });
   }
 
-  if (isTalentCommunityPage(state)) return park(ctx, 'unrecognized_page', 'This is a talent community, general application, job alert, or newsletter signup, not a job application; nothing is filled.', { assisted_reason: 'talent_community' });
+  // With a page classifier the hint goes to the model (a nav button or header must not park a page that also
+  // has an Apply control); without one this is today's scripted park.
+  if (typeof ctx.classifyPage !== 'function' && isTalentCommunityPage(state)) return park(ctx, 'unrecognized_page', TALENT_LABEL, { assisted_reason: 'talent_community' });
+  return { state, landedHost: landedHost ?? null };
+}
 
-  // 3. The one application form.
+const TALENT_LABEL = 'This is a talent community, general application, job alert, or newsletter signup, not a job application; nothing is filled.';
+
+/**
+ * Step 3: the one application form.
+ * @param {import('../apply-capability.js').ApplyCapability} cap
+ */
+async function pickForm(cap) {
   const formEls = /** @type {any[]} */ (await cap.waitFor('form', { all: true, state: 'visible', timeoutMs: 15000 }));
   const fileFormEls = /** @type {any[]} */ (await cap.waitFor(COMPANY_SITE_FORM_SELECTOR, { all: true, state: 'visible', timeoutMs: 1000 }));
   const fileTexts = new Set((fileFormEls || []).map((f) => `${f.id || ''}|${f.text}`));
   const forms = (formEls || []).map((f) => ({ id: f.id || null, text: String(f.text || ''), hasFile: fileTexts.has(`${f.id || ''}|${f.text}`) }));
-  const picked = selectApplicationForm(forms);
-  if (!picked.ok) return park(ctx, 'unrecognized_page', picked.reason === 'no_form' ? 'No application form was found on the page; apply by hand.' : 'More than one form could be the application; apply by hand.', { assisted_reason: picked.reason });
-  // The profile scope is "the form with a file input"; a chosen form without one has no resume upload to verify.
-  if (!picked.form.hasFile || fileFormEls.length !== 1) return park(ctx, 'unrecognized_page', 'The application form has no single resume upload control; apply by hand.', { assisted_reason: 'no_resume_upload' });
+  return { picked: selectApplicationForm(forms), fileFormEls };
+}
 
-  if (landedHost && typeof ctx.rescope === 'function') ctx.rescope(landedHost);
-  return { outcome: 'ok', landedUrl: state.url };
+/**
+ * @param {import('../apply-capability.js').ApplyCapability} cap0
+ * @param {any} ctx
+ * @returns {Promise<{ outcome: 'ok', landedUrl: string } | { outcome: 'needs_human', pendingQuestion: any }>}
+ */
+async function prepare(cap0, ctx) {
+  let cap = cap0;
+  /** @type {Array<{ step: number, class: string, idx: number|null, reason: string, control?: string }>} */
+  const trail = [];
+  let clicks = 0;
+  for (;;) {
+    const lc = await landingChecks(cap, ctx);
+    if ('outcome' in lc) return lc;
+    const { state, landedHost } = lc;
+    const { picked, fileFormEls } = await pickForm(cap);
+    if (picked.ok) {
+      // The profile scope is "the form with a file input"; a chosen form without one has no resume upload to verify.
+      if (!picked.form.hasFile || fileFormEls.length !== 1) return park(ctx, 'unrecognized_page', 'The application form has no single resume upload control; apply by hand.', { assisted_reason: 'no_resume_upload', ...(trail.length ? { page_steps: trail } : {}) });
+      if (landedHost && typeof ctx.rescope === 'function') ctx.rescope(landedHost);
+      return { outcome: 'ok', landedUrl: state.url };
+    }
+    const trailExtra = trail.length ? { page_steps: trail } : {};
+    // Today's park: the pick found no form (or a tie) and the model cannot help.
+    const plain = () => (picked.reason === 'no_form' && isTalentCommunityPage(state)
+      ? park(ctx, 'unrecognized_page', TALENT_LABEL, { assisted_reason: 'talent_community', ...trailExtra })
+      : park(ctx, 'unrecognized_page', picked.reason === 'no_form' ? 'No application form was found on the page; apply by hand.' : 'More than one form could be the application; apply by hand.', { assisted_reason: picked.reason, ...trailExtra }));
+    if (picked.reason !== 'no_form' || typeof ctx.classifyPage !== 'function') return plain();
+    if (clicks >= MAX_PAGE_STEPS) return park(ctx, 'unrecognized_page', `No application form was found after ${MAX_PAGE_STEPS} page steps; apply by hand.`, { assisted_reason: 'no_form', ...trailExtra });
+
+    /** @type {{ nonce: string, controls: Array<{ idx: number, role: string, name: string, host: string, labels?: string[] }> }} */
+    let listed;
+    /** @type {{ class: string, idx: number|null, reason: string }} */
+    let cls;
+    try {
+      listed = await cap.listControls();
+      cls = validatePageClass(await ctx.classifyPage({
+        title: String(state.title ?? ''),
+        host: landedHost,
+        text: String(state.text ?? '').slice(0, PAGE_TEXT_LIMIT),
+        controls: listed.controls.map((c) => ({ idx: c.idx, role: c.role, name: c.name, host: c.host })),
+        listing: ctx.listing ?? { title: null, company: null },
+        talentHint: isTalentCommunityPage(state),
+      }), listed.controls);
+    } catch (err) {
+      if (cap.signal && cap.signal.aborted) throw err;
+      return plain();
+    }
+    trail.push({ step: trail.length + 1, class: cls.class, idx: cls.idx, reason: cls.reason });
+    const modelNote = { page_class: cls.class, model_reason: cls.reason, page_steps: trail };
+
+    if (cls.class === 'closed_posting') {
+      const agree = scriptedClosedAgrees({ text: state.text, controls: listed.controls });
+      return agree
+        ? { outcome: 'needs_human', pendingQuestion: { kind: 'posting_closed', label: 'The posting is closed (the page says so and offers no way to apply). The application was withdrawn and the listing marked dead.', page_url: ctx.applyUrl ?? null, assisted_reason: 'closed_posting', listing_dead: true, ...modelNote } }
+        : { outcome: 'needs_human', pendingQuestion: { kind: 'job_closed', label: 'The page looks closed to the model, but the page text or an Apply control does not confirm it. The application was withdrawn; the listing was left alone.', page_url: ctx.applyUrl ?? null, assisted_reason: 'closed_unconfirmed', ...modelNote } };
+    }
+    if (cls.class !== 'job_page_with_apply') {
+      return park(ctx, 'unrecognized_page', `The page was classified ${cls.class}: ${cls.reason || 'no reason given'}. Nothing is filled; apply by hand.`, { assisted_reason: cls.class, ...modelNote });
+    }
+
+    const control = listed.controls.find((c) => c.idx === cls.idx);
+    if (!control) return park(ctx, 'unrecognized_page', 'The Apply control could not be found again; apply by hand.', { assisted_reason: 'no_form', ...modelNote });
+    trail[trail.length - 1].control = control.name;
+    if (refuseControl([control.name, ...(control.labels ?? [])])) {
+      return park(ctx, 'unrecognized_page', `The control "${String(control.name).slice(0, 80)}" looks like a submit control; it was not clicked. Apply by hand.`, { assisted_reason: 'click_refused', ...modelNote });
+    }
+    const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${control.idx}"]`);
+    if (!r.clicked) return park(ctx, 'unrecognized_page', 'The Apply control could not be clicked; apply by hand.', { assisted_reason: 'no_form', ...modelNote });
+    clicks += 1;
+    if (typeof cap.settle === 'function') await cap.settle(5000);
+    if (typeof ctx.takePopup === 'function') {
+      const pop = await ctx.takePopup();
+      if (pop && pop.park) return park(ctx, 'unrecognized_page', 'The Apply control opened a new tab that is not an allowed employer page; apply by hand.', { assisted_reason: 'popup_not_allowed', ...modelNote });
+      if (pop && pop.cap) {
+        cap = pop.cap;
+        if (typeof cap.settle === 'function') await cap.settle(5000);
+      }
+    }
+  }
 }
 
 export const companySite = {

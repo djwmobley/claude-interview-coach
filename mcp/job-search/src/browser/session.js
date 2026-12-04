@@ -190,6 +190,7 @@ export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
  * @property {() => Promise<{ ok: boolean, failed: number }>} detachLeaveOpen unroute and forget every tracked page WITHOUT closing it, then disconnect; when any unroute fails, nothing is forgotten (ok false) so closeAll() can still close them
  * @property {(page: import('playwright-core').Page) => Promise<string|null>} targetIdOf the CDP target id of a page (cached from arming, else looked up), or null
  * @property {() => number} openPages
+ * @property {(page: import('playwright-core').Page) => Array<import('playwright-core').Page>} otherPages every other tracked page (a click's popup)
  * @property {(page: import('playwright-core').Page) => PagePolicy|undefined} policyFor test/worker seam: read back a tracked page's policy (e.g. blockedCount)
  */
 
@@ -626,6 +627,9 @@ export async function connectSession(opts = {}) {
     },
     openPages() {
       return pages.size;
+    },
+    otherPages(page) {
+      return [...pages.keys()].filter((p) => p !== page);
     },
     policyFor(page) {
       return pages.get(page);

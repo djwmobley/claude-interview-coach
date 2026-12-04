@@ -66,6 +66,11 @@ import { makeRenderControls } from '../browser/verify-render.js';
  * @property {(selector: string, opts?: { names?: readonly string[]|null }) => Promise<{ clicked: boolean, count: number }>} clickSingle
  *   clicks ONLY when exactly one visible, enabled element matches `selector` (and, when `names` is given,
  *   has a normalized accessible name in that set); otherwise clicks nothing and reports the count.
+ * @property {() => Promise<{ nonce: string, controls: Array<{ idx: number, role: string, name: string, host: string, labels: string[] }> }>} listControls
+ *   READ-ONLY list of the visible, enabled links and buttons (at most 80), each tagged in the page with
+ *   `data-jobsearch-ctl="<nonce>:<idx>"` so a later clickSingle by that selector cannot drift to another element.
+ *   `labels` are the raw name sources (text, aria-label, labelledby text, value, title) for the caller's refuse rule.
+ * @property {(ms?: number) => Promise<void>} settle wait for networkidle, at most `ms` (default 5000); never throws
  * @property {AbortSignal} signal
  * @property {(block: boolean) => Promise<void>} setResourceBlock lift or restore resource-type blocking on this page's policy
  * @property {() => Promise<{ reloaded: boolean, reason?: string }>} reload reload once (GET-reached pages without a styled widget only)
@@ -227,6 +232,40 @@ const PAGE_STATE_FN = (_root, req) => {
 };
 
 /**
+ * In-page half of listControls(): enumerate the visible, enabled links and buttons and tag each with the
+ * caller's nonce plus its index. Reads and tags only. Self-contained.
+ * @param {Element} _root unused (run through page.$eval('html', ...))
+ * @param {{ nonce: string, max: number }} req
+ */
+const LIST_CONTROLS_FN = (_root, req) => {
+  const clip = (/** @type {unknown} */ s, /** @type {number} */ n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const isVisible = (/** @type {Element} */ el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return false;
+    return !el.closest('[hidden], [aria-hidden="true"]');
+  };
+  for (const el of Array.from(document.querySelectorAll('[data-jobsearch-ctl]'))) el.removeAttribute('data-jobsearch-ctl');
+  const els = Array.from(document.querySelectorAll('a[href], button, [role="button"], [role="link"], input[type="button"], input[type="submit"], input[type="image"]'))
+    .filter((el) => isVisible(el) && !(/** @type {any} */ (el).disabled) && el.getAttribute('aria-disabled') !== 'true')
+    .slice(0, req.max);
+  return els.map((el, idx) => {
+    const anyEl = /** @type {any} */ (el);
+    el.setAttribute('data-jobsearch-ctl', `${req.nonce}:${idx}`);
+    const tag = el.tagName.toLowerCase();
+    const lb = el.getAttribute('aria-labelledby');
+    const lbText = lb ? lb.split(/\s+/).map((id) => { const t = document.getElementById(id); return t ? t.textContent : ''; }).join(' ') : '';
+    const labels = [clip(anyEl.innerText || el.textContent, 200), clip(el.getAttribute('aria-label'), 200), clip(lbText, 200), clip(anyEl.value, 200), clip(el.getAttribute('title'), 200)].filter((s) => s);
+    let host = '';
+    if (tag === 'a') {
+      try { host = new URL(anyEl.href).hostname.toLowerCase(); } catch { host = ''; }
+    }
+    return { idx, role: el.getAttribute('role') || (tag === 'a' ? 'link' : 'button'), name: labels[0] || '', host, labels };
+  });
+};
+
+/**
  * A child frame's visible text, kept apart from the main frame's (an iframe-only confirmation never
  * counts). Self-contained.
  * @param {Element} body
@@ -376,6 +415,20 @@ export function makeApplyCapability(page, opts) {
         frames.push({ url: f.url(), text });
       }
       return { ...main, url: page.url(), frames };
+    },
+    async listControls() {
+      checkAbort();
+      const nonce = crypto.randomBytes(12).toString('hex');
+      const controls = await page.$eval('html', LIST_CONTROLS_FN, { nonce, max: 80 });
+      return { nonce, controls: Array.isArray(controls) ? controls : [] };
+    },
+    async settle(ms = 5000) {
+      checkAbort();
+      try {
+        await page.waitForLoadState('networkidle', { timeout: ms });
+      } catch {
+        /* a page that never goes idle is read as it stands */
+      }
     },
     async clickSingle(selector, o = {}) {
       checkAbort();

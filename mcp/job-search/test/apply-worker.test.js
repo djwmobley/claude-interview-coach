@@ -242,6 +242,19 @@ describe('runApplyWorker: totality', () => {
     assert.equal(new Date(listing.rows[0].expired_at).toISOString(), '2020-01-01T00:00:00.000Z');
   });
 
+  test('company_site page step: posting_closed with listing_dead withdraws the application and marks the listing dead; job_closed withdraws and leaves the listing alone', async () => {
+    for (const [kind, dead] of [['posting_closed', true], ['job_closed', false]]) {
+      const id = await seedApprovedApplication();
+      const row0 = await getApplication(verifyClient, id);
+      const before = (await verifyClient.query('SELECT status FROM ic_job_listings WHERE id = $1', [row0.listing_id])).rows[0].status;
+      const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'needs_human', pendingQuestion: { kind, label: 'closed', page_url: null, ...(dead ? { listing_dead: true } : {}) } }; } } };
+      const result = await runApplyWorker(id, baseDeps({ adapters: fakeAdapters }));
+      assert.equal(result.status, 'withdrawn');
+      const listing = (await verifyClient.query('SELECT status FROM ic_job_listings WHERE id = $1', [row0.listing_id])).rows[0];
+      assert.equal(listing.status, dead ? 'dead' : before, kind);
+    }
+  });
+
   test('an adapter reporting submitted transitions through markSubmitted (listing status flips to applied)', async () => {
     const id = await seedApprovedApplication();
     const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'submitted', confirmationRef: 'conf-123' }; } } };

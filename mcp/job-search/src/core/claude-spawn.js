@@ -51,7 +51,7 @@ const SKILL_READS = Object.freeze(['Read(./data/**)', 'Read(./memory/**)', 'Read
  * @typedef {{ name: string, allowed: readonly string[], mcpTools: readonly string[] }} SpawnProfile
  */
 
-/** @type {Readonly<Record<'write-resume'|'review-cv'|'triage'|'target-draft'|'target-review'|'mail-score'|'push-ping', SpawnProfile>>} */
+/** @type {Readonly<Record<'write-resume'|'review-cv'|'triage'|'target-draft'|'target-review'|'mail-score'|'page-classify'|'push-ping', SpawnProfile>>} */
 export const SPAWN_PROFILES = Object.freeze({
   'write-resume': Object.freeze({
     name: 'write-resume',
@@ -73,6 +73,9 @@ export const SPAWN_PROFILES = Object.freeze({
   'mail-score': Object.freeze({ name: 'mail-score', mcpTools: Object.freeze([]), allowed: Object.freeze([]) }),
   // Indeed park ping: the prompt is fixed text we wrote (no untrusted content). The one tool it may use is
   // PushNotification, plus ToolSearch so a deferred tool can be loaded.
+  // company_site page classification (src/apply/page-classifier.js): careers-page text in, a schema-constrained
+  // class out. The page text is untrusted, so no tool of any kind.
+  'page-classify': Object.freeze({ name: 'page-classify', mcpTools: Object.freeze([]), allowed: Object.freeze([]) }),
   'push-ping': Object.freeze({ name: 'push-ping', mcpTools: Object.freeze([]), allowed: Object.freeze(['PushNotification', 'ToolSearch']) }),
   'review-cv': Object.freeze({
     name: 'review-cv',
