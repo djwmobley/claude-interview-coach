@@ -46,6 +46,7 @@ import { checkResumeFile } from '../core/resume-content-gate.js';
 import { hostsForAts, greenhouseEmbedUrl } from './ats-detect.js';
 import { parseAnswerBank, matchQuestion } from './answers.js';
 import { buildRegistry, guardUrl } from '../core/urlguard.js';
+import { guardApplyTarget } from './company-site-guard.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
 import { makeApplyCapability } from './apply-capability.js';
 import { ADAPTERS } from './adapters/index.js';
@@ -709,7 +710,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
     if (p.targetMarkerFile) await session.reconcileTargets(p.targetMarkerFile);
     await session.reconcile();
     const page = await session.attachPage({
-      mode: 'apply', tenantHost, atsHosts: hostsForAts(app.ats_type), uploadHosts: adapter.uploadHosts ?? [], signal: controller.signal,
+      mode: 'apply', tenantHost, atsHosts: hostsForAts(app.ats_type), uploadHosts: adapter.uploadHosts ?? [], anyHost: app.ats_type === 'company_site', signal: controller.signal,
     });
     if (p.targetMarkerFile) await session.writeTargetMarker(p.targetMarkerFile);
 
@@ -719,7 +720,9 @@ export async function runApplyWorker(applicationId, deps = {}) {
     // top-level embed form built from the apply target's own tenant and job id instead (null = unchanged).
     // The guard runs on the apply target itself (the registry's path patterns do not list /embed/job_app);
     // the embed URL is derived from that guarded URL and is always on the same fixed host.
-    const guarded = await guardUrl(app.apply_url, registry, { source: navSource, lookup: p.lookup });
+    const gt = await guardApplyTarget(app, registry, { source: navSource, lookup: p.lookup });
+    if ('parked' in gt) return gt.parked;
+    const guarded = gt.guarded;
     const embedUrl = app.ats_type === 'greenhouse' ? greenhouseEmbedUrl(guarded.url.toString()) : null;
     await page.goto(embedUrl ?? guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
 
