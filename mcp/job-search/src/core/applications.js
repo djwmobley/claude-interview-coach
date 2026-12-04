@@ -1539,7 +1539,8 @@ export async function checkApplicationBlockers(client, application, opts = {}) {
  * own and break the "same transaction" requirement for the hash writes.
  * @param {import('pg').ClientBase} client
  * @param {number} id
- * @param {{ outputRoot: string, actor?: string, note?: string|null, exclusionConfig?: import('../apply/exclusions.js').ExclusionConfig, configDir?: string, refuseIfPartialDraft?: boolean }} opts
+ * @param {{ outputRoot: string, actor?: string, note?: string|null, exclusionConfig?: import('../apply/exclusions.js').ExclusionConfig, configDir?: string, refuseIfPartialDraft?: boolean, reviewGate?: () => boolean }} opts
+ *   `reviewGate`: when given and it returns false, approve() throws details.reason 'review_parked' only AFTER every other refusal passed (partial draft, blockers, sibling, stale resume), so existing refusals keep precedence.
  *   `exclusionConfig`/`configDir` are a test seam only (mirrors createApplication's own `floors` param) --
  *   production callers never set them, letting checkApplicationBlockers load config/apply-exclusions.json
  *   fresh from disk as usual.
@@ -1586,6 +1587,9 @@ export async function approve(client, id, opts) {
         hint: 'regenerate the resume from the current data, then approve',
         details: { application_id: id, rel_path: resumeResolved.relPath, missing: contentVerdict.missing.join('; ').slice(0, 300) },
       });
+    }
+    if (opts.reviewGate && !opts.reviewGate()) {
+      throw new JobSearchError('VALIDATION', `approve() parked: application ${id} has no review PASS`, { details: { application_id: id, reason: 'review_parked' } });
     }
     const resumeHash = hashOutputFile(opts.outputRoot, resumeDoc.rows[0].rel_path);
     let coverletterHash = null;
