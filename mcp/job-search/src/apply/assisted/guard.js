@@ -315,6 +315,35 @@ export function stepBarProgress(input) {
 }
 
 /**
+ * Textual step indicator (company_site): the only positive not-last-step signal for a profile with
+ * progress.mode 'stepText'. Reads "step N of M" out of the page text. Total, rule-free:
+ *   - no match, or matches that disagree on N or M (a second, unrelated "step 1 of 4"), -> [];
+ *   - M below 2, N below 1, or N at or above M (the last step) -> [];
+ *   - otherwise one value strictly below 100.
+ * A bare progress bar or a percentage never reaches here, so it never qualifies.
+ * @param {string[]} texts
+ * @returns {number[]}
+ */
+export function stepTextProgress(texts) {
+  const list = Array.isArray(texts) ? texts : [];
+  /** @type {string[]} */
+  const seen = [];
+  for (const t of list) {
+    if (typeof t !== 'string') continue;
+    const re = /\bstep\s+(\d{1,3})\s+of\s+(\d{1,3})\b/gi;
+    let m;
+    while ((m = re.exec(t.normalize('NFKC'))) !== null) {
+      const k = `${Number(m[1])}/${Number(m[2])}`;
+      if (!seen.includes(k)) seen.push(k);
+    }
+  }
+  if (seen.length !== 1) return [];
+  const [n, total] = seen[0].split('/').map(Number);
+  if (!(total >= 2) || !(n >= 1) || n >= total) return [];
+  return [Math.floor((n * 100) / total)];
+}
+
+/**
  * Fingerprint fallback for the value-setting ops ONLY (fill_text, select, radio, checkbox). Called when the
  * element at the ref's index lacks the ref's fingerprint (hidden controls come and go between snapshots and
  * shift positional indexes). `entries` is the scope list in order: { fp, visible }. Exactly one entry with
@@ -342,4 +371,4 @@ export function pickFingerprintMatch(entries, fp) {
 }
 
 /** The functions the driver injects into the page by source text (see the module doc comment). */
-export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, pickFingerprintMatch]);
+export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, pickFingerprintMatch]);

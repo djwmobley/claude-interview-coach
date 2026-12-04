@@ -60,6 +60,8 @@ import { runAssistedHandoff } from './assisted/handoff.js';
 import { workdayStartGate, workdayAssistedConfig } from './assisted/gate.js';
 import { createAssistedRunner } from './assisted/runner.js';
 import { spawn as nodeSpawn } from 'node:child_process';
+import { makePreludeHooks } from './prelude-hooks.js';
+import { resumeAfterReroute } from './reroute.js';
 
 /** A credential store read/write failure raised through ctx.credentials; the worker parks these in needs_human. */
 class CredentialStoreError extends Error {
@@ -255,6 +257,10 @@ function checkLinkedResume(outputRoot, relPath) {
  * @property {typeof preSubmitExclusionRecheck} [preSubmitExclusionRecheck] test seam ONLY -- see
  *   preSubmitExclusionRecheck's own export for why a test suite with shared company/title fixtures across
  *   many unrelated test cases needs this. Never set by bin/apply.js or bin/auto-apply.js.
+ * @property {any} [verify] test seam: the verification coordinator handed to the prelude (default: the auto-apply
+ *   run's registered coordinator, see src/apply/prelude-hooks.js).
+ * @property {(o: { url: string, ats: string }) => Promise<any>} [reroute] test seam: the landed-ATS reroute hook.
+ * @property {{ used: number, max: number }} [rerouteBudget] per-run reroute cap shared with the caller's reroute pre-pass.
  * @property {() => any} [loadFreshConfig] unattended submit (spec v2 C1): the config read AT CLICK TIME.
  *   Default: a fresh, uncached loadConfig of the same config directory. Test seam.
  * @property {(client: import('pg').ClientBase, app: any) => Promise<{ branch: string, reason?: string }>} [clickTimeExclusionCheck]
@@ -400,7 +406,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
       }
       easyApplyCharge = gate.charge;
     } else if (assistedKind === 'prelude') {
-      const gate = await workdayStartGate(client, { config, now: (workdayDeps.now ?? (() => new Date()))() });
+      const gate = await workdayStartGate(client, { config, ats: app.ats_type, now: (workdayDeps.now ?? (() => new Date()))() });
       if (!gate.ok) {
         log({ evt: 'assisted_deferred', application_id: applicationId, reason: gate.reason });
         return deferred(gate.reason);
@@ -482,9 +488,14 @@ export async function runApplyWorker(applicationId, deps = {}) {
         ttlMs, breakerHours: wdCfg.breakerHours,
         prelude: () => runPrelude({
           client, app, controller, adapter: adapters[app.ats_type], outputRoot, bank, env, config, connectSession, progress, log, lookup: deps.lookup, targetMarkerFile, credentials, gmailVerify, sleep,
+          ...makePreludeHooks({
+            client, applicationId, config, log, sleep, exclusionConfig, freshConfig: loadFreshConfig,
+            verify: deps.verify, reroute: deps.reroute, rerouteBudget: deps.rerouteBudget,
+          }),
         }),
         // Unattended submit (spec item 2): the scripted post-finish step. The model never reaches it.
-        submitStep: (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }),
+        // company_site NEVER receives a submit step (explicit, not config-dependent): Damian clicks Submit.
+        submitStep: app.ats_type === 'workday' ? (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }) : undefined,
         // The scripted prelude has already used part of the worker's budget; the model gets what is left.
         runner: workdayDeps.runner ?? createAssistedRunner({
           profile: assistedProfile, env, logDir: env.JOBSEARCH_LOG_DIR, repoRoot: repoRoot(), spawn: nodeSpawn,
@@ -584,7 +595,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
       // Workday (A9): the handoff already removed the route policy from the tab before returning here.
       await parkAwaitingSubmit(client, applicationId, {
         targetId: result.targetId, ledger: result.ledger, screenshotRelPath: result.screenshotRelPath,
-        note: `${assistedKind === 'prelude' ? 'assisted Workday' : 'easy apply'} filled and stopped at Review (${result.reason})`, pageUrl: app.apply_url ?? null, reason: result.reason,
+        note: `${assistedKind === 'prelude' ? `assisted ${assistedProfile ? assistedProfile.label : 'Workday'}` : 'easy apply'} filled and stopped at Review (${result.reason})`, pageUrl: app.apply_url ?? null, reason: result.reason,
         ...(assistedProfile ? { atsLabel: assistedProfile.label } : {}),
         ...(Array.isArray(result.prefilledUnledgered) ? { prefilledUnledgered: result.prefilledUnledgered } : {}),
       });
@@ -596,6 +607,12 @@ export async function runApplyWorker(applicationId, deps = {}) {
       await transition(client, applicationId, 'needs_human', { actor: 'apply', note: 'parked for human input', pending_question: result.pendingQuestion });
       progress({ applicationId, message: 'needs_human' });
       log({ evt: 'apply_needs_human', application_id: applicationId, kind: result.pendingQuestion?.kind ?? null });
+      if (result.pendingQuestion?.assisted_reason === 'rerouted') {
+        // A successful landed-ATS reroute is not a park: back to approved for the driver on the new ATS.
+        const rr = await resumeAfterReroute(client, applicationId, result.pendingQuestion);
+        log({ evt: 'apply_rerouted_resumed', application_id: applicationId, resumed: rr.resumed, reason: rr.reason });
+        if (rr.resumed) return { ok: true, status: 'approved' };
+      }
       if (result.pendingQuestion?.kind === 'posting_closed') {
         // The posting is gone: nothing a human can finish. Park first (above), then withdraw (its own
         // transaction, so the three steps run in order rather than nested: withTransaction does not
@@ -882,6 +899,18 @@ export async function runApplyWorker(applicationId, deps = {}) {
       },
       gmailVerify: (/** @type {{ sentAfter: Date }} */ o) => p.gmailVerify({ tenantHost, sentAfter: o.sentAfter }),
       sleep: p.sleep,
+      // company_site seam (adapters/company-site.js): re-scope the route policy to the landed host after the
+      // landing passes the URL gate, the other applications' target URLs, and the optional verify/reroute hooks.
+      rescope: (/** @type {string} */ host) => {
+        const pol = session.policyFor(page);
+        if (pol && typeof host === 'string' && host) pol.tenantHost = host.toLowerCase();
+      },
+      otherApplicationUrls: async () => {
+        const r = await c.query(`SELECT apply_url FROM ic_job_applications WHERE id <> $1 AND apply_url IS NOT NULL AND state NOT IN ('withdrawn', 'failed')`, [app.id]);
+        return r.rows.map((/** @type {any} */ x) => String(x.apply_url));
+      },
+      verify: p.verify ?? null,
+      reroute: p.reroute ?? null,
     };
     const prep = await adapter.prepare(cap, ctx);
     if (!prep || prep.outcome !== 'ok') {

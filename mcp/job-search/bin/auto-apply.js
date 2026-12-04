@@ -104,7 +104,7 @@ import { INTERMEDIARY_HOSTS } from '../src/apply/apply-target.js';
 import { persistApplyTargetForListing, LIFETIME_PROBE_ATTEMPTS } from '../src/core/apply-target-persist.js';
 import { prepareLinkedInListing, openLinkedInProbeBrowser, createLinkedInLiveCheck } from '../src/apply/linkedin-button-prepare.js';
 import { followIndeedListing } from '../src/apply/indeed-follow.js';
-import { createVerifyCoordinator } from '../src/core/detail-verify.js';
+import { createVerifyCoordinator, setRunVerifyCoordinator } from '../src/core/detail-verify.js';
 import { pingIndeedWaiting } from '../src/core/indeed-ping.js';
 import { reserveBudget, remainingBudget } from '../src/core/budget.js';
 import { selectCandidates, isUsLocation, isHourlyPaySignal, classifyCandidate, countAutoApprovedToday } from '../src/core/auto-apply-select.js';
@@ -413,6 +413,8 @@ export async function runPrepare(client, config, opts) {
       if (!ping.ok) opts.log({ evt: 'auto_apply_verify_ping_failed', reason: ping.reason });
     },
   });
+  // The apply worker's company_site prelude waits against this same coordinator (one run-level budget).
+  setRunVerifyCoordinator(verify);
   const probeRegistry = buildProbeRegistryFromAtsApply(config.atsApply, INTERMEDIARY_HOSTS);
   const stats = {
     attempted: 0, resolved: 0, unresolved: 0, skipped: 0, skippedByReason: /** @type {Record<string, number>} */ ({}), stoppedBy: /** @type {string|null} */ (null), remaining: 0,
@@ -777,7 +779,7 @@ export function defaultDriverDeps(o) {
   return {
     connectDedicated, freshConfig: () => loadConfig({ fresh: true, dir: o.config.configDir }), exclusionConfig: o.exclusionConfig,
     now: () => new Date(), log: o.log, dryRun: o.dryRun, maxPerRun: o.config.autoApply.approvedDriver?.maxPerRun ?? 5, onlyId: o.onlyId,
-    runWorker: (id, opts) => runApplyWorker(id, { env: o.env, log: o.log, ...opts }),
+    runWorker: (id, opts) => runApplyWorker(id, { env: o.env, log: o.log, rerouteBudget, ...opts }),
     reroute: rerouteCfg.enabled ? {
       run: async (id, readState) => {
         const r = await rerouteApplication(id, readState, rerouteDeps);

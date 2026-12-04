@@ -439,7 +439,7 @@ export const autoApplySchema = z.object({
   _comment: z.string().optional(),
   fitFloor: z.number().int().min(0).max(100).default(70),
   dailyCap: z.number().int().positive().default(5),
-  atsAllow: z.array(z.enum(['greenhouse', 'lever', 'workday', 'dayforce', 'indeed_easy', 'linkedin_easy', 'icims', 'smartrecruiters', 'unknown']))
+  atsAllow: z.array(z.enum(['greenhouse', 'lever', 'workday', 'dayforce', 'indeed_easy', 'linkedin_easy', 'icims', 'smartrecruiters', 'company_site', 'unknown']))
     .default(['greenhouse', 'lever', 'smartrecruiters', 'workday', 'icims', 'dayforce']),
   floors: z.object({
     texas_or_remote: z.number().positive().default(225000),

@@ -36,8 +36,8 @@ describe('profile registry (total classification over ats_type)', () => {
       assert.equal(profileForAts(/** @type {any} */ (ats)), null, String(ats));
     }
   });
-  test('LinkedIn and Workday are the profiles', () => {
-    assert.deepEqual(Object.keys(PROFILES), ['linkedin_easy', 'workday']);
+  test('LinkedIn, Workday, and company_site are the profiles', () => {
+    assert.deepEqual(Object.keys(PROFILES), ['linkedin_easy', 'workday', 'company_site']);
   });
   test('the LinkedIn profile carries its budget source, breaker key, timeout, prompt, and contact labels', () => {
     assert.equal(LINKEDIN_PROFILE.budgetSource, EASY_APPLY_BUDGET_SOURCE);

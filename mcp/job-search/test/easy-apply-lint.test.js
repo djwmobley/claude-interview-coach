@@ -59,6 +59,8 @@ const FLOW_FILES = [
   path.join('apply', 'assisted', 'profiles', 'index.js'),
   path.join('apply', 'assisted', 'profiles', 'linkedin.js'),
   path.join('apply', 'assisted', 'profiles', 'workday.js'),
+  path.join('apply', 'assisted', 'profiles', 'company-site.js'),
+  path.join('apply', 'assisted', 'shared-policy.js'),
   path.join('dashboard', 'routes', 'easy-apply.js'),
   path.join('core', 'easy-apply-state.js'),
   path.join('core', 'easy-apply-tabs.js'),
