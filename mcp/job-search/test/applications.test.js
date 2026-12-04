@@ -426,6 +426,46 @@ describe('onDocumentLinked', () => {
     assert.equal(row.state, 'drafting');
   });
 
+  test('review verdict invalidation: a NEW resume clears PASS verdict+findings (both link paths); same resume id and cover letters keep it; link-then-review ends PASS', async () => {
+    for (const scoped of [false, true]) {
+      const { id, listingId } = await seedApplication('drafting');
+      const link = (kind, docId) => (scoped
+        ? onDocumentLinkedForApplication(client, id, listingId, kind, docId, { actor: 'mcp' })
+        : onDocumentLinked(client, listingId, kind, docId, { actor: 'mcp' }));
+      const docA = await insertDocument(listingId, 'resume', `resumes/inval-a-${scoped}.docx`);
+      const docB = await insertDocument(listingId, 'resume', `resumes/inval-b-${scoped}.docx`);
+      const cover = await insertDocument(listingId, 'coverletter', `coverletters/inval-${scoped}.docx`);
+      const setVerdict = () => client.query(`UPDATE ic_job_applications SET review_verdict = 'PASS', review_findings = '{"ok":true}'::jsonb WHERE id = $1`, [id]);
+      const backToDrafting = () => client.query(`UPDATE ic_job_applications SET state = 'drafting' WHERE id = $1`, [id]);
+
+      // Normal sequence: draft -> link -> review writes verdict afterward -> PASS persists.
+      await link('resume', docA);
+      await setVerdict();
+      assert.equal((await getApplication(client, id)).review_verdict, 'PASS', 'link-then-review ends PASS');
+
+      // Cover-letter link keeps the verdict.
+      await backToDrafting();
+      await link('coverletter', cover);
+      let row = await getApplication(client, id);
+      assert.equal(row.review_verdict, 'PASS', 'cover-letter link keeps verdict');
+      assert.deepEqual(row.review_findings, { ok: true });
+
+      // Relinking the same resume id keeps it.
+      await backToDrafting();
+      await link('resume', docA);
+      row = await getApplication(client, id);
+      assert.equal(row.review_verdict, 'PASS', 'same resume id keeps verdict');
+
+      // A different resume clears both.
+      await backToDrafting();
+      await link('resume', docB);
+      row = await getApplication(client, id);
+      assert.equal(row.resume_doc_id, docB);
+      assert.equal(row.review_verdict, null);
+      assert.equal(row.review_findings, null);
+    }
+  });
+
   test('the normal single-drafting-application case never logs the multiple-drafting warning', async () => {
     // sql/012's partial unique index (WHERE state <> 'withdrawn') makes a genuine SECOND drafting row for
     // one listing structurally impossible to construct against the real schema without dropping that

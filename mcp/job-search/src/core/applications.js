@@ -683,7 +683,13 @@ export async function onDocumentLinked(client, listingId, docKind, docId, opts =
     }
 
     const col = docKind === 'resume' ? 'resume_doc_id' : 'coverletter_doc_id';
-    await c.query(`UPDATE ic_job_applications SET ${col} = $2, updated_at = now() WHERE id = $1`, [app.id, docId]);
+    // A review verdict belongs to the resume document it reviewed: linking a DIFFERENT resume invalidates it in the
+    // same UPDATE (a stale PASS must never approve an unreviewed resume). Cover-letter links and relinking the same
+    // resume id keep it. SET expressions read the pre-update row, so the CASE compares old vs new document id.
+    const clearReview = docKind === 'resume'
+      ? ', review_verdict = CASE WHEN resume_doc_id IS NOT DISTINCT FROM $2 THEN review_verdict END, review_findings = CASE WHEN resume_doc_id IS NOT DISTINCT FROM $2 THEN review_findings END'
+      : '';
+    await c.query(`UPDATE ic_job_applications SET ${col} = $2${clearReview}, updated_at = now() WHERE id = $1`, [app.id, docId]);
 
     if (docKind === 'resume') {
       const updated = await transitionUnwrapped(c, app.id, 'docs_ready', { actor, note: `resume linked (document ${docId})` }, {});
@@ -736,7 +742,13 @@ export async function onDocumentLinkedForApplication(client, applicationId, list
     }
 
     const col = docKind === 'resume' ? 'resume_doc_id' : 'coverletter_doc_id';
-    await c.query(`UPDATE ic_job_applications SET ${col} = $2, updated_at = now() WHERE id = $1`, [app.id, docId]);
+    // A review verdict belongs to the resume document it reviewed: linking a DIFFERENT resume invalidates it in the
+    // same UPDATE (a stale PASS must never approve an unreviewed resume). Cover-letter links and relinking the same
+    // resume id keep it. SET expressions read the pre-update row, so the CASE compares old vs new document id.
+    const clearReview = docKind === 'resume'
+      ? ', review_verdict = CASE WHEN resume_doc_id IS NOT DISTINCT FROM $2 THEN review_verdict END, review_findings = CASE WHEN resume_doc_id IS NOT DISTINCT FROM $2 THEN review_findings END'
+      : '';
+    await c.query(`UPDATE ic_job_applications SET ${col} = $2${clearReview}, updated_at = now() WHERE id = $1`, [app.id, docId]);
 
     if (docKind === 'resume') {
       const updated = await transitionUnwrapped(c, app.id, 'docs_ready', { actor, note: `resume linked (document ${docId})` }, {});
@@ -1539,7 +1551,8 @@ export async function checkApplicationBlockers(client, application, opts = {}) {
  * own and break the "same transaction" requirement for the hash writes.
  * @param {import('pg').ClientBase} client
  * @param {number} id
- * @param {{ outputRoot: string, actor?: string, note?: string|null, exclusionConfig?: import('../apply/exclusions.js').ExclusionConfig, configDir?: string, refuseIfPartialDraft?: boolean }} opts
+ * @param {{ outputRoot: string, actor?: string, note?: string|null, exclusionConfig?: import('../apply/exclusions.js').ExclusionConfig, configDir?: string, refuseIfPartialDraft?: boolean, reviewGate?: () => boolean }} opts
+ *   `reviewGate`: when given and it returns false, approve() throws details.reason 'review_parked' only AFTER every other refusal passed (partial draft, blockers, sibling, stale resume), so existing refusals keep precedence.
  *   `exclusionConfig`/`configDir` are a test seam only (mirrors createApplication's own `floors` param) --
  *   production callers never set them, letting checkApplicationBlockers load config/apply-exclusions.json
  *   fresh from disk as usual.
@@ -1586,6 +1599,9 @@ export async function approve(client, id, opts) {
         hint: 'regenerate the resume from the current data, then approve',
         details: { application_id: id, rel_path: resumeResolved.relPath, missing: contentVerdict.missing.join('; ').slice(0, 300) },
       });
+    }
+    if (opts.reviewGate && !opts.reviewGate()) {
+      throw new JobSearchError('VALIDATION', `approve() parked: application ${id} has no review PASS`, { details: { application_id: id, reason: 'review_parked' } });
     }
     const resumeHash = hashOutputFile(opts.outputRoot, resumeDoc.rows[0].rel_path);
     let coverletterHash = null;

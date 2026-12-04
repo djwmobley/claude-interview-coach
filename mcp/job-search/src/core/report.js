@@ -1475,6 +1475,7 @@ export function renderReportMarkdown(data, registry, googleAuthState, dashboardH
  * @typedef {Object} AutoApplyReportData
  * @property {boolean} dryRun
  * @property {number} appliedCount
+ * @property {number} [reviewParkedCount] review_parked outcomes: not applied, application left at docs_ready
  * @property {number} cappedCount
  * @property {number|null} capUsed
  * @property {number|null} capRemaining
@@ -1652,6 +1653,8 @@ export async function collectAutoApply(client, summary) {
   const results = Array.isArray(summary.select?.results) ? /** @type {Array<{ listingId: number, reason: string }>} */ (summary.select.results) : [];
   const applied = Array.isArray(summary.applied) ? summary.applied : [];
   const appliedCount = applied.filter((a) => a && a.outcome === 'applied').length;
+  // Review gate: a review_parked outcome is NOT applied (stays docs_ready, no cap slot); counted separately.
+  const reviewParkedCount = applied.filter((a) => a && a.outcome === 'review_parked').length;
   // Advisory review (submit-on-resume spec section 1): every 'applied' outcome is a submission that
   // actually went out regardless of what review found -- these two counts break appliedCount down by
   // what the (advisory-only) review verdict was, so the operator can see how many of today's submissions
@@ -1684,6 +1687,7 @@ export async function collectAutoApply(client, summary) {
     hasRun: true,
     dryRun: Boolean(summary.dry_run),
     appliedCount,
+    reviewParkedCount,
     submittedDb: submissions.submitted,
     submitUnconfirmed: submissions.unconfirmed,
     submittedReviewFail,
@@ -1839,8 +1843,11 @@ function warningLineText(w) {
 function submittedAdvisoryText(data) {
   const fail = data.submittedReviewFail ?? 0;
   const noVerdict = data.submittedNoVerdict ?? 0;
-  if (!fail && !noVerdict) return null;
-  return `submitted despite review: fail ${fail}, no verdict ${noVerdict}`;
+  const parked = data.reviewParkedCount ?? 0;
+  const parts = [];
+  if (fail || noVerdict) parts.push(`submitted despite review: fail ${fail}, no verdict ${noVerdict}`);
+  if (parked) parts.push(`not applied, parked at review (docs_ready): ${parked}`);
+  return parts.length ? parts.join('; ') : null;
 }
 
 /** Prepare-phase stats line (spec amendment A7: "probed, resolved, skipped by reason, stopped_by"), or null
