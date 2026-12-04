@@ -167,7 +167,19 @@ async function landingChecks(cap, ctx) {
   return { state, landedHost: landedHost ?? null };
 }
 
-const TALENT_LABEL = 'This is a talent community, general application, job alert, or newsletter signup, not a job application; nothing is filled.';
+/** The classifier input, one shape for the no-form step and the talent-community check. */
+function pageInput(/** @type {any} */ state, /** @type {any} */ landedHost, /** @type {any[]} */ controls, /** @type {any} */ ctx) {
+  return {
+    title: String(state.title ?? ''),
+    host: landedHost,
+    text: String(state.text ?? '').slice(0, PAGE_TEXT_LIMIT),
+    controls: controls.map((c) => ({ idx: c.idx, role: c.role, name: c.name, host: c.host })),
+    listing: ctx.listing ?? { title: null, company: null },
+    talentHint: isTalentCommunityPage(state),
+  };
+}
+
+const TALENT_LABEL ='This is a talent community, general application, job alert, or newsletter signup, not a job application; nothing is filled.';
 
 /**
  * Step 3: the one application form.
@@ -197,6 +209,21 @@ async function prepare(cap0, ctx) {
     const { state, landedHost } = lc;
     const { picked, fileFormEls } = await pickForm(cap);
     if (picked.ok) {
+      // With a classifier the talent-community regex no longer parks by itself: a page that has a real form and
+      // matches it asks the model once with the same input. Only talent_community parks; any other class fills.
+      // No classifier, or a classifier error, keeps today's park.
+      if (isTalentCommunityPage(state)) {
+        if (typeof ctx.classifyPage !== 'function') return park(ctx, 'unrecognized_page', TALENT_LABEL, { assisted_reason: 'talent_community', ...(trail.length ? { page_steps: trail } : {}) });
+        try {
+          const listedTc = await cap.listControls();
+          const tc = validatePageClass(await ctx.classifyPage(pageInput(state, landedHost, listedTc.controls, ctx)), listedTc.controls);
+          trail.push({ step: trail.length + 1, class: tc.class, idx: tc.idx, reason: tc.reason });
+          if (tc.class === 'talent_community') return park(ctx, 'unrecognized_page', TALENT_LABEL, { assisted_reason: 'talent_community', page_class: tc.class, model_reason: tc.reason, page_steps: trail });
+        } catch (err) {
+          if (cap.signal && cap.signal.aborted) throw err;
+          return park(ctx, 'unrecognized_page', TALENT_LABEL, { assisted_reason: 'talent_community', ...(trail.length ? { page_steps: trail } : {}) });
+        }
+      }
       // The profile scope is "the form with a file input"; a chosen form without one has no resume upload to verify.
       if (!picked.form.hasFile || fileFormEls.length !== 1) return park(ctx, 'unrecognized_page', 'The application form has no single resume upload control; apply by hand.', { assisted_reason: 'no_resume_upload', ...(trail.length ? { page_steps: trail } : {}) });
       if (landedHost && typeof ctx.rescope === 'function') ctx.rescope(landedHost);
@@ -216,14 +243,7 @@ async function prepare(cap0, ctx) {
     let cls;
     try {
       listed = await cap.listControls();
-      cls = validatePageClass(await ctx.classifyPage({
-        title: String(state.title ?? ''),
-        host: landedHost,
-        text: String(state.text ?? '').slice(0, PAGE_TEXT_LIMIT),
-        controls: listed.controls.map((c) => ({ idx: c.idx, role: c.role, name: c.name, host: c.host })),
-        listing: ctx.listing ?? { title: null, company: null },
-        talentHint: isTalentCommunityPage(state),
-      }), listed.controls);
+      cls = validatePageClass(await ctx.classifyPage(pageInput(state, landedHost, listed.controls, ctx)), listed.controls);
     } catch (err) {
       if (cap.signal && cap.signal.aborted) throw err;
       return plain();
@@ -235,7 +255,7 @@ async function prepare(cap0, ctx) {
       const agree = scriptedClosedAgrees({ text: state.text, controls: listed.controls });
       return agree
         ? { outcome: 'needs_human', pendingQuestion: { kind: 'posting_closed', label: 'The posting is closed (the page says so and offers no way to apply). The application was withdrawn and the listing marked dead.', page_url: ctx.applyUrl ?? null, assisted_reason: 'closed_posting', listing_dead: true, ...modelNote } }
-        : { outcome: 'needs_human', pendingQuestion: { kind: 'job_closed', label: 'The page looks closed to the model, but the page text or an Apply control does not confirm it. The application was withdrawn; the listing was left alone.', page_url: ctx.applyUrl ?? null, assisted_reason: 'closed_unconfirmed', ...modelNote } };
+        : park(ctx, 'unrecognized_page', cls.reason || 'The model read the page as closed; the page text or an Apply control does not confirm it.', { assisted_reason: 'job_closed_unconfirmed', ...modelNote });
     }
     if (cls.class !== 'job_page_with_apply') {
       return park(ctx, 'unrecognized_page', `The page was classified ${cls.class}: ${cls.reason || 'no reason given'}. Nothing is filled; apply by hand.`, { assisted_reason: cls.class, ...modelNote });

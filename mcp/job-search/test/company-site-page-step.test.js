@@ -210,17 +210,41 @@ describe('page step: closed_posting dual signal', () => {
     assert.equal(r.pendingQuestion.listing_dead, true);
   });
 
-  test('model closed but the page still has an Apply control: job_closed, listing untouched', async () => {
+  test('model closed but the page still has an Apply control: parks job_closed_unconfirmed with the model reason, no withdraw, listing untouched', async () => {
     const site = fakeSite({ a: { text: closedText, controls: [ctl('Apply Now')] } });
     const r = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ classifyPage: stub([{ class: 'closed_posting', idx: null, reason: 'filled' }]).fn })));
-    assert.equal(r.pendingQuestion.kind, 'job_closed');
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(r.pendingQuestion.assisted_reason, 'job_closed_unconfirmed');
+    assert.equal(r.pendingQuestion.label, 'filled');
+    assert.notEqual(r.pendingQuestion.kind, 'job_closed');
+    assert.notEqual(r.pendingQuestion.kind, 'posting_closed');
     assert.equal(r.pendingQuestion.listing_dead, undefined);
   });
 
-  test('model closed but no closed wording on the page: job_closed', async () => {
+  test('model closed but no closed wording on the page: parks job_closed_unconfirmed', async () => {
     const site = fakeSite({ a: { text: 'Director of Things. Great team.', controls: [ctl('Home')] } });
     const r = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ classifyPage: stub([{ class: 'closed_posting', idx: null, reason: 'looks closed' }]).fn })));
-    assert.equal(r.pendingQuestion.kind, 'job_closed');
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(r.pendingQuestion.assisted_reason, 'job_closed_unconfirmed');
+    assert.equal(r.pendingQuestion.label, 'looks closed');
+    assert.notEqual(r.pendingQuestion.kind, 'job_closed');
+  });
+
+  test('talent community regex plus a real form: model talent_community parks; job_page_with_apply or other fills', async () => {
+    const page = () => fakeSite({ a: { headings: ['Join Our Talent Community'], controls: [ctl('Home')], forms: [FORM_REAL] } });
+    const p = page();
+    const parked = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (p.cap), makeCtx({ classifyPage: stub([{ class: 'talent_community', idx: null, reason: 'signup' }]).fn })));
+    assert.equal(parked.outcome, 'needs_human');
+    assert.equal(parked.pendingQuestion.assisted_reason, 'talent_community');
+    for (const klass of ['job_page_with_apply', 'other']) {
+      const s = page();
+      const c = stub([{ class: klass, idx: klass === 'other' ? null : 0, reason: 'real application' }]);
+      const r = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (s.cap), makeCtx({ classifyPage: c.fn })));
+      assert.equal(r.outcome, 'ok', klass);
+      assert.equal(c.inputs.length, 1);
+      assert.equal(c.inputs[0].talentHint, true);
+      assert.deepEqual(s.clicks, []);
+    }
   });
 
   test('scriptedClosedAgrees is total on junk input', () => {

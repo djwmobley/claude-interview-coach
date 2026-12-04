@@ -242,16 +242,25 @@ describe('runApplyWorker: totality', () => {
     assert.equal(new Date(listing.rows[0].expired_at).toISOString(), '2020-01-01T00:00:00.000Z');
   });
 
-  test('company_site page step: posting_closed with listing_dead withdraws the application and marks the listing dead; job_closed withdraws and leaves the listing alone', async () => {
-    for (const [kind, dead] of [['posting_closed', true], ['job_closed', false]]) {
+  test('company_site page step: posting_closed with listing_dead withdraws the application and marks the listing dead; job_closed_unconfirmed stays parked, not withdrawn', async () => {
+    {
       const id = await seedApprovedApplication();
       const row0 = await getApplication(verifyClient, id);
-      const before = (await verifyClient.query('SELECT status FROM ic_job_listings WHERE id = $1', [row0.listing_id])).rows[0].status;
-      const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'needs_human', pendingQuestion: { kind, label: 'closed', page_url: null, ...(dead ? { listing_dead: true } : {}) } }; } } };
+      const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'needs_human', pendingQuestion: { kind: 'posting_closed', label: 'closed', page_url: null, listing_dead: true } }; } } };
       const result = await runApplyWorker(id, baseDeps({ adapters: fakeAdapters }));
       assert.equal(result.status, 'withdrawn');
       const listing = (await verifyClient.query('SELECT status FROM ic_job_listings WHERE id = $1', [row0.listing_id])).rows[0];
-      assert.equal(listing.status, dead ? 'dead' : before, kind);
+      assert.equal(listing.status, 'dead');
+    }
+    {
+      const id = await seedApprovedApplication();
+      const row0 = await getApplication(verifyClient, id);
+      const before = (await verifyClient.query('SELECT status FROM ic_job_listings WHERE id = $1', [row0.listing_id])).rows[0].status;
+      const fakeAdapters = { greenhouse: { ats: 'greenhouse', requires: [], classifyOnly: false, uploadHosts: [], async run() { return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'looks closed', page_url: null, assisted_reason: 'job_closed_unconfirmed' } }; } } };
+      const result = await runApplyWorker(id, baseDeps({ adapters: fakeAdapters }));
+      assert.equal(result.status, 'needs_human');
+      const listing = (await verifyClient.query('SELECT status FROM ic_job_listings WHERE id = $1', [row0.listing_id])).rows[0];
+      assert.equal(listing.status, before);
     }
   });
 

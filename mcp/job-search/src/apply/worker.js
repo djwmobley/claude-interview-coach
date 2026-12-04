@@ -619,16 +619,6 @@ export async function runApplyWorker(applicationId, deps = {}) {
         log({ evt: 'apply_rerouted_resumed', application_id: applicationId, resumed: rr.resumed, reason: rr.reason });
         if (rr.resumed) return { ok: true, status: 'approved' };
       }
-      if (result.pendingQuestion?.kind === 'job_closed') {
-        // company_site page step: the model said closed but the scripted check did not agree. The application
-        // leaves the queue (withdrawn, same terminal state as posting_closed); the listing is left alone.
-        const w = await withdrawApplication(client, applicationId, { actor: 'apply', note: 'job_closed (unconfirmed by the page text)' });
-        if (w.outcome !== 'refused') {
-          log({ evt: 'apply_job_closed', application_id: applicationId, listing_id: app.listing_id });
-          progress({ applicationId, message: 'withdrawn' });
-          return { ok: true, status: 'withdrawn' };
-        }
-      }
       if (result.pendingQuestion?.kind === 'posting_closed') {
         // The posting is gone: nothing a human can finish. Park first (above), then withdraw (its own
         // transaction, so the three steps run in order rather than nested: withTransaction does not
