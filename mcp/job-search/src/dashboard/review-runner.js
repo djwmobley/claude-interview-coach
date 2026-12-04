@@ -142,15 +142,29 @@ export function createReviewRunner(deps) {
   }
 
   /**
+   * Compare-and-set: stores the verdict only while the application still links the resume document that was
+   * reviewed. A relink during the review leaves the row untouched, so a stale PASS never attaches to a new,
+   * unreviewed resume.
    * @param {number} applicationId
    * @param {'PASS'|'FAIL'|null} verdict
    * @param {any} findings
+   * @param {number|null} reviewedDocId
+   * @returns {Promise<boolean>} true when the row was updated
    */
-  async function storeReview(applicationId, verdict, findings) {
-    await deps.withClient((c) => c.query(
-      'UPDATE ic_job_applications SET review_verdict = $2, review_findings = $3::jsonb, updated_at = now() WHERE id = $1',
-      [applicationId, verdict, findings !== null && findings !== undefined ? JSON.stringify(findings) : null],
+  async function storeReview(applicationId, verdict, findings, reviewedDocId) {
+    const r = await deps.withClient((c) => c.query(
+      'UPDATE ic_job_applications SET review_verdict = $2, review_findings = $3::jsonb, updated_at = now() WHERE id = $1 AND resume_doc_id = $4',
+      [applicationId, verdict, findings !== null && findings !== undefined ? JSON.stringify(findings) : null, reviewedDocId],
     ));
+    if (r.rowCount === 0) {
+      const now = await deps.withClient((c) => c.query('SELECT resume_doc_id FROM ic_job_applications WHERE id = $1', [applicationId]));
+      say({
+        evt: 'review_runner_doc_mismatch_not_stored', level: 'warn', application_id: applicationId,
+        reviewed_doc_id: reviewedDocId, current_doc_id: now.rowCount ? (now.rows[0].resume_doc_id ?? null) : null,
+      });
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -179,6 +193,10 @@ export function createReviewRunner(deps) {
 
     current = { applicationId, startedAt: new Date() };
     try {
+      // The resume document under review: the one linked when the review starts (callers pass only the
+      // markdown path). storeReview refuses to write if the link changes before the verdict lands.
+      const docRow = await deps.withClient((c) => c.query('SELECT resume_doc_id FROM ic_job_applications WHERE id = $1', [applicationId]));
+      const reviewedDocId = docRow.rowCount && docRow.rows[0].resume_doc_id !== null ? Number(docRow.rows[0].resume_doc_id) : null;
       fs.mkdirSync(deps.logDir, { recursive: true });
       const mcpConfigPath = path.join(deps.logDir, `review-mcp-${applicationId}-${Date.now()}.json`);
       fs.copyFileSync(path.join(deps.repoRoot, '.mcp.json'), mcpConfigPath);
@@ -224,11 +242,11 @@ export function createReviewRunner(deps) {
 
       if (outcome.timedOut) {
         say({ evt: 'review_runner_timeout', application_id: applicationId });
-        await storeReview(applicationId, null, null);
+        await storeReview(applicationId, null, null, reviewedDocId);
         return await fail(applicationId, 'timeout');
       }
       if (outcome.spawnError) {
-        await storeReview(applicationId, null, null);
+        await storeReview(applicationId, null, null, reviewedDocId);
         return await fail(applicationId, 'spawn_failed');
       }
 
@@ -261,17 +279,18 @@ export function createReviewRunner(deps) {
       }));
 
       if (!wrapperOk) {
-        await storeReview(applicationId, null, null);
+        await storeReview(applicationId, null, null, reviewedDocId);
         return await fail(applicationId, 'json_wrapper_unparseable');
       }
 
       const resultText = resultJson.result;
       const parsed = parseReviewResult(resultText);
       if (!parsed.ok) {
-        await storeReview(applicationId, null, null);
+        await storeReview(applicationId, null, null, reviewedDocId);
         return await fail(applicationId, parsed.reason);
       }
-      await storeReview(applicationId, parsed.verdict, parsed.findings);
+      const stored = await storeReview(applicationId, parsed.verdict, parsed.findings, reviewedDocId);
+      if (!stored) return await fail(applicationId, 'resume_changed_during_review');
       if (parsed.verdict === 'PASS') {
         say({ evt: 'review_runner_pass', application_id: applicationId });
         return { ok: true, verdict: 'PASS' };
