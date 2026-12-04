@@ -140,8 +140,8 @@ export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
     let au = null;
     try { au = new URL(req.url); } catch { au = null; }
     if (au && (au.protocol === 'https:' || au.protocol === 'http:')) {
-      const prob = hostNameProblem(au.hostname.toLowerCase().replace(/\.$/, ''));
-      if (prob === 'localhost' || prob === 'ip_literal' || prob === 'forbidden_suffix') return { allow: false, reason: 'non_public_host' };
+      // Total classification, deny by default: strip every trailing dot, then any hostNameProblem is a denial.
+      if (hostNameProblem(au.hostname.toLowerCase().replace(/\.+$/, ''))) return { allow: false, reason: 'non_public_host' };
     }
   }
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return { allow: true, reason: 'read' };

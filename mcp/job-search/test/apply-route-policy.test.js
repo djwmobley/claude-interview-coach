@@ -68,7 +68,7 @@ describe('routeDecision: apply mode (amended spec)', () => {
 
   test('anyHost: trailing-dot non-public hosts are denied on every method; a public trailing-dot host is allowed', () => {
     const anyPolicy = { mode: 'apply', tenantHost: 'careers.example.com', atsHosts: [], uploadHosts: [], blockedCount: 0, anyHost: true };
-    for (const url of ['http://localhost./x', 'https://svc.internal./x', 'http://localhost.localdomain./x', 'http://foo.local./x']) {
+    for (const url of ['http://localhost./x', 'https://svc.internal./x', 'http://localhost.localdomain./x', 'http://foo.local./x', 'http://localhost../', 'https://svc.internal../', 'https://foo.local../', 'https://127.0.0.1../', 'http://./']) {
       for (const method of ['GET', 'POST']) {
         const d = routeDecision({ method, resourceType: 'xhr', url }, anyPolicy);
         assert.equal(d.allow, false, `${method} ${url}`);
@@ -76,6 +76,7 @@ describe('routeDecision: apply mode (amended spec)', () => {
       }
     }
     assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'https://jobs.example.com./apply' }, anyPolicy).allow, true);
+    assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'https://jobs.example.com../apply' }, anyPolicy).allow, true);
   });
 
   test('attachPage({mode:"apply"}) with no tenantHost throws (never silently locks every non-GET request without a scope)', async () => {
