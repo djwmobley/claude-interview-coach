@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { makePreludeHooks } from '../src/apply/prelude-hooks.js';
 import { createVerifyCoordinator, setRunVerifyCoordinator, getRunVerifyCoordinator } from '../src/core/detail-verify.js';
 import { companySite } from '../src/apply/adapters/company-site.js';
+import { resumeAfterReroute } from '../src/apply/reroute.js';
+import { JobSearchError } from '../src/core/errors.js';
 
 afterEach(() => setRunVerifyCoordinator(null));
 
@@ -113,5 +115,42 @@ describe('reroute wiring', () => {
   test('a row not in submitting is never rerouted', async () => {
     const r = await hooks({ client: fakeClient('needs_human') }).reroute({ url: WD, ats: 'workday' });
     assert.equal(r.outcome, 'skipped');
+  });
+});
+
+describe('after a reroute', () => {
+  const WD = 'https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Houston/CTO_R1';
+  const rerouted = { assisted_reason: 'rerouted', ats: 'workday' };
+
+  test('a successful reroute resumes the row to the driver-eligible state, not needs_human', async () => {
+    /** @type {any[]} */
+    const calls = [];
+    const r = await resumeAfterReroute(/** @type {any} */ ({}), 1, rerouted, { resume: async (_c, id, o) => { calls.push({ id, o }); return /** @type {any} */ ({}); } });
+    assert.deepEqual(r, { resumed: true, reason: null });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].id, 1);
+  });
+
+  test('a refused reroute (cap, atsAllow, mismatch, wrong state) never resumes', async () => {
+    let resumed = 0;
+    const resume = async () => { resumed++; return /** @type {any} */ ({}); };
+    const outcomes = [
+      await hooks({ rerouteBudget: { used: 2, max: 2 } }).reroute({ url: WD, ats: 'workday' }),
+      await hooks({ freshConfig: () => ({ autoApply: { atsAllow: [] } }) }).reroute({ url: WD, ats: 'workday' }),
+      await hooks().reroute({ url: 'https://zzzz.wd5.myworkdayjobs.com/x/job/y', ats: 'workday' }),
+      await hooks({ client: fakeClient('needs_human') }).reroute({ url: WD, ats: 'workday' }),
+    ];
+    for (const o of outcomes) assert.notEqual(o.outcome, 'rerouted');
+    // The adapter then parks with a non-'rerouted' reason, so the settle step leaves it parked.
+    for (const reason of ['known_ats', undefined]) {
+      assert.deepEqual(await resumeAfterReroute(/** @type {any} */ ({}), 1, { assisted_reason: reason }, { resume }), { resumed: false, reason: null });
+    }
+    assert.equal(resumed, 0);
+  });
+
+  test('a resume refusal leaves the row parked with its reason; other errors surface', async () => {
+    const refuse = async () => { throw new JobSearchError('VALIDATION', 'marker', { details: { reason: 'requires_human_retry' } }); };
+    assert.deepEqual(await resumeAfterReroute(/** @type {any} */ ({}), 1, rerouted, { resume: refuse }), { resumed: false, reason: 'requires_human_retry' });
+    await assert.rejects(resumeAfterReroute(/** @type {any} */ ({}), 1, rerouted, { resume: async () => { throw new Error('db down'); } }), /db down/);
   });
 });

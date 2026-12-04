@@ -61,6 +61,7 @@ import { workdayStartGate, workdayAssistedConfig } from './assisted/gate.js';
 import { createAssistedRunner } from './assisted/runner.js';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { makePreludeHooks } from './prelude-hooks.js';
+import { resumeAfterReroute } from './reroute.js';
 
 /** A credential store read/write failure raised through ctx.credentials; the worker parks these in needs_human. */
 class CredentialStoreError extends Error {
@@ -605,6 +606,12 @@ export async function runApplyWorker(applicationId, deps = {}) {
       await transition(client, applicationId, 'needs_human', { actor: 'apply', note: 'parked for human input', pending_question: result.pendingQuestion });
       progress({ applicationId, message: 'needs_human' });
       log({ evt: 'apply_needs_human', application_id: applicationId, kind: result.pendingQuestion?.kind ?? null });
+      if (result.pendingQuestion?.assisted_reason === 'rerouted') {
+        // A successful landed-ATS reroute is not a park: back to approved for the driver on the new ATS.
+        const rr = await resumeAfterReroute(client, applicationId, result.pendingQuestion);
+        log({ evt: 'apply_rerouted_resumed', application_id: applicationId, resumed: rr.resumed, reason: rr.reason });
+        if (rr.resumed) return { ok: true, status: 'approved' };
+      }
       if (result.pendingQuestion?.kind === 'posting_closed') {
         // The posting is gone: nothing a human can finish. Park first (above), then withdraw (its own
         // transaction, so the three steps run in order rather than nested: withTransaction does not

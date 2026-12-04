@@ -388,6 +388,30 @@ export async function rerouteLandedAts(client, applicationId, landed, deps) {
 }
 
 /**
+ * After a successful landed-ATS reroute the worker has parked the row (submitting -> needs_human, the only
+ * exit its state machine offers). A reroute is not an absent fact, so the row is put straight back to
+ * 'approved' (the state rerouteApplication leaves a resumed row in) and the morning driver submits it on
+ * the new ATS. Only the adapter's 'rerouted' park is touched; every other park stays parked. A refusal
+ * (A10 marker, state moved) leaves the row parked with its reason, never in submitting.
+ * @param {import('pg').ClientBase} client
+ * @param {number} applicationId
+ * @param {{ assisted_reason?: string, ats?: string }|null|undefined} pendingQuestion
+ * @param {{ resume?: typeof resumeAutomatic }} [deps]
+ * @returns {Promise<{ resumed: boolean, reason: string|null }>}
+ */
+export async function resumeAfterReroute(client, applicationId, pendingQuestion, deps = {}) {
+  if (pendingQuestion?.assisted_reason !== 'rerouted') return { resumed: false, reason: null };
+  try {
+    await (deps.resume ?? resumeAutomatic)(client, applicationId, { actor: 'auto', note: `rerouted to ${pendingQuestion.ats ?? 'its ATS'}; resumed for the morning driver` });
+    return { resumed: true, reason: null };
+  } catch (err) {
+    const reason = /** @type {any} */ (err)?.details?.reason;
+    if (isStateChangedRefusal(err) || reason === 'requires_human_retry' || reason === 'submit_request_sent') return { resumed: false, reason: String(reason ?? 'state_changed') };
+    throw err;
+  }
+}
+
+/**
  * Report summary of a run's reroute results (Item 2): every result in exactly one bucket. A noted
  * needs_human row counts as parked (its existing park stays, with the reason noted).
  * @param {Array<{ outcome: string, reason?: string|null, ats?: string|null }>} results
