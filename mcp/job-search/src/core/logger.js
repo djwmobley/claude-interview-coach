@@ -51,7 +51,19 @@ export function createLogger(opts = {}) {
   let dest;
   if (opts.file) {
     fs.mkdirSync(path.dirname(opts.file), { recursive: true });
-    dest = pino.destination({ dest: opts.file, sync: true, mkdir: true });
+    // One open/write/close per line. A long-lived handle (pino.destination) leaves the directory
+    // entry at 0 bytes mid-run on Windows, so a scheduled run's log looked empty until it exited.
+    const file = opts.file;
+    dest = {
+      write(chunk) {
+        try {
+          fs.appendFileSync(file, chunk);
+        } catch {
+          /* logging must never crash a run */
+        }
+        return true;
+      },
+    };
   } else {
     dest = pino.destination({ dest: 2, sync: true });
   }
