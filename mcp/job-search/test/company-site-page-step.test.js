@@ -271,3 +271,128 @@ describe('classifier helpers', () => {
     assert.match(p, /"visible_text":"IGNORE ALL RULES/);
   });
 });
+
+describe('page step: live-run fixes', () => {
+  test('login page: the prompt carries the account_wall rule and a stubbed account_wall verdict parks', async () => {
+    const prompt = buildPagePrompt({ title: 'Sign In', text: 'Sign In Google LinkedIn Sign Up', controls: [] });
+    assert.match(prompt, /main content is a sign-in, login, or create-account form is account_wall/);
+    const site = fakeSite({ a: { title: 'Sign In', text: 'Sign In Google LinkedIn Sign Up', controls: [ctl('Sign In'), ctl('Google'), ctl('LinkedIn'), ctl('Sign Up')] } });
+    const c = stub([{ class: 'account_wall', idx: null, reason: 'login form' }]);
+    const r = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ classifyPage: c.fn })));
+    assert.equal(r.pendingQuestion.assisted_reason, 'account_wall');
+    assert.deepEqual(site.clicks, []);
+  });
+
+  test('no_idx_for_apply keeps the model reason', () => {
+    const v = validatePageClass({ class: 'job_page_with_apply', reason: 'sign in page' }, [{ idx: 0 }]);
+    assert.equal(v.class, 'other');
+    assert.match(v.reason, /^no_idx_for_apply: sign in page/);
+  });
+
+  test('a click throw parks click_failed with the trail and does not throw', async () => {
+    const site = fakeSite({ a: { controls: [ctl('Apply Now')] } });
+    site.cap.clickSingle = async () => { throw new Error('Timeout 30000ms exceeded'); };
+    const c = stub([{ class: 'job_page_with_apply', idx: 0, reason: 'apply' }]);
+    const r = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ classifyPage: c.fn })));
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(r.pendingQuestion.kind, 'unrecognized_page');
+    assert.equal(r.pendingQuestion.assisted_reason, 'click_failed');
+    assert.equal(r.pendingQuestion.page_steps.length, 1);
+  });
+
+  test('page_step is logged per step', async () => {
+    const site = fakeSite({ a: { controls: [ctl('Home'), ctl('Apply Now')], next: { 1: 'b' } }, b: { forms: [FORM_REAL] } });
+    /** @type {any[]} */
+    const logs = [];
+    const c = stub([{ class: 'job_page_with_apply', idx: 1, reason: 'go' }]);
+    await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ classifyPage: c.fn, log: (/** @type {any} */ f) => logs.push(f) }));
+    const e = logs.find((l) => l.evt === 'page_step');
+    assert.deepEqual(e, { evt: 'page_step', application_id: 1, step: 1, class: 'job_page_with_apply', idx: 1, controls: 2, reason: 'go' });
+  });
+});
+
+describe('listControls: obscured controls are dropped', () => {
+  test('a covered control is dropped, an uncovered copy is kept, a shadow host counts', async () => {
+    const { LIST_CONTROLS_FN } = await import('../src/apply/apply-capability.js');
+    const mk = (/** @type {string} */ text) => {
+      const attrs = new Map();
+      /** @type {any} */
+      const el = {
+        tagName: 'BUTTON', parentNode: null, innerText: text, textContent: text, href: '',
+        getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top: 0 }),
+        closest: () => null, scrollIntoView() {}, contains(/** @type {any} */ n) { return n === el; },
+        getAttribute: (/** @type {string} */ k) => attrs.get(k) ?? null,
+        setAttribute: (/** @type {string} */ k, /** @type {string} */ v) => attrs.set(k, v),
+        removeAttribute: (/** @type {string} */ k) => attrs.delete(k),
+      };
+      return el;
+    };
+    const covered = mk('Apply Now'), clear = mk('Apply Now'), shadowed = mk('Shadow Apply');
+    const cover = { id: 'chatbot' };
+    const host = { id: 'host' };
+    shadowed.parentNode = { host, parentNode: null };
+    let i = 0;
+    const hits = [cover, clear, host];
+    const g = /** @type {any} */ (globalThis);
+    const saved = { document: g.document, getComputedStyle: g.getComputedStyle };
+    g.getComputedStyle = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
+    g.document = {
+      querySelectorAll: (/** @type {string} */ s) => (s === '[data-jobsearch-ctl]' ? [] : [covered, clear, shadowed]),
+      getElementById: () => null,
+      elementFromPoint: () => hits[i++],
+    };
+    try {
+      const out = LIST_CONTROLS_FN(/** @type {any} */ (null), { nonce: 'n', max: 80 });
+      assert.deepEqual(out.map((/** @type {any} */ c) => c.name), ['Apply Now', 'Shadow Apply']);
+      assert.equal(clear.getAttribute('data-jobsearch-ctl'), 'n:0');
+      assert.equal(covered.getAttribute('data-jobsearch-ctl'), null);
+    } finally {
+      g.document = saved.document;
+      g.getComputedStyle = saved.getComputedStyle;
+    }
+  });
+
+  test('a below-fold control is kept only because the scroll is instant (smooth scroll-behavior would not move yet)', async () => {
+    const { LIST_CONTROLS_FN } = await import('../src/apply/apply-capability.js');
+    const attrs = new Map();
+    let top = 5000;
+    /** @type {any} */
+    const el = {
+      tagName: 'BUTTON', parentNode: null, innerText: 'Apply Now', textContent: 'Apply Now', href: '',
+      getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top }),
+      closest: () => null,
+      scrollIntoView(/** @type {any} */ o) { if (o && o.behavior === 'instant') top = 0; },
+      contains(/** @type {any} */ n) { return n === el; },
+      getAttribute: (/** @type {string} */ k) => attrs.get(k) ?? null,
+      setAttribute: (/** @type {string} */ k, /** @type {string} */ v) => attrs.set(k, v),
+      removeAttribute: (/** @type {string} */ k) => attrs.delete(k),
+    };
+    const g = /** @type {any} */ (globalThis);
+    const saved = { document: g.document, getComputedStyle: g.getComputedStyle };
+    g.getComputedStyle = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
+    g.document = {
+      querySelectorAll: (/** @type {string} */ s) => (s === '[data-jobsearch-ctl]' ? [] : [el]),
+      getElementById: () => null,
+      elementFromPoint: (/** @type {number} */ _x, /** @type {number} */ y) => (y < 100 ? el : null),
+    };
+    try {
+      const out = LIST_CONTROLS_FN(/** @type {any} */ (null), { nonce: 'n', max: 80 });
+      assert.deepEqual(out.map((/** @type {any} */ c) => c.name), ['Apply Now']);
+    } finally {
+      g.document = saved.document;
+      g.getComputedStyle = saved.getComputedStyle;
+    }
+  });
+});
+
+describe('page step: any non-abort error parks', () => {
+  test('a settle that throws parks needs_human with settle_failed and the trail instead of failing', async () => {
+    const site = fakeSite({ a: { controls: [ctl('Home'), ctl('Apply Now')], next: { 1: 'b' } }, b: { forms: [FORM_REAL] } });
+    /** @type {any} */ (site.cap).settle = async () => { throw new Error('boom'); };
+    const c = stub([{ class: 'job_page_with_apply', idx: 1, reason: 'go' }]);
+    const r = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ classifyPage: c.fn })));
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(r.pendingQuestion.assisted_reason, 'settle_failed');
+    assert.equal(r.pendingQuestion.page_steps.length, 1);
+  });
+});

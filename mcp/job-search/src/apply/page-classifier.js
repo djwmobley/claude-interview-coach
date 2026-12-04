@@ -31,7 +31,7 @@ const SYSTEM_RULES = [
   'Choose exactly one class:',
   '- job_page_with_apply: the page describes THIS job and offers a control that starts the application (Apply, Apply Now, Apply for this job). Set idx to that control.',
   '- closed_posting: the page says the job is closed, filled, expired, or no longer accepting applications.',
-  '- account_wall: the page needs a sign-in or account before anything else.',
+  '- account_wall: the page needs a sign-in or account before anything else. A page whose main content is a sign-in, login, or create-account form is account_wall, even when it also offers Google or LinkedIn sign-in or a Sign Up link.',
   '- talent_community: the page only offers a talent community, job alert, newsletter, or general application, and no control for THIS job.',
   '- not_this_job: the page is another job, a search results list, or a careers home that is not the listed job.',
   '- other: anything else, or you are not sure.',
@@ -71,7 +71,7 @@ export function validatePageClass(raw, controls) {
     const listed = Number.isInteger(o.idx) && (controls ?? []).some((c) => c.idx === o.idx);
     if (!listed) return bad('idx_not_in_list');
   }
-  if (o.class === 'job_page_with_apply' && !hasIdx) return bad('no_idx_for_apply');
+  if (o.class === 'job_page_with_apply' && !hasIdx) return bad(reason ? `no_idx_for_apply: ${reason}` : 'no_idx_for_apply');
   return { class: o.class, idx: hasIdx ? o.idx : null, reason };
 }
 
