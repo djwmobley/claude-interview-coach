@@ -186,6 +186,48 @@ describe('dedup on normalized host+path', () => {
   });
 });
 
+describe('dedup key keeps job-identifying query parameters (local, targeted)', () => {
+  const mk = (id, applyUrl) => ({ row: /** @type {any} */ ({ listingId: id, applyAts: 'company_site', applyUrl }), reason: 'eligible' });
+  const reasons = (a, b) => dedupResolvedTargets([mk(1, a), mk(2, b)]).map((e) => e.reason);
+  const selectWith = async (applyUrl, appUrl) => {
+    const row = {
+      listingId: 5, fitScore: 80, fitActor: 'auto', statusActor: 'dashboard', duplicateOf: null, locationNorm: 'houston-tx', remoteMode: 'onsite', salaryMax: 300000,
+      hasActiveApplication: false, description: 'A fine role with plenty of detail describing the position.', applyEasyOnly: false,
+      applyUrl, applyAts: 'greenhouse', applyConfidence: 'exact', title: 'CTO', source: 'x',
+    };
+    return selectCandidates(/** @type {any} */ ({}), {
+      fitFloor: 70, floors: { texas_or_remote: 225000, relocation: 275000 }, atsAllow: ['greenhouse'], dailyCap: 5, now: new Date(), timezone: 'America/Chicago',
+      fetchCandidateRows: async () => /** @type {any} */ ([row]),
+      countAutoApprovedToday: async () => 0,
+      classifyCandidateWithExclusions: async (c, r, ctx) => classifyCandidate(r, ctx),
+      loadManualLocks: async () => [],
+      exclusionConfig: { blockedCompanies: [], appliedHistory: [] },
+      loadApplicationTargetUrls: async () => [appUrl],
+    });
+  };
+
+  test('same path, different job id in the query: not duplicates (dedup)', () => {
+    assert.deepEqual(reasons('https://jobs.acme.com/apply?jobId=111', 'https://jobs.acme.com/apply?jobId=222'), ['eligible', 'eligible']);
+  });
+  test('same job, only tracking params differ: duplicate (dedup)', () => {
+    assert.deepEqual(reasons('https://jobs.acme.com/apply?jobId=111&utm_source=a', 'https://jobs.acme.com/apply?jobId=111&ref=b'), ['eligible', 'duplicate_of']);
+  });
+  test('parameter order differs: duplicate (dedup)', () => {
+    assert.deepEqual(reasons('https://jobs.acme.com/apply?a=1&jobId=111', 'https://jobs.acme.com/apply?jobId=111&a=1'), ['eligible', 'duplicate_of']);
+  });
+  test('select: existing application with a different job id does not exclude', async () => {
+    const res = await selectWith('https://jobs.acme.com/apply?jobId=222', 'https://jobs.acme.com/apply?jobId=111');
+    assert.equal(res.results[0].reason, 'eligible');
+  });
+  test('select: existing application, same job id plus tracking and reordered params, excludes', async () => {
+    const res = await selectWith('https://jobs.acme.com/apply?jobId=111&x=1', 'https://jobs.acme.com/apply?utm_medium=z&x=1&jobId=111');
+    assert.equal(res.results[0].reason, 'active_application');
+  });
+  test('cannot detect: gclid on one job reads as a different job (passes, should not)', () => {
+    assert.deepEqual(reasons('https://jobs.acme.com/apply?jobId=111', 'https://jobs.acme.com/apply?jobId=111&gclid=abc'), ['eligible', 'eligible']);
+  });
+});
+
 describe('backfill runs manual_apply_url rows through the same gate', () => {
   function fake(rows) {
     /** @type {any[]} */
