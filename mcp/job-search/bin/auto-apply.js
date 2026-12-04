@@ -866,14 +866,13 @@ export async function applyOneCandidate(row, deps) {
 
   // Review gate (owner decision 2026-12): approve() runs it LAST, after every pre-existing refusal, so a row
   // with a refusal reason reports that refusal. Anything but an exact 'PASS' parks at docs_ready (no cap slot).
-  if (!isReviewPass(reviewVerdict)) {
-    deps.log({ evt: 'auto_apply_review_parked', application_id: app.id, review_verdict: reviewVerdict, review_reason: reviewReason });
-    return { outcome: 'review_parked', listingId: row.listingId, applicationId: app.id, review_verdict: reviewVerdict, review_reason: reviewReason };
-  }
-
   try {
-    await deps.withClientFn((c) => approve(c, app.id, { outputRoot: deps.outputRoot, actor: 'auto' }));
+    await deps.withClientFn((c) => approve(c, app.id, { outputRoot: deps.outputRoot, actor: 'auto', reviewGate: () => isReviewPass(reviewVerdict) }));
   } catch (err) {
+    if (isReviewParkErr(err)) {
+      deps.log({ evt: 'auto_apply_review_parked', application_id: app.id, review_verdict: reviewVerdict, review_reason: reviewReason });
+      return { outcome: 'review_parked', listingId: row.listingId, applicationId: app.id, review_verdict: reviewVerdict, review_reason: reviewReason };
+    }
     deps.log({ evt: 'auto_apply_approve_failed', application_id: app.id, ...errFields(err) });
     return {
       outcome: 'approve_failed', listingId: row.listingId, applicationId: app.id, reason: errFields(err).err_code,
