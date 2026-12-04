@@ -43,6 +43,7 @@ import { breakerStatus as defaultBreakerStatus, tripBreaker as defaultTripBreake
 import { applyMark } from '../tools/mark_jobs.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
 import { makeCapability } from '../browser/capability.js';
+import { makeRenderControls } from '../browser/verify-render.js';
 import { buildRegistry } from '../core/urlguard.js';
 import { errFields } from '../core/errors.js';
 import { probeLinkedInButtonApply, gotoRawOnPage } from './linkedin-button-probe.js';
@@ -336,7 +337,8 @@ export async function openLinkedInProbeBrowser(connectSession, env, config, log,
       }
       const signal = new AbortController().signal;
       const page = await session.attachPage({ signal });
-      const cap = makeCapability(page, { registry: buildRegistry(config), source: 'linkedin', signal });
+      const render = makeRenderControls(page, (p) => session.policyFor(p));
+      const cap = { ...makeCapability(page, { registry: buildRegistry(config), source: 'linkedin', signal }), setResourceBlock: render.setResourceBlock, reload: render.reload };
       const { page: probePage, session: probeSessionAdapter } = adaptPlaywrightPage(page);
       return {
         cap, probeSession: { page: probePage, session: probeSessionAdapter },

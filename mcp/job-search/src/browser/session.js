@@ -112,7 +112,7 @@ function isRecaptchaAllowed(host, pathname) {
  * @returns {PagePolicy}
  */
 function buildPolicy(o) {
-  if (o.mode !== 'apply') return { mode: 'scan', blockedCount: 0 };
+  if (o.mode !== 'apply') return { mode: 'scan', blockedCount: 0, allowResources: false };
   const tenantHost = typeof o.tenantHost === 'string' ? o.tenantHost.trim().toLowerCase() : '';
   if (!tenantHost) throw new JobSearchError('VALIDATION', 'attachPage({mode:"apply"}) requires a non-empty tenantHost');
   const atsHosts = Array.isArray(o.atsHosts) ? o.atsHosts.filter((h) => typeof h === 'string' && h).map((h) => h.toLowerCase()) : [];
@@ -129,7 +129,9 @@ function buildPolicy(o) {
  */
 export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
   const method = String(req.method || 'GET').toUpperCase();
-  if (BLOCKED_RESOURCE_TYPES.has(String(req.resourceType))) return { allow: false, reason: 'resource_blocked' };
+  // Apply pages are read and acted on by the owner and the form filler: never resource-blocked. Scan pages
+  // are blocked unless the owner-facing verify flow lifted it (policy.allowResources, read live).
+  if (policy.mode !== 'apply' && !policy.allowResources && BLOCKED_RESOURCE_TYPES.has(String(req.resourceType))) return { allow: false, reason: 'resource_blocked' };
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return { allow: true, reason: 'read' };
 
   if (policy.mode === 'apply') {

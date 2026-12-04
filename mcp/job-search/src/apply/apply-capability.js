@@ -22,6 +22,7 @@ import crypto from 'node:crypto';
 import { JobSearchError } from '../core/errors.js';
 import { resolveOutputPath } from '../core/documents.js';
 import { writeApplicationScreenshot } from './screenshot.js';
+import { makeRenderControls } from '../browser/verify-render.js';
 
 /**
  * @typedef {Object} ElementInfo
@@ -66,6 +67,9 @@ import { writeApplicationScreenshot } from './screenshot.js';
  *   clicks ONLY when exactly one visible, enabled element matches `selector` (and, when `names` is given,
  *   has a normalized accessible name in that set); otherwise clicks nothing and reports the count.
  * @property {AbortSignal} signal
+ * @property {(block: boolean) => Promise<void>} setResourceBlock lift or restore resource-type blocking on this page's policy
+ * @property {() => Promise<{ reloaded: boolean, reason?: string }>} reload reload once (GET-reached pages without a styled widget only)
+ * @property {() => Promise<void>} bringToFront
  * @property {number} applicationId
  */
 
@@ -267,11 +271,12 @@ const CLICK_SINGLE_FN = (_root, req) => {
 
 /**
  * @param {import('playwright-core').Page} page attached by session.attachPage({mode:'apply', ...})
- * @param {{ signal: AbortSignal, applicationId: number, outputRoot: string }} opts
+ * @param {{ signal: AbortSignal, applicationId: number, outputRoot: string, policyFor?: (page: any) => any }} opts
  * @returns {ApplyCapability}
  */
 export function makeApplyCapability(page, opts) {
   const { signal, applicationId, outputRoot } = opts;
+  const render = makeRenderControls(page, opts.policyFor ?? (() => undefined));
   const checkAbort = () => {
     if (signal.aborted) throw new JobSearchError('INTERNAL', 'run aborted', { details: { application_id: applicationId } });
   };
@@ -280,6 +285,9 @@ export function makeApplyCapability(page, opts) {
   const cap = {
     signal,
     applicationId,
+    setResourceBlock: (block) => render.setResourceBlock(block),
+    reload: () => render.reload(),
+    bringToFront: () => render.bringToFront(),
     async fill(selector, value) {
       checkAbort();
       await page.fill(selector, String(value ?? ''));

@@ -65,11 +65,40 @@ export function createVerifyCoordinator(deps) {
       return 'deferred';
     }
     const label = source.charAt(0).toUpperCase() + source.slice(1);
+    // The owner must see the challenge rendered (Turnstile needs its stylesheet): lift the scan resource
+    // block for the whole wait, reload once so the page loads with styles, and ALWAYS restore the block.
     try {
-      if (typeof cap.bringToFront === 'function') await cap.bringToFront();
-    } catch {
-      /* best effort: the page is still open in the scan Chrome window */
+      try {
+        if (typeof cap.setResourceBlock === 'function') {
+          await cap.setResourceBlock(false);
+          if (typeof cap.reload === 'function') await cap.reload();
+        }
+      } catch {
+        /* best effort: the wait still proceeds on the page as it is */
+      }
+      try {
+        if (typeof cap.bringToFront === 'function') await cap.bringToFront();
+      } catch {
+        /* best effort: the page is still open in the scan Chrome window */
+      }
+      return await waitForOwner(source, label, info, cap);
+    } finally {
+      try {
+        if (typeof cap.setResourceBlock === 'function') await cap.setResourceBlock(true);
+      } catch {
+        /* the page may be closed */
+      }
     }
+  }
+
+  /**
+   * @param {string} source
+   * @param {string} label
+   * @param {{ url?: string|null, reason: string }} info
+   * @param {any} cap
+   * @returns {Promise<'cleared'|'deferred'>}
+   */
+  async function waitForOwner(source, label, info, cap) {
     await deps.notify(source, `${label} needs verification`);
     log({ evt: 'detail_verify_popped', source, reason: info.reason, url: info.url ?? null });
     while (waitedMs < totalCapMs) {
