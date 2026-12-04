@@ -683,7 +683,13 @@ export async function onDocumentLinked(client, listingId, docKind, docId, opts =
     }
 
     const col = docKind === 'resume' ? 'resume_doc_id' : 'coverletter_doc_id';
-    await c.query(`UPDATE ic_job_applications SET ${col} = $2, updated_at = now() WHERE id = $1`, [app.id, docId]);
+    // A review verdict belongs to the resume document it reviewed: linking a DIFFERENT resume invalidates it in the
+    // same UPDATE (a stale PASS must never approve an unreviewed resume). Cover-letter links and relinking the same
+    // resume id keep it. SET expressions read the pre-update row, so the CASE compares old vs new document id.
+    const clearReview = docKind === 'resume'
+      ? ', review_verdict = CASE WHEN resume_doc_id IS NOT DISTINCT FROM $2 THEN review_verdict END, review_findings = CASE WHEN resume_doc_id IS NOT DISTINCT FROM $2 THEN review_findings END'
+      : '';
+    await c.query(`UPDATE ic_job_applications SET ${col} = $2${clearReview}, updated_at = now() WHERE id = $1`, [app.id, docId]);
 
     if (docKind === 'resume') {
       const updated = await transitionUnwrapped(c, app.id, 'docs_ready', { actor, note: `resume linked (document ${docId})` }, {});
@@ -736,7 +742,13 @@ export async function onDocumentLinkedForApplication(client, applicationId, list
     }
 
     const col = docKind === 'resume' ? 'resume_doc_id' : 'coverletter_doc_id';
-    await c.query(`UPDATE ic_job_applications SET ${col} = $2, updated_at = now() WHERE id = $1`, [app.id, docId]);
+    // A review verdict belongs to the resume document it reviewed: linking a DIFFERENT resume invalidates it in the
+    // same UPDATE (a stale PASS must never approve an unreviewed resume). Cover-letter links and relinking the same
+    // resume id keep it. SET expressions read the pre-update row, so the CASE compares old vs new document id.
+    const clearReview = docKind === 'resume'
+      ? ', review_verdict = CASE WHEN resume_doc_id IS NOT DISTINCT FROM $2 THEN review_verdict END, review_findings = CASE WHEN resume_doc_id IS NOT DISTINCT FROM $2 THEN review_findings END'
+      : '';
+    await c.query(`UPDATE ic_job_applications SET ${col} = $2${clearReview}, updated_at = now() WHERE id = $1`, [app.id, docId]);
 
     if (docKind === 'resume') {
       const updated = await transitionUnwrapped(c, app.id, 'docs_ready', { actor, note: `resume linked (document ${docId})` }, {});

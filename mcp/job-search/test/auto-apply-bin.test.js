@@ -20,7 +20,7 @@ import { JobSearchError, errFields } from '../src/core/errors.js';
 import { pgConnectionConfig } from '../src/core/config.js';
 import { ensureAuxSchema } from '../src/core/schema.js';
 import { withClient, closePool } from '../src/core/db.js';
-import { getApplication, recordAssistedNextClick } from '../src/core/applications.js';
+import { getApplication, recordAssistedNextClick, onDocumentLinkedForApplication } from '../src/core/applications.js';
 import { countAutoApprovedToday } from '../src/core/auto-apply-select.js';
 import { BUILT_IN_BLOCKED } from '../src/apply/exclusions.js';
 import { EventEmitter } from 'node:events';
@@ -1380,6 +1380,27 @@ describe('runSingleApplication: --application re-drive (submit-on-resume spec se
       const ev = await client.query(`SELECT 1 FROM ic_job_application_events WHERE application_id = $1 AND to_state = 'approved'`, [appId]);
       assert.equal(ev.rowCount, 0, 'no approved transition, so no cap slot');
     }
+  });
+
+  test('review gate: PASS on resume A, then resume B linked while drafting: verdict cleared, re-drive parks review_parked and never submits B', async () => {
+    const listingId = await insertListing();
+    const relA = 'resumes/Stale A.docx';
+    const relB = 'resumes/Stale B.docx';
+    writeResumeFile(relA);
+    writeResumeFile(relB);
+    const docA = await insertDocument(listingId, relA);
+    const docB = await insertDocument(listingId, relB);
+    const appId = await seedApplication(listingId, { state: 'drafting' });
+    await onDocumentLinkedForApplication(client, appId, listingId, 'resume', docA, { actor: 'mcp' });
+    await client.query(`UPDATE ic_job_applications SET review_verdict = 'PASS' WHERE id = $1`, [appId]);
+    await client.query(`UPDATE ic_job_applications SET state = 'drafting' WHERE id = $1`, [appId]);
+    await onDocumentLinkedForApplication(client, appId, listingId, 'resume', docB, { actor: 'mcp' });
+    assert.equal((await getApplication(client, appId)).review_verdict, null);
+    let workerCalled = false;
+    const r = await runSingleApplication(appId, baseSingleDeps({ runWorker: async () => { workerCalled = true; return { ok: true, status: 'submitted' }; } }));
+    assert.equal(r.outcome, 'review_parked');
+    assert.equal(workerCalled, false);
+    assert.equal((await getApplication(client, appId)).state, 'docs_ready');
   });
 
   test('review gate: a fresh review FAIL during re-drive parks; assistedRedrive (owner-driven) stays ungated', async () => {
