@@ -21,9 +21,11 @@ import { routeDecision, connectSession } from '../src/browser/session.js';
 describe('routeDecision: apply mode (amended spec)', () => {
   const applyPolicy = { mode: 'apply', tenantHost: 'boards.greenhouse.io', atsHosts: ['boards-api.greenhouse.io'], uploadHosts: ['upload.example-cdn.test'], blockedCount: 0 };
 
-  test('GET is always allowed regardless of mode (subject to the same resource-type blocking as scan)', () => {
+  test('GET is always allowed; apply mode never blocks resource types (stylesheet, font, image, media)', () => {
     assert.equal(routeDecision({ method: 'GET', resourceType: 'document', url: 'https://boards.greenhouse.io/acme/jobs/1' }, applyPolicy).allow, true);
-    assert.equal(routeDecision({ method: 'GET', resourceType: 'image', url: 'https://boards.greenhouse.io/x.png' }, applyPolicy).allow, false);
+    for (const resourceType of ['image', 'stylesheet', 'font', 'media']) {
+      assert.equal(routeDecision({ method: 'GET', resourceType, url: 'https://challenges.cloudflare.com/x' }, applyPolicy).allow, true, resourceType);
+    }
   });
 
   test('POST/PUT/PATCH allowed to the tenant host', () => {

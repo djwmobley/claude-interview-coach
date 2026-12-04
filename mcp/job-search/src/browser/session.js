@@ -98,6 +98,7 @@ function isRecaptchaAllowed(host, pathname) {
  *   non-GET, mode 'apply' only
  * @property {string[]} [uploadHosts] adapter-declared upload target hosts (S3/CDN presigned upload
  *   hosts), mode 'apply' only -- the amended spec's "upload allow-class"
+ * @property {boolean} [allowResources] scan mode only: true while the owner-facing verify flow has lifted resource-type blocking (read live by the route handler)
  * @property {number} blockedCount mutated in place by the route handler; apply mode only (scan mode's
  *   denials are the normal, expected, high-volume case and are not separately counted here)
  */
@@ -112,7 +113,7 @@ function isRecaptchaAllowed(host, pathname) {
  * @returns {PagePolicy}
  */
 function buildPolicy(o) {
-  if (o.mode !== 'apply') return { mode: 'scan', blockedCount: 0 };
+  if (o.mode !== 'apply') return { mode: 'scan', blockedCount: 0, allowResources: false };
   const tenantHost = typeof o.tenantHost === 'string' ? o.tenantHost.trim().toLowerCase() : '';
   if (!tenantHost) throw new JobSearchError('VALIDATION', 'attachPage({mode:"apply"}) requires a non-empty tenantHost');
   const atsHosts = Array.isArray(o.atsHosts) ? o.atsHosts.filter((h) => typeof h === 'string' && h).map((h) => h.toLowerCase()) : [];
@@ -129,7 +130,9 @@ function buildPolicy(o) {
  */
 export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
   const method = String(req.method || 'GET').toUpperCase();
-  if (BLOCKED_RESOURCE_TYPES.has(String(req.resourceType))) return { allow: false, reason: 'resource_blocked' };
+  // Apply pages are read and acted on by the owner and the form filler: never resource-blocked. Scan pages
+  // are blocked unless the owner-facing verify flow lifted it (policy.allowResources, read live).
+  if (policy.mode !== 'apply' && !policy.allowResources && BLOCKED_RESOURCE_TYPES.has(String(req.resourceType))) return { allow: false, reason: 'resource_blocked' };
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return { allow: true, reason: 'read' };
 
   if (policy.mode === 'apply') {

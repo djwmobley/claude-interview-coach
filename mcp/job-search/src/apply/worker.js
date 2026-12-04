@@ -723,7 +723,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
     const embedUrl = app.ats_type === 'greenhouse' ? greenhouseEmbedUrl(guarded.url.toString()) : null;
     await page.goto(embedUrl ?? guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
 
-    const cap = makeApplyCapability(page, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot });
+    const cap = makeApplyCapability(page, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot, policyFor: (/** @type {any} */ pg) => session?.policyFor(pg) });
     const documents = await loadLinkedDocuments(c, app);
     const ctx = {
       applicationId: app.id,
@@ -872,7 +872,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
     const guarded = await guardUrl(app.apply_url, buildRegistry(cfg), { source: app.ats_type, lookup: p.lookup });
     await page.goto(guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
 
-    const cap = makeApplyCapability(page, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot });
+    const cap = makeApplyCapability(page, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot, policyFor: (/** @type {any} */ pg) => session?.policyFor(pg) });
     // Kept for the worker's own scripted post-finish submit step (workdaySubmitStep), never handed to
     // prepare() or to the model.
     preludeCap = cap;
