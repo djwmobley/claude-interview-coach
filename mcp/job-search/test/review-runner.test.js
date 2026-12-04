@@ -43,7 +43,18 @@ async function insertListing() {
   return id;
 }
 
+/** Inserts a resume document for the listing and links it to the application; returns the document id. */
+async function linkDoc(/** @type {number} */ appId, /** @type {number} */ listingId) {
+  const n = Math.floor(Math.random() * 1e9);
+  const d = await client.query(`INSERT INTO ic_job_documents (listing_id, kind, rel_path, actor) VALUES ($1, 'resume', $2, 'mcp') RETURNING id`, [listingId, `resumes/zz-reviewrunner-${n}.docx`]);
+  const docId = Number(d.rows[0].id);
+  await client.query('UPDATE ic_job_applications SET resume_doc_id = $2 WHERE id = $1', [appId, docId]);
+  return docId;
+}
+
 async function cleanup() {
+  if (listingIds.length > 0) await client.query('UPDATE ic_job_applications SET resume_doc_id = NULL, coverletter_doc_id = NULL WHERE listing_id = ANY($1::int[])', [listingIds]);
+  if (listingIds.length > 0) await client.query('DELETE FROM ic_job_documents WHERE listing_id = ANY($1::int[])', [listingIds]);
   if (listingIds.length === 0) return;
   await client.query('DELETE FROM ic_job_application_events WHERE application_id IN (SELECT id FROM ic_job_applications WHERE listing_id = ANY($1::int[]))', [listingIds]);
   await client.query('DELETE FROM ic_job_applications WHERE listing_id = ANY($1::int[])', [listingIds]);
@@ -243,6 +254,7 @@ describe('createReviewRunner: DB storage and runner return value', () => {
   test('VERDICT: PASS stores review_verdict=PASS and review_findings, returns ok:true', async () => {
     const listingId = await insertListing();
     const app = await createApplication(client, { listingId });
+    await linkDoc(app.id, listingId);
     const spawnFn = makeFakeSpawn({ onSpawn: (child) => finishChild(child, { result: PASS_BLOCK, exitCode: 0 }) });
     const runner = createReviewRunner(baseDeps({ spawn: spawnFn }));
     const result = await runner.run(app.id, 'output/markdown/x.md', listingId);
@@ -252,9 +264,29 @@ describe('createReviewRunner: DB storage and runner return value', () => {
     assert.equal(row.review_findings.critical_count, 0);
   });
 
+  test('a relink between review start and storeReview leaves review_verdict null and the run not PASS', async () => {
+    const listingId = await insertListing();
+    const app = await createApplication(client, { listingId });
+    await linkDoc(app.id, listingId);
+    const spawnFn = makeFakeSpawn({
+      onSpawn: (child) => {
+        linkDoc(app.id, listingId).then(() => finishChild(child, { result: PASS_BLOCK, exitCode: 0 }));
+      },
+    });
+    const runner = createReviewRunner(baseDeps({ spawn: spawnFn }));
+    const result = await runner.run(app.id, 'output/markdown/x.md', listingId);
+    assert.equal(result.ok, false);
+    assert.notEqual(result.verdict, 'PASS');
+    assert.equal(result.reason, 'resume_changed_during_review');
+    const row = await getApplication(client, app.id);
+    assert.equal(row.review_verdict, null);
+    assert.equal(row.review_findings, null);
+  });
+
   test('VERDICT: FAIL stores review_verdict=FAIL and review_findings, returns ok:false with reason review_failed -- never approved', async () => {
     const listingId = await insertListing();
     const app = await createApplication(client, { listingId });
+    await linkDoc(app.id, listingId);
     const spawnFn = makeFakeSpawn({ onSpawn: (child) => finishChild(child, { result: FAIL_BLOCK, exitCode: 0 }) });
     const runner = createReviewRunner(baseDeps({ spawn: spawnFn }));
     const result = await runner.run(app.id, 'output/markdown/x.md', listingId);
