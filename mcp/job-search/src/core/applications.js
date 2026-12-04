@@ -65,7 +65,7 @@ const APPLY_NUDGE_DAYS = 5;
 
 /** ic_job_applications.ats_type CHECK values (sql/012_applications.sql). */
 export const ATS_TYPES = Object.freeze([
-  'greenhouse', 'lever', 'workday', 'dayforce', 'indeed_easy', 'linkedin_easy', 'icims', 'smartrecruiters', 'unknown',
+  'greenhouse', 'lever', 'workday', 'dayforce', 'indeed_easy', 'linkedin_easy', 'icims', 'smartrecruiters', 'company_site', 'unknown',
 ]);
 
 /** ic_job_applications.state CHECK values (sql/012_applications.sql). Keys of TRANSITIONS below, in the same order. */
@@ -1014,7 +1014,7 @@ export async function hasSubmitRequestSentThisAttempt(client, applicationId) {
 }
 
 /** ATS types that run through the assisted (model-driven, stop-before-Submit) flow. */
-export const ASSISTED_ATS_TYPES = Object.freeze(['linkedin_easy', 'workday']);
+export const ASSISTED_ATS_TYPES = Object.freeze(['linkedin_easy', 'workday', 'company_site']);
 
 /** Progress-event note an assisted run writes after every Next click it made (spec v2 A10). */
 export const ASSISTED_NEXT_CLICK_NOTE = 'assisted_next_clicked';

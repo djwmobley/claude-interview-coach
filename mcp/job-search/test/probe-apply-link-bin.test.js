@@ -31,7 +31,7 @@ describe('probeApplyLink: no database access at all', () => {
 
   test('an unresolvable URL returns resolved:false, never throws', async () => {
     const config = loadConfig();
-    const { result } = await probeApplyLink('https://some-random-company.example.com/careers/42', { config, lookup: publicLookup });
+    const { result } = await probeApplyLink('https://www.dice.com/job-detail/42', { config, lookup: publicLookup });
     assert.equal(result.resolved, false);
   });
 

@@ -25,6 +25,7 @@
  */
 import { classifyApplyUrl } from './ats-detect.js';
 import { resolveRedirects } from './probe-registry.js';
+import { hostNameProblem } from '../core/urlguard.js';
 
 /**
  * Job-board intermediaries/aggregators known to sit between a scanned listing and the real ATS. A
@@ -111,6 +112,8 @@ const CLASSIFY_ONLY_ATS = Object.freeze(['linkedin_easy', 'indeed_easy']);
  * @returns {boolean}
  */
 export function isExactTarget(classification, urlStr) {
+  // company_site is accepted by name: it is only ever produced by gateApplyUrl (confidence inferred).
+  if (classification && classification.ats === 'company_site') return classification.confidence === 'inferred';
   if (!classification || classification.confidence !== 'exact') return false;
   if (CLASSIFY_ONLY_ATS.includes(classification.ats)) return false;
   if (classification.ats !== 'workday') return true;
@@ -126,7 +129,71 @@ export function isExactTarget(classification, urlStr) {
 }
 
 /**
- * @typedef {{ resolved: true, url: string, ats: string, confidence: 'exact' }
+ * Job boards and social hosts that are never an employer's own application page. Dot-bounded suffix match
+ * (hostIs), so a lookalike such as dice.com.acme.com is not a deny host.
+ */
+export const DENY_HOSTS = Object.freeze([
+  'linkedin.com', 'indeed.com', 'dice.com', 'builtin.com', 'wellfound.com', 'ziprecruiter.com', 'glassdoor.com',
+  'monster.com', 'careerbuilder.com', 'simplyhired.com',
+  'facebook.com', 'instagram.com', 'twitter.com', 'x.com', 'youtube.com', 'tiktok.com', 'reddit.com', 'pinterest.com',
+]);
+
+const DOCUMENT_PATH_RE = /\.(?:pdf|docx?)$/i;
+
+/** @param {string} host lowercase */
+function isDenyHost(host) {
+  return DENY_HOSTS.some((d) => hostIs(host, d));
+}
+
+/**
+ * @typedef {{ verdict: 'target', url: string, ats: string, confidence: 'exact'|'inferred' }
+ *   | { verdict: 'chase' }
+ *   | { verdict: 'unresolved', reason: string, host: string|null }} GateVerdict
+ */
+
+/**
+ * The ONE gate: a TOTAL classification of a candidate apply URL, first match wins, unresolved as the
+ * default for anything it cannot place. Host equality: lowercase, one trailing dot stripped, dot-bounded
+ * suffix match. Never fetches anything.
+ *   1. unparseable, not https, host not public (urlguard hostNameProblem), or a .pdf/.doc/.docx path: unresolved
+ *   2. known ATS exact target (isExactTarget): that ATS; any other known-ATS URL (classify-only, Workday
+ *      without /job/, a known host without a posting path): unresolved
+ *   3. INTERMEDIARY_HOSTS: 'chase' (the caller redirects, then gates the final URL with allowChase false)
+ *   4. DENY_HOSTS: unresolved
+ *   5. everything else: company_site, inferred
+ * @param {unknown} input
+ * @param {{ allowChase?: boolean }} [opts] allowChase false makes an intermediary host unresolved (a final URL)
+ * @returns {GateVerdict}
+ */
+export function gateApplyUrl(input, opts = {}) {
+  const allowChase = opts.allowChase !== false;
+  if (typeof input !== 'string' || !input.trim()) return { verdict: 'unresolved', reason: 'invalid_url', host: null };
+  const raw = input.trim();
+  /** @type {URL} */
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return { verdict: 'unresolved', reason: 'invalid_url', host: null };
+  }
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (u.protocol !== 'https:') return { verdict: 'unresolved', reason: 'not_https', host };
+  if (hostNameProblem(host) || u.username || u.password) return { verdict: 'unresolved', reason: 'non_public_host', host };
+  if (DOCUMENT_PATH_RE.test(u.pathname)) return { verdict: 'unresolved', reason: 'document_path', host };
+
+  const direct = classifyApplyUrl(raw);
+  if (isExactTarget(direct, raw)) return { verdict: 'target', url: raw, ats: direct.ats, confidence: 'exact' };
+  if (direct.ats !== 'unknown') return { verdict: 'unresolved', reason: 'known_ats_not_submittable', host };
+
+  if (isIntermediaryHost(host)) {
+    return allowChase ? { verdict: 'chase' } : { verdict: 'unresolved', reason: 'intermediary_final', host };
+  }
+  if (isDenyHost(host)) return { verdict: 'unresolved', reason: 'denied_host', host };
+  return { verdict: 'target', url: raw, ats: 'company_site', confidence: 'inferred' };
+}
+
+/**
+ * @typedef {{ resolved: true, url: string, ats: string, confidence: 'exact'|'inferred' }
  *   | { resolved: false, reason: 'no_candidate'|'invalid_url'|'apply_target_unresolved', host?: string|null, manualUrl?: string|null }} ApplyTargetResult
  *   manualUrl (Ready to apply list R1): on apply_target_unresolved, the decoded candidate, or the final URL
  *   of an intermediary chase when one was reached: the link a human can still apply through by hand.
@@ -162,14 +229,9 @@ export async function resolveApplyTarget(candidateHref, probeRegistry, opts = {}
     return { resolved: false, reason: 'invalid_url' };
   }
 
-  const direct = classifyApplyUrl(decoded);
-  if (isExactTarget(direct, decoded)) {
-    return { resolved: true, url: decoded, ats: direct.ats, confidence: 'exact' };
-  }
-
-  if (!isIntermediaryHost(host)) {
-    return { resolved: false, reason: 'apply_target_unresolved', host, manualUrl: decoded };
-  }
+  const first = gateApplyUrl(decoded);
+  if (first.verdict === 'target') return { resolved: true, url: first.url, ats: first.ats, confidence: first.confidence };
+  if (first.verdict === 'unresolved') return { resolved: false, reason: 'apply_target_unresolved', host, manualUrl: decoded };
 
   /** @type {{ url: string, status: number, hops: number }} */
   let final;
@@ -178,10 +240,8 @@ export async function resolveApplyTarget(candidateHref, probeRegistry, opts = {}
   } catch {
     return { resolved: false, reason: 'apply_target_unresolved', host, manualUrl: decoded };
   }
-  const classification = classifyApplyUrl(final.url);
-  if (isExactTarget(classification, final.url)) {
-    return { resolved: true, url: final.url, ats: classification.ats, confidence: 'exact' };
-  }
+  const last = gateApplyUrl(final.url, { allowChase: false });
+  if (last.verdict === 'target') return { resolved: true, url: last.url, ats: last.ats, confidence: last.confidence };
   let finalHost = host;
   try {
     finalHost = new URL(final.url).hostname.toLowerCase();

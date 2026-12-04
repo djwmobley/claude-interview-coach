@@ -56,19 +56,19 @@ after(async () => {
 describe('T7 persistApplyTargetForListing manual_apply_*', () => {
   test('an unresolved external href is kept in manual_apply_*, apply_url stays NULL', async () => {
     const l = await seed('linkedin');
-    const r = await persistApplyTargetForListing(client, l, { externalApplyUrl: 'https://careers.acme.com/jobs/77' }, { probeRegistry: REGISTRY, reprobeAfterHours: 48, now: NOW, dryRun: false, manualOrigin: 'linkedin_href' });
+    const r = await persistApplyTargetForListing(client, l, { externalApplyUrl: 'https://www.dice.com/job-detail/77' }, { probeRegistry: REGISTRY, reprobeAfterHours: 48, now: NOW, dryRun: false, manualOrigin: 'linkedin_href' });
     assert.equal(r.outcome, 'unresolved');
     const x = await row(l.id);
     assert.equal(x.apply_url, null);
-    assert.equal(x.manual_apply_url, 'https://careers.acme.com/jobs/77');
-    assert.equal(x.manual_apply_host, 'careers.acme.com');
+    assert.equal(x.manual_apply_url, 'https://www.dice.com/job-detail/77');
+    assert.equal(x.manual_apply_host, 'www.dice.com');
     assert.equal(x.manual_apply_origin, 'linkedin_href');
     assert.ok(x.manual_apply_seen_at);
   });
 
   test('origin defaults to detail_external; a listing-URL fallback candidate writes nothing manual', async () => {
     const l = await seed('linkedin');
-    await persistApplyTargetForListing(client, l, { externalApplyUrl: 'https://careers.acme.com/jobs/78' }, { probeRegistry: REGISTRY, reprobeAfterHours: 48, now: NOW, dryRun: false });
+    await persistApplyTargetForListing(client, l, { externalApplyUrl: 'https://www.dice.com/job-detail/78' }, { probeRegistry: REGISTRY, reprobeAfterHours: 48, now: NOW, dryRun: false });
     assert.equal((await row(l.id)).manual_apply_origin, 'detail_external');
     const other = await seed('ziprecruiter');
     await persistApplyTargetForListing(client, other, null, { probeRegistry: REGISTRY, reprobeAfterHours: 48, now: NOW, dryRun: false });
@@ -77,14 +77,14 @@ describe('T7 persistApplyTargetForListing manual_apply_*', () => {
 
   test('the resolved branch and the easy-apply branch clear a stale manual link', async () => {
     const l = await seed('linkedin');
-    await persistApplyTargetForListing(client, l, { externalApplyUrl: 'https://careers.acme.com/jobs/79' }, { probeRegistry: REGISTRY, reprobeAfterHours: 0, now: NOW, dryRun: false });
+    await persistApplyTargetForListing(client, l, { externalApplyUrl: 'https://www.dice.com/job-detail/79' }, { probeRegistry: REGISTRY, reprobeAfterHours: 0, now: NOW, dryRun: false });
     await persistApplyTargetForListing(client, { ...l, probe_attempts: 1 }, { externalApplyUrl: 'https://boards.greenhouse.io/acme/jobs/123' }, { probeRegistry: REGISTRY, reprobeAfterHours: 0, now: LATER, dryRun: false, lookup: publicLookup });
     let x = await row(l.id);
     assert.equal(x.apply_ats, 'greenhouse');
     assert.equal(x.manual_apply_url, null);
     assert.equal(x.manual_apply_host, null);
     const e = await seed('linkedin');
-    await persistApplyTargetForListing(client, e, { externalApplyUrl: 'https://careers.acme.com/jobs/80' }, { probeRegistry: REGISTRY, reprobeAfterHours: 0, now: NOW, dryRun: false });
+    await persistApplyTargetForListing(client, e, { externalApplyUrl: 'https://www.dice.com/job-detail/80' }, { probeRegistry: REGISTRY, reprobeAfterHours: 0, now: NOW, dryRun: false });
     await persistApplyTargetForListing(client, { ...e, probe_attempts: 1 }, { easyApplyOnly: true }, { probeRegistry: REGISTRY, reprobeAfterHours: 0, now: LATER, dryRun: false });
     x = await row(e.id);
     assert.equal(x.apply_easy_only, true);
@@ -93,7 +93,7 @@ describe('T7 persistApplyTargetForListing manual_apply_*', () => {
 
   test('dry run writes nothing', async () => {
     const l = await seed('linkedin');
-    await persistApplyTargetForListing(client, l, { externalApplyUrl: 'https://careers.acme.com/jobs/81' }, { probeRegistry: REGISTRY, reprobeAfterHours: 48, now: NOW, dryRun: true });
+    await persistApplyTargetForListing(client, l, { externalApplyUrl: 'https://www.dice.com/job-detail/81' }, { probeRegistry: REGISTRY, reprobeAfterHours: 48, now: NOW, dryRun: true });
     assert.equal((await row(l.id)).manual_apply_url, null);
   });
 });
