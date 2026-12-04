@@ -24,6 +24,7 @@ import { ABSENT_LOCATION, LEGACY_UNKNOWN_LOCATION } from './normalize.js';
 import { HOURLY_RE } from '../apply/answers.js';
 import { classifyExclusion, EXCLUSION_BRANCHES, loadExclusionConfig } from '../apply/exclusions.js';
 import { loadConfig } from './config.js';
+import { isExactTarget } from '../apply/apply-target.js';
 import { classifyTitle } from './title-gate.js';
 import { loadActiveManualLocks, lockMatches, lockSubjectFromRow } from './manual-lock.js';
 import { normalizeTargetKey } from './ready-link.js';
@@ -249,7 +250,7 @@ export function classifyCandidate(row, ctx) {
   }
   if (!row.applyUrl || !row.applyAts) return 'apply_target_unresolved';
   if (!ctx.atsAllow.includes(row.applyAts)) return 'ats_not_allowed';
-  if (row.applyConfidence !== 'exact') return 'confidence_not_exact';
+  if (!isExactTarget({ ats: row.applyAts, tenant: null, confidence: /** @type {any} */ (row.applyConfidence) }, row.applyUrl)) return 'confidence_not_exact';
   if (isHourlyPaySignal(row.salaryPeriod ?? null, row.salaryRaw ?? null)) return 'hourly_pay';
   return 'eligible';
 }

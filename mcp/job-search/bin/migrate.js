@@ -386,6 +386,40 @@ export async function backfillNoiseClass(client, opts = {}) {
 }
 
 /**
+ * Legacy backfill UPDATE for listing rows. Invariant: never overwrites an existing url_normalized and never
+ * fails on a url_normalized collision it can avoid; the row still receives dedup_hash and the other columns.
+ * normalizeUrl drops the fragment (e.g. Gmail #all/<id>), so computed values can collide with a row that
+ * already holds the bare value; such a row keeps url_normalized NULL (or its existing value) and is logged.
+ * @param {import('pg').ClientBase} c
+ * @param {Array<{ id: number, title: string, company: string, url: string }>} listingRows
+ * @returns {Promise<number[]>} ids whose computed url_normalized was not written
+ */
+export async function backfillLegacyListingRows(c, listingRows) {
+  const skipped = [];
+  for (const r of listingRows) {
+    const n = normalizeLegacyRow({ id: r.id, title: r.title, company: r.company, url: r.url, source: null });
+    const res = await c.query(
+      `UPDATE ic_job_listings SET
+         source=$2, external_id=$3,
+         url_normalized = CASE
+           WHEN url_normalized IS NOT NULL THEN url_normalized
+           WHEN $4::text IS NOT NULL AND EXISTS (SELECT 1 FROM ic_job_listings o WHERE o.id <> $1 AND o.url_normalized = $4 AND o.duplicate_of IS NULL) THEN NULL
+           ELSE $4 END,
+         company_norm=$5, title_norm=$6, location_norm=$7, dedup_hash=$8,
+         location=coalesce(location, $9),
+         posted_at=coalesce(posted_at, ad_date),
+         first_seen=coalesce(created_at, first_seen), last_seen=coalesce(created_at, last_seen)
+       WHERE id=$1
+       RETURNING url_normalized`,
+      [r.id, n.source, n.external_id, n.url_normalized, n.company_norm, n.title_norm, n.location_norm, n.dedup_hash, n.location],
+    );
+    if (n.url_normalized != null && res.rows[0] && res.rows[0].url_normalized !== n.url_normalized) skipped.push(r.id);
+  }
+  if (skipped.length) say(`url_normalized not written for ${skipped.length} row(s) (value already held or collides): ${skipped.join(', ')}`);
+  return skipped;
+}
+
+/**
  * @param {import('pg').ClientBase} client
  * @param {ReturnType<typeof parseArgs>} args
  */
@@ -419,18 +453,7 @@ async function runApply(client, args) {
         [r.id],
       );
     }
-    for (const r of listingRows) {
-      const n = normalizeLegacyRow({ id: r.id, title: r.title, company: r.company, url: r.url, source: null });
-      await c.query(
-        `UPDATE ic_job_listings SET
-           source=$2, external_id=$3, url_normalized=$4, company_norm=$5, title_norm=$6, location_norm=$7, dedup_hash=$8,
-           location=coalesce(location, $9),
-           posted_at=coalesce(posted_at, ad_date),
-           first_seen=coalesce(created_at, first_seen), last_seen=coalesce(created_at, last_seen)
-         WHERE id=$1`,
-        [r.id, n.source, n.external_id, n.url_normalized, n.company_norm, n.title_norm, n.location_norm, n.dedup_hash, n.location],
-      );
-    }
+    await backfillLegacyListingRows(c, listingRows);
   });
   say(`backfilled ${listingRows.length} listing rows and ${noteRows.length} note rows (rows already backfilled: ${rows.length - pending.length})`);
 
