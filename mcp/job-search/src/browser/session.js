@@ -140,7 +140,7 @@ export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
     let au = null;
     try { au = new URL(req.url); } catch { au = null; }
     if (au && (au.protocol === 'https:' || au.protocol === 'http:')) {
-      const prob = hostNameProblem(au.hostname.toLowerCase());
+      const prob = hostNameProblem(au.hostname.toLowerCase().replace(/\.$/, ''));
       if (prob === 'localhost' || prob === 'ip_literal' || prob === 'forbidden_suffix') return { allow: false, reason: 'non_public_host' };
     }
   }
