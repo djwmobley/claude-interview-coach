@@ -338,12 +338,12 @@ export async function openLinkedInProbeBrowser(connectSession, env, config, log,
       const signal = new AbortController().signal;
       const page = await session.attachPage({ signal });
       const render = makeRenderControls(page, (p) => session.policyFor(p));
-      const cap = { ...makeCapability(page, { registry: buildRegistry(config), source: 'linkedin', signal }), setResourceBlock: render.setResourceBlock, reload: render.reload };
+      const cap = { ...makeCapability(page, { registry: buildRegistry(config), source: 'linkedin', signal, policyFor: (/** @type {any} */ p) => session.policyFor(p) }), reload: render.reload };
       const { page: probePage, session: probeSessionAdapter } = adaptPlaywrightPage(page);
       return {
         cap, probeSession: { page: probePage, session: probeSessionAdapter },
         // A read-only capability for another scan source on the SAME page (Indeed company-site follow).
-        capFor: (/** @type {string} */ source) => makeCapability(page, { registry: buildRegistry(config), source, signal }),
+        capFor: (/** @type {string} */ source) => makeCapability(page, { registry: buildRegistry(config), source, signal, policyFor: (/** @type {any} */ p) => session.policyFor(p) }),
         close: async () => { await session.closeAll().catch(() => {}); },
       };
     } catch (err) {

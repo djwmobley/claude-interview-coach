@@ -403,7 +403,7 @@ export async function runBackfill(args, deps, client) {
         // navigation through this capability is a detail fetch: onPage always paces on the limiter's
         // detail-scoped wait (detailDelayMs, falling back to delayMs when unset), unlike scan-run.js's
         // capFor() which must switch between the two depending on which pass is currently running.
-        entry.cap = makeCapability(page, { registry, source, signal, lookup: deps.lookup, onPage: () => entry.limiter.waitDetail(source, signal) });
+        entry.cap = makeCapability(page, { registry, source, signal, lookup: deps.lookup, policyFor: (/** @type {any} */ pg) => s.policyFor(pg), onPage: () => entry.limiter.waitDetail(source, signal) });
         return entry.cap;
       },
       config,

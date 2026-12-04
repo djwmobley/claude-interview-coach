@@ -72,8 +72,11 @@ export function createVerifyCoordinator(deps) {
         if (typeof cap.setResourceBlock === 'function') {
           await cap.setResourceBlock(false);
           if (typeof cap.reload === 'function') await cap.reload();
+        } else {
+          log({ evt: 'detail_verify_no_resource_block', source });
         }
-      } catch {
+      } catch (err) {
+        log({ evt: 'detail_verify_render_lift_failed', source, error: String(/** @type {any} */ (err)?.message ?? err).slice(0, 120) });
         /* best effort: the wait still proceeds on the page as it is */
       }
       try {

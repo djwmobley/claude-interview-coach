@@ -679,7 +679,7 @@ async function executeRun(p) {
     // that happens while this source is draining its detail queue (detailPhaseSources, toggled around
     // runDetailPass below) paces on limiter.waitDetail() (detailDelayMs, falling back to delayMs) instead.
     const cap = makeCapability(page, {
-      registry, source, signal, lookup: deps.lookup,
+      registry, source, signal, lookup: deps.lookup, policyFor: (/** @type {any} */ pg) => s.policyFor(pg),
       onPage: () => (detailPhaseSources.has(source) ? limiter.waitDetail(source, signal) : limiter.wait(source, signal)),
     });
     caps.set(source, cap);

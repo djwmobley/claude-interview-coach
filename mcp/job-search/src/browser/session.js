@@ -98,6 +98,7 @@ function isRecaptchaAllowed(host, pathname) {
  *   non-GET, mode 'apply' only
  * @property {string[]} [uploadHosts] adapter-declared upload target hosts (S3/CDN presigned upload
  *   hosts), mode 'apply' only -- the amended spec's "upload allow-class"
+ * @property {boolean} [allowResources] scan mode only: true while the owner-facing verify flow has lifted resource-type blocking (read live by the route handler)
  * @property {number} blockedCount mutated in place by the route handler; apply mode only (scan mode's
  *   denials are the normal, expected, high-volume case and are not separately counted here)
  */
