@@ -125,7 +125,7 @@ export async function runSearch(adapter, profile, ctx, handlers, opts) {
         const r = handlers.onWall ? await handlers.onWall({ ...ev, retried }) : { stopSource: true };
         if (r.retry && !retried) {
           retried = true;
-          for (const name of Object.keys(queries)) if (name !== ev.query && queries[name].pages > 0) skipQueries.add(name);
+          for (const name of Object.keys(queries)) if (name !== ev.query) skipQueries.add(name);
           queries[ev.query] = { pages: 0, listings: 0, stale: 0, consecutiveStale: 0, stoppedBy: null };
           await gen.return(undefined);
           gen = adapter.search(profile, ctx);

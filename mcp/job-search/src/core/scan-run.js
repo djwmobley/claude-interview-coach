@@ -59,7 +59,7 @@ import { makeRateLimiter } from './ratelimit.js';
 import { runSearch } from './scheduler.js';
 import { classifyPage, isVerificationWall, recordWall, recordClean, sourceEnabled, classifyDetail, isBlockedClass, detailWallKey, normalizeSourceName } from '../browser/wall.js';
 import { DETAIL_OUTCOME_VALUES } from './store-description.js';
-import { createVerifyCoordinator } from './detail-verify.js';
+import { createVerifyCoordinator, listWallVerify } from './detail-verify.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
 import { makeCapability } from '../browser/capability.js';
 import { ADAPTERS, getAdapter } from '../adapters/index.js';
@@ -1760,7 +1760,7 @@ async function executeRun(p) {
             if (!verdict.stopSource) return { stopSource: false };
             if (isVerificationWall(verdict.reason) && !dryRun) {
               // Same mechanism as detail pages: pop the page, notify, wait for the owner to clear it.
-              const waited = await verify.onBlocked(s.name, { url: ev.signals.url ?? null, reason: `blocked:${verdict.reason}` });
+              const waited = await listWallVerify(verify, s.name, { url: ev.signals.url ?? null, reason: `blocked:${verdict.reason}` }, !!ev.retried);
               if (waited === 'cleared' && !ev.retried) {
                 // Same item continues: the scheduler re-fetches this query once with the clearance cookie.
                 log({ evt: 'list_verify_cleared', run_id: runId, source: s.name });
