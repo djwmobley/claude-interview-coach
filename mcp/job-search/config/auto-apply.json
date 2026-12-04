@@ -25,11 +25,11 @@
   },
   "approvedDriver": {
     "enabled": true,
-    "maxPerRun": 5
+    "maxPerRun": 15
   },
   "reroute": {
     "enabled": true,
-    "maxPerRun": 5
+    "maxPerRun": 15
   },
   "unattendedSubmit": {
     "enabled": true,

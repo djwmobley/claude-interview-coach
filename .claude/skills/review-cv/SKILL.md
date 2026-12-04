@@ -181,7 +181,7 @@ VERDICT: PASS
 when present), each as `{severity, text}` with `text` a short, specific
 description (include the location inline in the text, e.g. "(Line 51)" --
 there is no separate location field). `critical_count`/`important_count`/
-`minor_count` must match the counts in `findings`. WARNING findings go in `findings` with severity `WARNING` and are not counted in any of the three counts. This block is parsed
+`minor_count` must match the counts of the non-WARNING findings in `findings`. WARNING findings go in `findings` with severity `WARNING` and are not counted in any of the three counts. This block is parsed
 mechanically by src/dashboard/review-runner.js: it reads ONLY the VERDICT
 line and this json block, never the prose report above it, so keep both
 exactly in this shape -- the literal string `VERDICT: `, then `PASS` or
