@@ -45,6 +45,7 @@ import { fillMultiselect } from '../apply/assisted/multiselect.js';
 import { fillSourceBrowse } from '../apply/assisted/source-browse.js';
 import { resolveFieldAnswer, sanitizeValue, candidatesFor } from '../apply/assisted/answers.js';
 import { loadDataFacts } from '../apply/assisted/data-facts.js';
+import { foldReadback } from '../apply/assisted/shared-policy.js';
 import { preResolvePolicy, sensitivePrefillPolicy, sanitizeOptions, profileRegex, FILLABLE_KINDS } from '../apply/assisted/field-policy.js';
 import { verifyResumeCards } from '../apply/assisted/guard.js';
 import { createAssistedDriver } from '../apply/assisted/driver.js';
@@ -477,7 +478,9 @@ export function makeAssistedApplyTool(seams = {}) {
         }
         const fillDecision = /** @type {{ action: 'fill', value: string|boolean, bankKey: string, source: 'contact'|'learned', fallbackRank?: number }} */ (decision);
         const want = typeof fillDecision.value === 'boolean' ? (fillDecision.value ? 'checked' : '') : sanitizeValue(fillDecision.value);
-        const matches = (/** @type {string} */ v) => (f.kind === 'text' || f.kind === 'textarea' ? v === want : collapse(v) === collapse(want));
+        const matches = (/** @type {string} */ v) => (sess.profile.readbackFold === true
+          ? foldReadback(v) === foldReadback(want)
+          : f.kind === 'text' || f.kind === 'textarea' ? v === want : collapse(v) === collapse(want));
         let readBack = f.value;
         for (let attempt = 0; attempt < 2 && !matches(String(readBack ?? '')); attempt++) {
           let r;
@@ -548,6 +551,8 @@ export function makeAssistedApplyTool(seams = {}) {
             after.snap = again.snap;
           }
           if (items.length !== 1) return stop('resume_upload_unverified', { message: 'The uploaded-file item did not show the resume exactly once.' });
+        } else if (sess.profile.resumeCheck === 'fileInput') {
+          // company_site: the file input's own file name already equalled the file sent (up.fileName above).
         } else {
           const cards = verifyResumeCards(after.snap.resumeCards, expected);
           if (!cards.ok) return stop('resume_card_unverified', { message: `Resume card check failed: ${cards.reason}` });

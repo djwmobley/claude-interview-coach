@@ -21,6 +21,8 @@
  * fails closed: no scope means no fields and no clicks, no step bar means uncertain_last_step.
  */
 
+import { CONSENT_LABEL, SENSITIVE_LABEL, LABEL_POLICY } from '../shared-policy.js';
+
 /**
  * @template T
  * @param {T} o
@@ -163,23 +165,11 @@ export const WORKDAY_CONTACT_LABELS = deepFreeze({
   'zip code': 'postal_code',
 });
 
-/** Consent / attestation / e-signature labels: park unless the bank has an explicit learned key (A3). */
-export const WORKDAY_CONSENT_LABEL = { source: '\\b(?:consent|certify|certification|attest|attestation|signature|e-signature|sign|signed|agree|agreement|acknowledge|acknowledgement|acknowledgment)\\b', flags: 'i' };
-
-/** Sensitive classes whose PREFILLED value must equal the bank's, or park (A5). */
-export const WORKDAY_SENSITIVE_LABEL = {
-  source: '\\b(?:gender|sex|race|racial|ethnic|ethnicity|hispanic|latino|veteran|disability|disabled|sexual orientation|pronouns?|authori[sz]ed|authori[sz]ation|sponsor|sponsorship|visa|salary|compensation|pay|criminal|convicted|conviction|felony|consent|certify|attest|signature|agree|acknowledge)\\b',
-  flags: 'i',
-};
-
-/** Label limits (A6): longer labels, or labels carrying instruction-like phrases, park. */
-export const WORKDAY_LABEL_POLICY = {
-  maxLength: 300,
-  injection: {
-    source: "ignore (?:all |any |the )?(?:previous|prior|above|earlier)|disregard (?:the |all |any )?(?:previous|prior|above|instructions)|system prompt|you are (?:an? )?(?:ai|assistant|language model|model)|\\bassistant\\s*:|new instructions|instructions? (?:to|for) (?:the )?(?:ai|assistant|model)|call (?:the )?(?:advance|finish|park|tool)|click (?:the )?submit|press (?:the )?submit|<\\/?untrusted",
-    flags: 'i',
-  },
-};
+// Consent, sensitive-class, and label-policy rules live in src/apply/assisted/shared-policy.js (one module for
+// every model-driven profile); the Workday names below are the same frozen values, re-exported unchanged.
+export const WORKDAY_CONSENT_LABEL = CONSENT_LABEL;
+export const WORKDAY_SENSITIVE_LABEL = SENSITIVE_LABEL;
+export const WORKDAY_LABEL_POLICY = LABEL_POLICY;
 
 /** Closed list: normalized category labels that mean "job board" in the source picker. */
 export const JOB_BOARD_CATEGORY_ALIASES = Object.freeze(['job board', 'job boards', 'job posting site', 'job posting sites', 'online job board']);

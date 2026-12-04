@@ -482,6 +482,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
         ttlMs, breakerHours: wdCfg.breakerHours,
         prelude: () => runPrelude({
           client, app, controller, adapter: adapters[app.ats_type], outputRoot, bank, env, config, connectSession, progress, log, lookup: deps.lookup, targetMarkerFile, credentials, gmailVerify, sleep,
+          verify: deps.verify, reroute: deps.reroute,
         }),
         // Unattended submit (spec item 2): the scripted post-finish step. The model never reaches it.
         submitStep: (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }),
@@ -882,6 +883,18 @@ export async function runApplyWorker(applicationId, deps = {}) {
       },
       gmailVerify: (/** @type {{ sentAfter: Date }} */ o) => p.gmailVerify({ tenantHost, sentAfter: o.sentAfter }),
       sleep: p.sleep,
+      // company_site seam (adapters/company-site.js): re-scope the route policy to the landed host after the
+      // landing passes the URL gate, the other applications' target URLs, and the optional verify/reroute hooks.
+      rescope: (/** @type {string} */ host) => {
+        const pol = session.policyFor(page);
+        if (pol && typeof host === 'string' && host) pol.tenantHost = host.toLowerCase();
+      },
+      otherApplicationUrls: async () => {
+        const r = await c.query(`SELECT apply_url FROM ic_job_applications WHERE id <> $1 AND apply_url IS NOT NULL AND state NOT IN ('withdrawn', 'failed')`, [app.id]);
+        return r.rows.map((/** @type {any} */ x) => String(x.apply_url));
+      },
+      verify: p.verify ?? null,
+      reroute: p.reroute ?? null,
     };
     const prep = await adapter.prepare(cap, ctx);
     if (!prep || prep.outcome !== 'ok') {

@@ -7,9 +7,10 @@
  */
 import { LINKEDIN_PROFILE } from './linkedin.js';
 import { WORKDAY_PROFILE } from './workday.js';
+import { COMPANY_SITE_PROFILE } from './company-site.js';
 
 /** ats_type -> profile. Frozen; own keys only. */
-export const PROFILES = Object.freeze({ linkedin_easy: LINKEDIN_PROFILE, workday: WORKDAY_PROFILE });
+export const PROFILES = Object.freeze({ linkedin_easy: LINKEDIN_PROFILE, workday: WORKDAY_PROFILE, company_site: COMPANY_SITE_PROFILE });
 
 /**
  * @param {unknown} ats

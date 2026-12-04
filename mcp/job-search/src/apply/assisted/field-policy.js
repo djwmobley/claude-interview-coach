@@ -9,7 +9,7 @@
  * unchanged); a profile that HAS a key but carries an unusable regex fails closed (park).
  */
 import { normalizeLabel } from '../answers.js';
-import { WORKDAY_LABEL_POLICY } from './profiles/workday.js';
+import { LABEL_POLICY } from './shared-policy.js';
 
 /** Most options a parked choice field persists into pending_question.options (answer-fallback spec F5). */
 export const OPTION_CAP = 50;
@@ -18,7 +18,7 @@ export const OPTION_CAP = 50;
  * The label policy options are checked against when a profile has none of its own (LinkedIn): option text
  * is employer-authored and reaches the dashboard and the bank, so it is never left unchecked.
  */
-const DEFAULT_OPTION_POLICY = WORKDAY_LABEL_POLICY;
+const DEFAULT_OPTION_POLICY = LABEL_POLICY;
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;

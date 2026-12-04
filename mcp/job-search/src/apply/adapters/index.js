@@ -14,6 +14,7 @@ import { indeedEasy } from './indeed-easy.js';
 import { linkedinEasy } from './linkedin-easy.js';
 import { icims } from './icims.js';
 import { dayforce } from './dayforce.js';
+import { companySite } from './company-site.js';
 
 /** @type {Readonly<Record<string, any>>} */
 export const ADAPTERS = Object.freeze({
@@ -25,4 +26,5 @@ export const ADAPTERS = Object.freeze({
   linkedin_easy: linkedinEasy,
   icims,
   dayforce,
+  company_site: companySite,
 });
