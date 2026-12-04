@@ -29,11 +29,11 @@ describe('shipped config/auto-apply.json fit floors (operator decision 2026-10-0
     assert.equal(shipped.probeFitFloor, 60);
   });
 
-  test('unblock Items 1-2: approvedDriver ships enabled (schema default off), reroute on, both maxPerRun 5', () => {
+  test('unblock Items 1-2: approvedDriver ships enabled (schema default off), reroute on, both maxPerRun 15', () => {
     const shippedPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'config', 'auto-apply.json');
     const shipped = autoApplySchema.parse(JSON.parse(fs.readFileSync(shippedPath, 'utf8')));
-    assert.deepEqual(shipped.approvedDriver, { enabled: true, maxPerRun: 5 });
-    assert.deepEqual(shipped.reroute, { enabled: true, maxPerRun: 5 });
+    assert.deepEqual(shipped.approvedDriver, { enabled: true, maxPerRun: 15 });
+    assert.deepEqual(shipped.reroute, { enabled: true, maxPerRun: 15 });
     const defaults = autoApplySchema.parse({});
     assert.deepEqual(defaults.approvedDriver, { enabled: false, maxPerRun: 5 });
     assert.deepEqual(defaults.reroute, { enabled: true, maxPerRun: 5 });
