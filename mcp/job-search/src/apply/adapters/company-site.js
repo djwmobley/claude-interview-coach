@@ -11,6 +11,7 @@
  *   - a login, SSO, or identity-provider page (password field, sign-in text, identity-provider host);
  *   - an "already applied" or "thank you" page, or another application for the same normalizeTargetKey;
  *   - a verification page (ctx.verify, createVerifyCoordinator, pops and waits; a deferral parks);
+ *   - a talent community, talent network, general application, job alert, or newsletter page;
  *   - no single application form (selectApplicationForm: none or a tie parks).
  * It re-scopes the tab's route policy to the landed host (ctx.rescope) once the landing passes the gate.
  */
@@ -56,6 +57,25 @@ export function classifyLanding(state) {
   const hasPassword = (state.fields || []).some((f) => f && f.type === 'password' && f.visible !== false);
   if (hasPassword || LOGIN_TEXT_RE.test(text)) return { kind: 'login' };
   return { kind: 'form_candidate' };
+}
+
+const TALENT_COMMUNITY_RE = /talent\s+(?:community|network|pool)|join\s+(?:our|the)\s+(?:talent|network|community)|general\s+application|job\s+alerts?|(?:email|e-mail)\s+alerts?|news\s*letter/i;
+
+/**
+ * A talent community, talent network, general application, job alert, or newsletter signup is not a job
+ * application: matched case-insensitively on the page headings and button text (never body text, so a footer link does not park a real form). Pure, total.
+ * @param {{ headings?: unknown, buttons?: unknown }} state
+ */
+export function isTalentCommunityPage(state) {
+  if (!state || typeof state !== 'object') return false;
+  /** @type {string[]} */
+  const parts = [];
+  for (const h of Array.isArray(state.headings) ? state.headings : []) parts.push(typeof h === 'string' ? h : String(/** @type {any} */ (h)?.text ?? ''));
+  for (const b of Array.isArray(state.buttons) ? state.buttons : []) {
+    if (typeof b === 'string') parts.push(b);
+    else if (b && typeof b === 'object') parts.push(String(/** @type {any} */ (b).text ?? ''), String(/** @type {any} */ (b).name ?? ''));
+  }
+  return TALENT_COMMUNITY_RE.test(parts.join(' | '));
 }
 
 /**
@@ -135,6 +155,8 @@ async function prepare(cap, ctx) {
     const keys = new Set((await ctx.otherApplicationUrls()).map((u) => normalizeTargetKey(u)).filter((k) => k !== null));
     if (key && keys.has(key)) return park(ctx, 'unrecognized_page', 'Another application already targets this same careers page; nothing is filled.', { assisted_reason: 'existing_application' });
   }
+
+  if (isTalentCommunityPage(state)) return park(ctx, 'unrecognized_page', 'This is a talent community, general application, job alert, or newsletter signup, not a job application; nothing is filled.', { assisted_reason: 'talent_community' });
 
   // 3. The one application form.
   const formEls = /** @type {any[]} */ (await cap.waitFor('form', { all: true, state: 'visible', timeoutMs: 15000 }));

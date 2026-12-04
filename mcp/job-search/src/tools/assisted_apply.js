@@ -606,7 +606,9 @@ export function makeAssistedApplyTool(seams = {}) {
         if (sess.sawResumeStep && snap.fields.some((/** @type {any} */ f) => f.kind === 'file') && !sess.resumeUploaded) return stop('resume_not_uploaded');
         for (const e of sess.ledger.filter((/** @type {any} */ x) => x.step === snap.stepKey)) {
           const rb = await sess.driver.readField(e.ref);
-          const ok = rb.ok && (e.kind === 'text' || e.kind === 'textarea' ? rb.value === e.value : collapse(rb.value) === collapse(e.value));
+          const ok = rb.ok && (sess.profile.readbackFold === true
+            ? foldReadback(String(rb.value ?? '')) === foldReadback(String(e.value ?? ''))
+            : e.kind === 'text' || e.kind === 'textarea' ? rb.value === e.value : collapse(rb.value) === collapse(e.value));
           if (!ok) return stop('ledger_mismatch');
           e.verified = true;
         }

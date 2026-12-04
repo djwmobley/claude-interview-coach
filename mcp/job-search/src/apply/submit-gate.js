@@ -19,7 +19,10 @@ import { classifyStep, verifyResumeCards, isSubmitMarked, normalizeName } from '
 import { WORKDAY_RULES } from './assisted/profiles/workday.js';
 
 /** ATS types that can ever submit unattended. LinkedIn and Indeed are never here (unchanged behavior). */
-export const UNATTENDED_ATS = Object.freeze(['greenhouse', 'lever', 'smartrecruiters', 'icims', 'dayforce', 'workday']);
+export const UNATTENDED_ATS = Object.freeze(['greenhouse', 'lever', 'smartrecruiters', 'icims', 'dayforce', 'workday', 'company_site']);
+
+/** ATS types the morning driver may fill but whose Submit is never clicked by any scripted step (Damian submits). */
+export const NEVER_SUBMIT_ATS = Object.freeze(['company_site']);
 
 /** pending_question.kind for a pre-click park (no click happened, no marker written). Resumable. */
 export const SUBMIT_GATE_KIND = 'submit_gate';
@@ -100,6 +103,7 @@ export function classifyPreSubmit(state) {
   const park = (reason, detail = null) => ({ action: /** @type {const} */ ('park'), reason, soft: PRE_SUBMIT_REASONS[reason].soft, label: PRE_SUBMIT_REASONS[reason].label, detail });
   if (!state || typeof state !== 'object') return park('unrecognized_state');
   const s = /** @type {any} */ (state);
+  if (typeof s.ats === 'string' && NEVER_SUBMIT_ATS.includes(s.ats)) return park('ats_disabled', `ats ${s.ats} never submits unattended`);
   if (typeof s.ats !== 'string' || !UNATTENDED_ATS.includes(s.ats)) return park('ats_disabled', `ats ${String(s.ats)}`);
   if (!s.config || typeof s.config !== 'object' || !s.exclusion || !s.resume || !s.review || !s.audit || !s.count) return park('unrecognized_state');
   // Hard reasons first.

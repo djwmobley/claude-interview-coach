@@ -379,6 +379,10 @@ function pageMain(req, G) {
   function progressValues(/** @type {Element|null} */ dialog, /** @type {string[]} */ headerTexts) {
     if (!dialog) return [];
     if (R && R.progress && typeof R.progress === 'object' && R.progress.mode === 'stepBar') return G.stepBarProgress(stepBar(headerTexts));
+    // stepText (company_site): only a textual "step N of M" counts; a bare progress bar never does.
+    if (R && R.progress && typeof R.progress === 'object' && R.progress.mode === 'stepText') {
+      return G.stepTextProgress([clip(document.body ? document.body.innerText : '', 20000)]);
+    }
     /** @type {number[]} */
     const out = [];
     for (const p of Array.from(dialog.querySelectorAll('progress'))) {

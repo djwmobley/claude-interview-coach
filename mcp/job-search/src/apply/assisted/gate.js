@@ -18,7 +18,7 @@ export function workdayAssistedConfig(config) {
 
 /**
  * @param {import('pg').ClientBase} client
- * @param {{ config: any, now: Date }} o
+ * @param {{ config: any, now: Date, ats?: string }} o
  * @returns {Promise<{ ok: true, charge: null } |{ ok: false, reason: string }>}
  */
 export async function workdayStartGate(client, o) {
@@ -26,9 +26,11 @@ export async function workdayStartGate(client, o) {
   // Total: the two known modes run (the model fills either way; 'unattended' only changes what the worker
   // does AFTER a verified finish, behind src/apply/submit-gate.js); anything else is refused.
   if (cfg.submitMode !== 'assisted' && cfg.submitMode !== 'unattended') return { ok: false, reason: 'submit_mode_unsupported' };
-  const breaker = await breakerStatus(client, o.now, 'workday');
+  // The application's own ATS decides the breaker and the in-flight slot (company_site has its own).
+  const ats = o.ats === 'company_site' ? 'company_site' : 'workday';
+  const breaker = await breakerStatus(client, o.now, ats);
   if (breaker.tripped) return { ok: false, reason: 'breaker' };
-  if (await hasAssistedInFlight(client, 'workday')) return { ok: false, reason: 'assisted_in_flight' };
+  if (await hasAssistedInFlight(client, ats)) return { ok: false, reason: 'assisted_in_flight' };
   // No daily count: Workday submissions happen on the employer's own tenant, so nothing is reserved.
   return { ok: true, charge: null };
 }

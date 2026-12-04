@@ -3,8 +3,8 @@
  * Assisted apply profile: an employer's own careers site (ats_type 'company_site'; PR A resolves unknown
  * careers hosts to it). Same shape as the Workday profile, so the same model-driven loop (snapshot, answer,
  * upload_resume, advance, finish) runs it. Differences, all fail-closed:
- *   - scope is the ONE visible form that holds a file input (the resume); no step bar exists, so Next is
- *     never allowed (no positive progress signal) and a visible Submit stops the session at the final step
+ *   - scope is the ONE visible form that holds a file input (the resume); Next is allowed only with a textual
+ *     "step N of M" indicator and N < M (no indicator or the last step: refused) and a visible Submit stops the session at the final step
  *     (uncertain_last_step with every field verified -> awaiting_submit). Damian clicks Submit himself;
  *   - the resume upload is confirmed by the file input's own file name (resumeCheck 'fileInput');
  *   - consent, sensitive-class, and label-policy rules come from src/apply/assisted/shared-policy.js, the
@@ -35,6 +35,9 @@ export const COMPANY_SITE_RULES = deepFreeze({
   nameDeny, dataDeny, sent, challengeText, challengeUrl, reviewHeader, alreadyApplied, sessionTimeout, appliedEvidence,
   authLost: { selector: 'input[type="password"]', text: { source: 'sign in to (?:continue|apply)|please (?:sign|log) in|log in to (?:continue|apply)', flags: 'i' } },
   scope: { containerSelector: COMPANY_SITE_FORM_SELECTOR, anyContainer: false },
+  // Next or Continue is allowed ONLY with a textual "step N of M" indicator and N < M; a bare progress bar,
+  // or no indicator, refuses Next (guard.js stepTextProgress -> checkNotLastStep -> uncertain_last_step).
+  progress: { mode: 'stepText' },
   skipUnlabeledHidden: true,
 });
 

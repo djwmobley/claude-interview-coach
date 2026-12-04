@@ -406,7 +406,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
       }
       easyApplyCharge = gate.charge;
     } else if (assistedKind === 'prelude') {
-      const gate = await workdayStartGate(client, { config, now: (workdayDeps.now ?? (() => new Date()))() });
+      const gate = await workdayStartGate(client, { config, ats: app.ats_type, now: (workdayDeps.now ?? (() => new Date()))() });
       if (!gate.ok) {
         log({ evt: 'assisted_deferred', application_id: applicationId, reason: gate.reason });
         return deferred(gate.reason);
@@ -494,7 +494,8 @@ export async function runApplyWorker(applicationId, deps = {}) {
           }),
         }),
         // Unattended submit (spec item 2): the scripted post-finish step. The model never reaches it.
-        submitStep: (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }),
+        // company_site NEVER receives a submit step (explicit, not config-dependent): Damian clicks Submit.
+        submitStep: app.ats_type === 'workday' ? (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }) : undefined,
         // The scripted prelude has already used part of the worker's budget; the model gets what is left.
         runner: workdayDeps.runner ?? createAssistedRunner({
           profile: assistedProfile, env, logDir: env.JOBSEARCH_LOG_DIR, repoRoot: repoRoot(), spawn: nodeSpawn,
@@ -594,7 +595,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
       // Workday (A9): the handoff already removed the route policy from the tab before returning here.
       await parkAwaitingSubmit(client, applicationId, {
         targetId: result.targetId, ledger: result.ledger, screenshotRelPath: result.screenshotRelPath,
-        note: `${assistedKind === 'prelude' ? 'assisted Workday' : 'easy apply'} filled and stopped at Review (${result.reason})`, pageUrl: app.apply_url ?? null, reason: result.reason,
+        note: `${assistedKind === 'prelude' ? `assisted ${assistedProfile ? assistedProfile.label : 'Workday'}` : 'easy apply'} filled and stopped at Review (${result.reason})`, pageUrl: app.apply_url ?? null, reason: result.reason,
         ...(assistedProfile ? { atsLabel: assistedProfile.label } : {}),
         ...(Array.isArray(result.prefilledUnledgered) ? { prefilledUnledgered: result.prefilledUnledgered } : {}),
       });
