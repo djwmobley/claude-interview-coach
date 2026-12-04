@@ -6,6 +6,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { runPrepare } from '../bin/auto-apply.js';
+import { createVerifyCoordinator } from '../src/core/detail-verify.js';
 
 const START = 'https://www.indeed.com/applystart?jk=abc&from=vj';
 const ATS = 'https://boards.greenhouse.io/acme/jobs/123?gh_src=x&utm=y';
@@ -59,12 +60,18 @@ function fakeBrowser(o = {}) {
   /** @type {any[]} */
   const args = [];
   let current = '';
+  let polls = 0;
   const cap = {
     async goto(/** @type {string} */ u) { current = u; log.push(`goto:${u}`); return { status: 200, url: u, cfMitigated: null }; },
     async readJson(/** @type {string} */ name, /** @type {any} */ arg) {
       log.push(`read:${name}`);
+      if (name === 'bodyText') {
+        polls++;
+        return o.clearAfterPolls != null && polls > o.clearAfterPolls ? 'A normal job page. '.repeat(10) : 'Additional Verification Required';
+      }
+      if (name === 'wallMarkers') return {};
       if (name === 'indeedApplyState') args.push(arg);
-      if (name === 'indeedChallengeProbe') return o.challengeOn && o.challengeOn.includes(current) ? { challengeCloudflare: true } : { bodyText: 'A normal job page. '.repeat(10) };
+      if (name === 'indeedChallengeProbe') return o.challengeOn && o.challengeOn.includes(current) && !(o.clearAfterPolls != null && polls > o.clearAfterPolls) ? { challengeCloudflare: true } : { bodyText: 'A normal job page. '.repeat(10) };
       if (name === 'indeedApplyState') return (o.perUrl && o.perUrl[current]) ?? o.state ?? { kind: 'unknown', applyStartUrl: null, href: null, easyApplyOnly: false };
       throw new Error(`unexpected ${name}`);
     },
@@ -81,6 +88,20 @@ function fakeBrowser(o = {}) {
 
 const COMPANY = { kind: 'company_site', applyStartUrl: START, href: null, easyApplyOnly: false };
 
+/**
+ * Injected coordinator: no real sleep, no real ping. `clearedAfterNotices` maps nothing; the page text the
+ * fake cap serves decides clearing (see `clearAfterPolls` in fakeBrowser).
+ * @param {any} browser
+ */
+function fakeVerify(browser, totalCapMs = 90000) {
+  /** @type {string[]} */
+  const notices = [];
+  const coord = createVerifyCoordinator({
+    capFor: async () => browser.capFor('indeed'), sleep: async () => {}, notify: (s) => { notices.push(s); }, totalCapMs,
+  });
+  return { coord, notices };
+}
+
 /** @param {any} client @param {any} cfg @param {any} browser @param {any} [extra] */
 function prepare(client, cfg, browser, extra = {}) {
   /** @type {number[]} */
@@ -88,6 +109,7 @@ function prepare(client, cfg, browser, extra = {}) {
   const p = runPrepare(client, cfg, {
     now: new Date('2026-12-01T12:00:00Z'), dryRun: false, log: () => {}, linkedInBrowser: browser, lookup: PUBLIC,
     classifyExclusion: async () => ({ branch: 'eligible' }), sleep: async (ms) => { sleeps.push(ms); }, rand: () => 0,
+    verify: browser ? fakeVerify(browser).coord : undefined,
     ...extra,
   });
   return p.then((stats) => ({ stats, sleeps }));
@@ -295,5 +317,29 @@ describe('runPrepare: expired Indeed postings and the kind summary', () => {
       kinds: { expired: 1, company_site: 1, unknown: 1 },
       outcomes: { expired: 1, external: 1, none: 1 },
     });
+  });
+});
+
+describe('runPrepare: a challenge pops the page, waits for the owner, then retries the same listing', () => {
+  test('cleared while waiting: the same row is followed again and resolved, Indeed is not halted', async () => {
+    const client = fakeClient([row(1), row(2)]);
+    const { browser } = fakeBrowser({ state: COMPANY, challengeOn: ['https://www.indeed.com/viewjob?jk=k1'], clearAfterPolls: 2 });
+    const v = fakeVerify(browser);
+    const { stats } = await prepare(client, config(), browser, { verify: v.coord });
+    assert.equal(stats.indeedHalt, null);
+    assert.equal(stats.resolved, 2);
+    assert.equal(stats.skippedByReason.indeed_challenge, undefined);
+    assert.deepEqual(v.notices, ['indeed']);
+  });
+
+  test('never cleared: halts Indeed as before after the budget; a later challenge falls back at once with no second notice', async () => {
+    const client = fakeClient([row(1), row(2)]);
+    const { browser } = fakeBrowser({ state: COMPANY, challengeOn: ['https://www.indeed.com/viewjob?jk=k1', 'https://www.indeed.com/viewjob?jk=k2'] });
+    const v = fakeVerify(browser);
+    const { stats } = await prepare(client, config(), browser, { verify: v.coord });
+    assert.equal(stats.indeedHalt, 'challenge');
+    assert.equal(stats.skippedByReason.indeed_challenge, 1);
+    assert.equal(v.notices.length, 1);
+    assert.equal(v.coord.waitedMs, 90000);
   });
 });

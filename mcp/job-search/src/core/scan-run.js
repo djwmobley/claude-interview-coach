@@ -57,7 +57,7 @@ import { SCOPE_GMAIL_READONLY } from './google.js';
 import { planPages, assertPlanWithinCap, reserveBudget } from './budget.js';
 import { makeRateLimiter } from './ratelimit.js';
 import { runSearch } from './scheduler.js';
-import { classifyPage, recordWall, recordClean, sourceEnabled, classifyDetail, isBlockedClass, detailWallKey, normalizeSourceName } from '../browser/wall.js';
+import { classifyPage, isVerificationWall, recordWall, recordClean, sourceEnabled, classifyDetail, isBlockedClass, detailWallKey, normalizeSourceName } from '../browser/wall.js';
 import { DETAIL_OUTCOME_VALUES } from './store-description.js';
 import { createVerifyCoordinator } from './detail-verify.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
@@ -836,6 +836,7 @@ async function executeRun(p) {
   // ---- Detail-block handling (detail-block fix, S5/S6) ----
   /** Sources whose detail fetches are stopped for the rest of this run (a block was observed or their detail backoff is active). */
   const blockedDetailSources = new Set();
+  let indeedPingedThisRun = false;
   const verify = createVerifyCoordinator({
     interactive,
     capFor,
@@ -846,6 +847,12 @@ async function executeRun(p) {
       const entry = { source, code: 'DETAIL_VERIFICATION_NEEDED', severity: /** @type {const} */ ('warning'), message };
       errors.push(entry);
       progress({ run_id: runId, source, notice: message });
+      if (source === 'indeed' && parkApplies() && !indeedPingedThisRun) {
+        // Nobody is watching a scheduled run: reuse the existing phone ping so the owner knows to click.
+        indeedPingedThisRun = true;
+        const ping = await pingIndeedWaiting({ configDir: config.configDir, signal, run: deps.indeedPingRun });
+        if (!ping.ok) log({ evt: 'indeed_ping_failed', run_id: runId, reason: ping.reason });
+      }
       if (!dryRun) {
         try {
           await client.query("UPDATE ic_scan_runs SET errors = coalesce(errors, '[]'::jsonb) || $2::jsonb WHERE id = $1 AND status = 'running'", [runId, JSON.stringify([entry])]);
@@ -923,8 +930,11 @@ async function executeRun(p) {
     }
     pushIndeedWaitingWarning();
     log({ evt: 'indeed_parked', run_id: runId, url: url ?? null, target_id: targetId });
-    const ping = await pingIndeedWaiting({ configDir: config.configDir, signal, run: deps.indeedPingRun });
-    if (!ping.ok) log({ evt: 'indeed_ping_failed', run_id: runId, reason: ping.reason });
+    if (!indeedPingedThisRun) {
+      indeedPingedThisRun = true;
+      const ping = await pingIndeedWaiting({ configDir: config.configDir, signal, run: deps.indeedPingRun });
+      if (!ping.ok) log({ evt: 'indeed_ping_failed', run_id: runId, reason: ping.reason });
+    }
   }
 
   /** True when an earlier run parked Indeed and nobody has re-enabled it. */
@@ -1748,6 +1758,16 @@ async function executeRun(p) {
             const verdict = classifyPage(ev.signals);
             log({ evt: 'page_classified', source: s.name, kind: verdict.kind, reason: verdict.reason, status: ev.signals.status ?? null });
             if (!verdict.stopSource) return { stopSource: false };
+            if (isVerificationWall(verdict.reason) && !dryRun) {
+              // Same mechanism as detail pages: pop the page, notify, wait for the owner to clear it.
+              const waited = await verify.onBlocked(s.name, { url: ev.signals.url ?? null, reason: `blocked:${verdict.reason}` });
+              if (waited === 'cleared' && !ev.retried) {
+                // Same item continues: the scheduler re-fetches this query once with the clearance cookie.
+                log({ evt: 'list_verify_cleared', run_id: runId, source: s.name });
+                return { stopSource: false, retry: true };
+              }
+              log({ evt: 'list_verify_fallback', run_id: runId, source: s.name, reason: verdict.reason });
+            }
             if (s.name === 'indeed' && verdict.reason === 'indeed_verification' && parkApplies()) {
               await parkIndeed(ev.signals.url ?? null);
               return { stopSource: true };

@@ -104,6 +104,8 @@ import { INTERMEDIARY_HOSTS } from '../src/apply/apply-target.js';
 import { persistApplyTargetForListing, LIFETIME_PROBE_ATTEMPTS } from '../src/core/apply-target-persist.js';
 import { prepareLinkedInListing, openLinkedInProbeBrowser, createLinkedInLiveCheck } from '../src/apply/linkedin-button-prepare.js';
 import { followIndeedListing } from '../src/apply/indeed-follow.js';
+import { createVerifyCoordinator } from '../src/core/detail-verify.js';
+import { pingIndeedWaiting } from '../src/core/indeed-ping.js';
 import { reserveBudget, remainingBudget } from '../src/core/budget.js';
 import { selectCandidates, isUsLocation, isHourlyPaySignal, classifyCandidate, countAutoApprovedToday } from '../src/core/auto-apply-select.js';
 import { exclusionConfigPath, loadExclusionConfig, classifyExclusion } from '../src/apply/exclusions.js';
@@ -392,10 +394,25 @@ export async function acquireLockWithPoll(client, opts) {
  *   breakerStatus?: (c: import('pg').ClientBase, now?: Date) => Promise<{ tripped: boolean }>,
  *   sleep?: (ms: number) => Promise<void>,
  *   rand?: () => number,
+ *   verify?: ReturnType<typeof createVerifyCoordinator>,
  * }} opts
  * @returns {Promise<{ attempted: number, resolved: number, unresolved: number, skipped: number, skippedByReason: Record<string, number>, stoppedBy: string|null, remaining: number, linkedinTaken: number, linkedinHalt: string|null, linkedinBranches: Record<string, number>, neverProbedSeen: number, neverProbedAttempted: number }>}
  */
 export async function runPrepare(client, config, opts) {
+  // One mechanism for every human-verification page: pop it in scan Chrome, notify, wait for the owner,
+  // then retry the same listing once. Out of budget (10 minutes, shared) falls back to the halt below.
+  const verify = opts.verify ?? createVerifyCoordinator({
+    capFor: async (source) => {
+      const b = /** @type {any} */ (opts.linkedInBrowser);
+      return source === 'indeed' && typeof b?.capFor === 'function' ? b.capFor('indeed') : (b?.cap ?? null);
+    },
+    sleep: opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    log: opts.log,
+    notify: async () => {
+      const ping = await pingIndeedWaiting({ configDir: config.configDir });
+      if (!ping.ok) opts.log({ evt: 'auto_apply_verify_ping_failed', reason: ping.reason });
+    },
+  });
   const probeRegistry = buildProbeRegistryFromAtsApply(config.atsApply, INTERMEDIARY_HOSTS);
   const stats = {
     attempted: 0, resolved: 0, unresolved: 0, skipped: 0, skippedByReason: /** @type {Record<string, number>} */ ({}), stoppedBy: /** @type {string|null} */ (null), remaining: 0,
@@ -586,11 +603,16 @@ export async function runPrepare(client, config, opts) {
       if (stats.indeedLoads > 0) await sleep(indeedDelayLo + Math.floor(rand() * (indeedDelayHi - indeedDelayLo + 1)));
       stats.indeedLoads++;
       try {
-        const followed = await followIndeedListing(/** @type {any} */ (opts.linkedInBrowser), target, {
+        const followOnce = () => followIndeedListing(/** @type {any} */ (opts.linkedInBrowser), target, {
           sleep: opts.sleep, lookup: opts.lookup, log: opts.log,
           listing: { url: row.url, url_normalized: row.url_normalized, external_id: row.external_id },
           onKind: (kind) => { stats.indeedKinds.kinds[kind] = (stats.indeedKinds.kinds[kind] ?? 0) + 1; },
         });
+        let followed = await followOnce();
+        if (followed.outcome === 'challenge' && (await verify.onBlocked('indeed', { url: target, reason: 'blocked:indeed_verification' })) === 'cleared') {
+          followed = await followOnce();
+          if (followed.outcome === 'challenge') verify.markDeferred('indeed');
+        }
         stats.indeedKinds.outcomes[followed.outcome] = (stats.indeedKinds.outcomes[followed.outcome] ?? 0) + 1;
         if (followed.outcome === 'expired') {
           // Same writes as the LinkedIn closed branch: a posting Indeed says is expired is retired, counted as a
@@ -632,6 +654,15 @@ export async function runPrepare(client, config, opts) {
           probeRegistry, reprobeAfterHours: config.autoApply.reprobeAfterHours, now: opts.now, dryRun: opts.dryRun, fetch: opts.fetch, lookup: opts.lookup,
           log: opts.log, sleep: opts.sleep,
         });
+        if (result.outcome === 'halted_challenge' && (await verify.onBlocked('linkedin', { url: row.url ?? null, reason: 'blocked:captcha' })) === 'cleared') {
+          result = await prepareLinkedIn(client, listing, {
+            cap: /** @type {any} */ (opts.linkedInBrowser).cap,
+            probeSession: /** @type {any} */ (opts.linkedInBrowser).probeSession,
+            probeRegistry, reprobeAfterHours: config.autoApply.reprobeAfterHours, now: opts.now, dryRun: opts.dryRun, fetch: opts.fetch, lookup: opts.lookup,
+            log: opts.log, sleep: opts.sleep,
+          });
+          if (result.outcome === 'halted_challenge') verify.markDeferred('linkedin');
+        }
         if (result.branch) stats.linkedinBranches[result.branch] = (stats.linkedinBranches[result.branch] ?? 0) + 1;
         if (result.outcome === 'halted_challenge' || result.outcome === 'halted_auth_wall') {
           stats.linkedinHalt = String(result.branch);
