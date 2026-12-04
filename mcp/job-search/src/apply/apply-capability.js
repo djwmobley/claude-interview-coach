@@ -237,7 +237,7 @@ const PAGE_STATE_FN = (_root, req) => {
  * @param {Element} _root unused (run through page.$eval('html', ...))
  * @param {{ nonce: string, max: number }} req
  */
-const LIST_CONTROLS_FN = (_root, req) => {
+export const LIST_CONTROLS_FN = (_root, req) => {
   const clip = (/** @type {unknown} */ s, /** @type {number} */ n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
   const isVisible = (/** @type {Element} */ el) => {
     const r = el.getBoundingClientRect();
@@ -249,7 +249,27 @@ const LIST_CONTROLS_FN = (_root, req) => {
   for (const el of Array.from(document.querySelectorAll('[data-jobsearch-ctl]'))) el.removeAttribute('data-jobsearch-ctl');
   const els = Array.from(document.querySelectorAll('a[href], button, [role="button"], [role="link"], input[type="button"], input[type="submit"], input[type="image"]'))
     .filter((el) => isVisible(el) && !(/** @type {any} */ (el).disabled) && el.getAttribute('aria-disabled') !== 'true')
-    .slice(0, req.max);
+    .slice(0, req.max)
+    .filter((el) => {
+      // Keep a control only if, scrolled to the center, the topmost element at its center is the control, a
+      // descendant, or (shadow DOM) a shadow host that contains it. A chatbot or banner covering it drops it.
+      try {
+        /** @type {any} */ (el).scrollIntoView({ block: 'center', inline: 'center' });
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (!top) return false;
+        if (top === el || el.contains(top)) return true;
+        /** @type {any} */
+        let n = el;
+        while (n) {
+          if (n === top) return true;
+          n = n.parentNode || n.host;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    });
   return els.map((el, idx) => {
     const anyEl = /** @type {any} */ (el);
     el.setAttribute('data-jobsearch-ctl', `${req.nonce}:${idx}`);

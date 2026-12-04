@@ -249,6 +249,7 @@ async function prepare(cap0, ctx) {
       return plain();
     }
     trail.push({ step: trail.length + 1, class: cls.class, idx: cls.idx, reason: cls.reason });
+    if (typeof ctx.log === 'function') ctx.log({ evt: 'page_step', application_id: cap.applicationId, step: trail.length, class: cls.class, idx: cls.idx, controls: listed.controls.length, reason: cls.reason });
     const modelNote = { page_class: cls.class, model_reason: cls.reason, page_steps: trail };
 
     if (cls.class === 'closed_posting') {
@@ -267,7 +268,14 @@ async function prepare(cap0, ctx) {
     if (refuseControl([control.name, ...(control.labels ?? [])])) {
       return park(ctx, 'unrecognized_page', `The control "${String(control.name).slice(0, 80)}" looks like a submit control; it was not clicked. Apply by hand.`, { assisted_reason: 'click_refused', ...modelNote });
     }
-    const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${control.idx}"]`);
+    /** @type {{ clicked: boolean }} */
+    let r;
+    try {
+      r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${control.idx}"]`);
+    } catch (err) {
+      if (cap.signal && cap.signal.aborted) throw err;
+      return park(ctx, 'unrecognized_page', 'The Apply control could not be clicked; apply by hand.', { assisted_reason: 'click_failed', ...modelNote });
+    }
     if (!r.clicked) return park(ctx, 'unrecognized_page', 'The Apply control could not be clicked; apply by hand.', { assisted_reason: 'no_form', ...modelNote });
     clicks += 1;
     if (typeof cap.settle === 'function') await cap.settle(5000);
