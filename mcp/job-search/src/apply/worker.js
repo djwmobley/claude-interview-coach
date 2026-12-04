@@ -45,7 +45,7 @@ import { resolveOutputPath } from '../core/documents.js';
 import { checkResumeFile } from '../core/resume-content-gate.js';
 import { hostsForAts, greenhouseEmbedUrl } from './ats-detect.js';
 import { parseAnswerBank, matchQuestion } from './answers.js';
-import { buildRegistry, guardUrl } from '../core/urlguard.js';
+import { buildRegistry } from '../core/urlguard.js';
 import { guardApplyTarget } from './company-site-guard.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
 import { makeApplyCapability } from './apply-capability.js';
@@ -867,12 +867,15 @@ export async function runApplyWorker(applicationId, deps = {}) {
     if (p.targetMarkerFile) await session.reconcileTargets(p.targetMarkerFile);
     await session.reconcile();
     const page = await session.attachPage({
-      mode: 'apply', tenantHost, atsHosts: hostsForAts(app.ats_type), uploadHosts: adapter.uploadHosts ?? [], signal: controller.signal,
+      mode: 'apply', tenantHost, atsHosts: hostsForAts(app.ats_type), uploadHosts: adapter.uploadHosts ?? [], anyHost: app.ats_type === 'company_site', signal: controller.signal,
     });
     // A8: the marker lists this tab BEFORE any lease is issued.
     if (p.targetMarkerFile) await session.writeTargetMarker(p.targetMarkerFile);
 
-    const guarded = await guardUrl(app.apply_url, buildRegistry(cfg), { source: app.ats_type, lookup: p.lookup });
+    // The same single admission as the non-assisted path (guardApplyTarget): company_site needs no registry entry.
+    const gt = await guardApplyTarget(app, buildRegistry(cfg), { source: app.ats_type, lookup: p.lookup });
+    if ('parked' in gt) return fail(gt.parked.pendingQuestion);
+    const guarded = gt.guarded;
     await page.goto(guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
 
     const cap = makeApplyCapability(page, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot, policyFor: (/** @type {any} */ pg) => session?.policyFor(pg) });
