@@ -1149,7 +1149,7 @@ export const REROUTE_FROM_STATES = Object.freeze(['approved', 'needs_human']);
  * state_not_reroutable | state_changed | submit_request_sent | requires_human_retry.
  * @param {import('pg').ClientBase} c already inside a transaction
  * @param {number} id
- * @param {{ atsType: string, applyUrl: string, actor?: string, note?: string|null, expectedFromState?: string|null, listingTarget?: { applyUrl: string, applyAts: string }|null }} o
+ * @param {{ atsType: string, applyUrl: string, actor?: string, note?: string|null, expectedFromState?: string|null, fromStates?: readonly string[], listingTarget?: { applyUrl: string, applyAts: string }|null }} o
  */
 export async function rerouteAtsUnwrapped(c, id, o) {
   if (!ATS_TYPES.includes(o.atsType)) throw new JobSearchError('VALIDATION', `ats_type must be one of ${ATS_TYPES.join(', ')}`, { details: { reason: 'ats_type_invalid' } });
@@ -1158,7 +1158,9 @@ export async function rerouteAtsUnwrapped(c, id, o) {
   const cur = await c.query(`SELECT ${APPLICATION_COLS} FROM ic_job_applications WHERE id = $1 FOR UPDATE`, [id]);
   if (cur.rowCount === 0) throw new JobSearchError('NOT_FOUND', `application ${id} not found`);
   const row = cur.rows[0];
-  if (!REROUTE_FROM_STATES.includes(row.state)) {
+  // `fromStates` widens the allowed set for one caller only: the worker's own run, which holds the row in
+  // 'submitting' while a company_site landing is handed to its ATS (src/apply/reroute.js rerouteLandedAts).
+  if (!(o.fromStates ?? REROUTE_FROM_STATES).includes(row.state)) {
     throw new JobSearchError('VALIDATION', `rerouteAts() refuses application ${id} in state "${row.state}"`, { details: { reason: 'state_not_reroutable', from: row.state } });
   }
   if (o.expectedFromState && row.state !== o.expectedFromState) {

@@ -336,6 +336,58 @@ export async function rerouteApplication(applicationId, readState, deps) {
 }
 
 /**
+ * A company_site landing that is really a known ATS (a careers page whose Apply leads to Workday): the
+ * worker's own run, which already holds the application lock and has the row in 'submitting', moves the
+ * application to that ATS. Same gates as rerouteApplication, no LinkedIn probe: the per-run reroute cap,
+ * UNATTENDED_ATS plus fresh atsAllow, the A3 company match against the listing, and the exclusion gate with
+ * the NEW url in the same transaction as the write. The state is left alone (the worker parks the row after
+ * the prelude), so a human resumes it on the new ATS. Never throws for a refusal; returns the closed shape
+ * the adapter reads (`outcome: 'rerouted'` or anything else = it parks itself).
+ * @param {import('pg').ClientBase} client the worker's own connection (already holds the application lock)
+ * @param {number} applicationId
+ * @param {{ url: string, ats: string }} landed
+ * @param {RerouteDeps & { rerouteAts?: typeof rerouteAtsUnwrapped }} deps
+ * @returns {Promise<{ outcome: 'rerouted'|'parked'|'deferred'|'skipped', reason: string|null, ats?: string }>}
+ */
+export async function rerouteLandedAts(client, applicationId, landed, deps) {
+  const ats = String(landed?.ats ?? '');
+  const applyUrl = String(landed?.url ?? '');
+  if (deps.runBudget.used >= deps.runBudget.max) return { outcome: 'deferred', reason: 'reroute_cap' };
+  const app = await getApplication(client, applicationId);
+  if (!app || app.state !== 'submitting') return { outcome: 'skipped', reason: `state_${app?.state ?? 'missing'}` };
+  const usc = unattendedSubmitConfig(deps.freshConfig());
+  if (!UNATTENDED_ATS.includes(ats) || !usc.atsAllow.includes(ats)) return { outcome: 'parked', reason: 'reroute_ats_not_allowed', ats };
+  const listing = (await client.query(
+    `SELECT id, company, company_norm, title, title_norm, description, coalesce(url_normalized, url) AS source_url FROM ic_job_listings WHERE id = $1`,
+    [app.listing_id],
+  )).rows[0];
+  if (!listing) return { outcome: 'parked', reason: 'reroute_listing_missing', ats };
+  const match = companyMatchesTarget({ company: listing.company ?? null, companyNorm: listing.company_norm ?? null }, applyUrl);
+  if (!match.ok) return { outcome: 'parked', reason: 'reroute_company_mismatch', ats };
+  deps.runBudget.used++;
+  try {
+    const verdict = await withTransaction(client, async (c) => {
+      const v = await (deps.classifyExclusion ?? defaultClassifyExclusion)({
+        id: Number(listing.id), company: listing.company ?? null, companyNorm: listing.company_norm ?? null,
+        title: listing.title ?? null, titleNorm: listing.title_norm ?? null, applyUrl, sourceUrl: listing.source_url ?? null, description: listing.description ?? null,
+      }, { client: c, config: deps.exclusionConfig, excludeApplicationId: applicationId });
+      if (v.branch !== 'eligible') return v;
+      await (deps.rerouteAts ?? rerouteAtsUnwrapped)(c, applicationId, {
+        atsType: ats, applyUrl, actor: 'auto', note: `rerouted from company_site landing to ${ats}`,
+        expectedFromState: 'submitting', fromStates: ['submitting'],
+      });
+      return v;
+    });
+    if (verdict.branch !== 'eligible') return { outcome: 'parked', reason: 'reroute_exclusion', ats };
+  } catch (err) {
+    const reason = /** @type {any} */ (err)?.details?.reason;
+    if (isStateChangedRefusal(err) || reason === 'submit_request_sent' || reason === 'requires_human_retry') return { outcome: 'skipped', reason: String(reason ?? 'state_changed') };
+    throw err;
+  }
+  return { outcome: 'rerouted', reason: null, ats };
+}
+
+/**
  * Report summary of a run's reroute results (Item 2): every result in exactly one bucket. A noted
  * needs_human row counts as parked (its existing park stays, with the reason noted).
  * @param {Array<{ outcome: string, reason?: string|null, ats?: string|null }>} results

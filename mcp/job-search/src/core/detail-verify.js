@@ -117,3 +117,20 @@ export function createVerifyCoordinator(deps) {
     get poppedSources() { return [...popped]; },
   };
 }
+
+/** @type {ReturnType<typeof createVerifyCoordinator>|null} */
+let runCoordinator = null;
+
+/**
+ * Register the auto-apply run's coordinator so every later consumer in the process (the apply worker's
+ * company_site prelude) waits against the SAME run-level budget instead of opening a second one.
+ * @param {ReturnType<typeof createVerifyCoordinator>|null} coordinator
+ */
+export function setRunVerifyCoordinator(coordinator) {
+  runCoordinator = coordinator;
+}
+
+/** The registered run coordinator, or null when no run has registered one. */
+export function getRunVerifyCoordinator() {
+  return runCoordinator;
+}

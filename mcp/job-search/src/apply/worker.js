@@ -60,6 +60,7 @@ import { runAssistedHandoff } from './assisted/handoff.js';
 import { workdayStartGate, workdayAssistedConfig } from './assisted/gate.js';
 import { createAssistedRunner } from './assisted/runner.js';
 import { spawn as nodeSpawn } from 'node:child_process';
+import { makePreludeHooks } from './prelude-hooks.js';
 
 /** A credential store read/write failure raised through ctx.credentials; the worker parks these in needs_human. */
 class CredentialStoreError extends Error {
@@ -255,6 +256,10 @@ function checkLinkedResume(outputRoot, relPath) {
  * @property {typeof preSubmitExclusionRecheck} [preSubmitExclusionRecheck] test seam ONLY -- see
  *   preSubmitExclusionRecheck's own export for why a test suite with shared company/title fixtures across
  *   many unrelated test cases needs this. Never set by bin/apply.js or bin/auto-apply.js.
+ * @property {any} [verify] test seam: the verification coordinator handed to the prelude (default: the auto-apply
+ *   run's registered coordinator, see src/apply/prelude-hooks.js).
+ * @property {(o: { url: string, ats: string }) => Promise<any>} [reroute] test seam: the landed-ATS reroute hook.
+ * @property {{ used: number, max: number }} [rerouteBudget] per-run reroute cap shared with the caller's reroute pre-pass.
  * @property {() => any} [loadFreshConfig] unattended submit (spec v2 C1): the config read AT CLICK TIME.
  *   Default: a fresh, uncached loadConfig of the same config directory. Test seam.
  * @property {(client: import('pg').ClientBase, app: any) => Promise<{ branch: string, reason?: string }>} [clickTimeExclusionCheck]
@@ -482,7 +487,10 @@ export async function runApplyWorker(applicationId, deps = {}) {
         ttlMs, breakerHours: wdCfg.breakerHours,
         prelude: () => runPrelude({
           client, app, controller, adapter: adapters[app.ats_type], outputRoot, bank, env, config, connectSession, progress, log, lookup: deps.lookup, targetMarkerFile, credentials, gmailVerify, sleep,
-          verify: deps.verify, reroute: deps.reroute,
+          ...makePreludeHooks({
+            client, applicationId, config, log, sleep, exclusionConfig, freshConfig: loadFreshConfig,
+            verify: deps.verify, reroute: deps.reroute, rerouteBudget: deps.rerouteBudget,
+          }),
         }),
         // Unattended submit (spec item 2): the scripted post-finish step. The model never reaches it.
         submitStep: (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }),
