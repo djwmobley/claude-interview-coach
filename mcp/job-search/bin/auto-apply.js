@@ -790,6 +790,12 @@ export function defaultDriverDeps(o) {
   };
 }
 
+/** The review gate: true only for the exact string 'PASS'. Total: everything else is a park.
+ * @param {unknown} verdict */
+export function isReviewPass(verdict) {
+  return verdict === 'PASS';
+}
+
 /**
  * The apply phase for ONE selected candidate: createApplication -> resume -> review (ADVISORY, never a
  * submit gate -- submit-on-resume spec section 1) -> approve (actor:'auto') -> runApplyWorker. Never
@@ -851,6 +857,13 @@ export async function applyOneCandidate(row, deps) {
     reviewReason = reviewResult.reason ?? null;
   } catch (err) {
     deps.log({ evt: 'auto_apply_review_advisory', application_id: app.id, ...errFields(err) });
+  }
+
+  // Review gate (owner decision 2026-12): the chain proceeds only after an exact 'PASS'. Anything else
+  // (FAIL, null, unknown, other casing) parks the application at docs_ready: no approve(), so no cap slot.
+  if (!isReviewPass(reviewVerdict)) {
+    deps.log({ evt: 'auto_apply_review_parked', application_id: app.id, review_verdict: reviewVerdict, review_reason: reviewReason });
+    return { outcome: 'review_parked', listingId: row.listingId, applicationId: app.id, review_verdict: reviewVerdict, review_reason: reviewReason };
   }
 
   try {
@@ -1153,6 +1166,17 @@ export async function runSingleApplication(id, deps) {
     } catch (err) {
       deps.log({ evt: 'auto_apply_single_review_advisory', application_id: id, ...errFields(err) });
     }
+  }
+
+  // Review gate on the 'auto' approve (owner-driven assistedRedrive stays ungated). When review did not run
+  // here, only a persisted PASS on the application's current resume doc counts.
+  if (!retriedFailed && !assistedRedrive) {
+    const effectiveVerdict = ranResumeRunner ? reviewVerdict : (app.resume_doc_id ? (app.review_verdict ?? null) : null);
+    if (!isReviewPass(effectiveVerdict)) {
+      deps.log({ evt: 'auto_apply_single_review_parked', application_id: id, review_verdict: effectiveVerdict, review_reason: reviewReason });
+      return { outcome: 'review_parked', applicationId: id, listingId: app.listing_id, review_verdict: effectiveVerdict, review_reason: reviewReason };
+    }
+    reviewVerdict = effectiveVerdict; // reuse path: report the persisted PASS this approve relied on
   }
 
   if (!retriedFailed) {

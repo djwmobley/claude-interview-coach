@@ -103,6 +103,24 @@ describe('collectAutoApply/renderers: advisory review counts (submit-on-resume s
     assert.equal(data.submittedNoVerdict, 2); // listing 3 (explicit null) + listing 4 (field absent)
   });
 
+  test('review gate: review_parked is not applied, is counted separately, and renders in all three formats', async () => {
+    const client = { async query() { return { rows: [] }; } };
+    const data = await collectAutoApply(client, {
+      select: { results: [] },
+      applied: [
+        { listingId: 1, outcome: 'applied', review_verdict: 'PASS' },
+        { listingId: 2, outcome: 'review_parked', review_verdict: 'FAIL' },
+        { listingId: 3, outcome: 'review_parked', review_verdict: null },
+      ],
+    });
+    assert.equal(data.appliedCount, 1);
+    assert.equal(data.reviewParkedCount, 2);
+    assert.equal(data.submittedReviewFail, 0);
+    for (const render of [renderAutoApplyText, renderAutoApplyHtml, renderAutoApplyMarkdown]) {
+      assert.match(render(data), /parked at review \(docs_ready\): 2/);
+    }
+  });
+
   test('the advisory line renders in text/html/markdown only when at least one count is nonzero', async () => {
     const client = { async query() { return { rows: [] }; } };
     const clean = await collectAutoApply(client, { select: { results: [] }, applied: [{ listingId: 1, outcome: 'applied', review_verdict: 'PASS' }] });

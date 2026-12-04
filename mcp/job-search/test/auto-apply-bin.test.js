@@ -158,7 +158,31 @@ describe('applyOneCandidate: advisory review (submit-on-resume spec section 1) -
     return { listingId: 1, applyAts: 'greenhouse', applyUrl: 'https://boards.greenhouse.io/acme/jobs/1', ...overrides };
   }
 
-  test('a FAIL verdict still calls approve and the worker (advisory only), and consumes a cap slot', async () => {
+  test('review gate: only the exact string PASS approves; FAIL, null, lowercase, padded, and unknown park without approve or worker', async () => {
+    for (const verdict of ['FAIL', null, undefined, 'pass', 'PASS ', 'Pass', 'MAYBE', '']) {
+      /** @type {string[]} */
+      const calls = [];
+      let withClientCalls = 0;
+      const deps = {
+        withClientFn: async () => { withClientCalls++; return { id: 61, listing_id: 1 }; },
+        resumeRunner: { run: async () => ({ ok: true, markdownPath: 'output/markdown/x.md' }) },
+        reviewRunner: { run: async () => ({ ok: true, verdict, reason: 'why' }) },
+        runWorker: async () => { calls.push('worker'); return { ok: true, status: 'submitted' }; },
+        outputRoot: '/tmp/output',
+        env: {},
+        log: () => {},
+      };
+      const r = await applyOneCandidate(makeRow(), deps);
+      assert.equal(r.outcome, 'review_parked', String(verdict));
+      assert.equal(r.applicationId, 61);
+      assert.equal(r.review_verdict, verdict ?? null);
+      assert.equal(r.review_reason, 'why');
+      assert.deepEqual(calls, [], 'worker never runs');
+      assert.equal(withClientCalls, 1, `only createApplication ran; no approve, no cap slot (${String(verdict)})`);
+    }
+  });
+
+  test('legacy: a FAIL verdict used to approve (advisory); now it parks and consumes no cap slot', async () => {
     /** @type {string[]} */
     const calls = [];
     const deps = {
@@ -177,15 +201,15 @@ describe('applyOneCandidate: advisory review (submit-on-resume spec section 1) -
       return { id: 99, state: 'approved' }; // stands in for approve()'s row -- fn is never actually invoked
     };
     const r = await applyOneCandidate(makeRow(), deps);
-    assert.equal(r.outcome, 'applied');
+    assert.equal(r.outcome, 'review_parked');
     assert.equal(r.applicationId, 99);
     assert.equal(r.review_verdict, 'FAIL');
     assert.equal(r.review_reason, 'review_failed');
-    assert.deepEqual(calls, ['resume', 'review', 'approve_or_other_db_call', 'worker']);
-    assert.equal(withClientCalls, 2); // createApplication + approve -- a cap slot IS consumed
+    assert.deepEqual(calls, ['resume', 'review']);
+    assert.equal(withClientCalls, 1); // createApplication only -- no approve, no cap slot
   });
 
-  test('a review-runner throw is advisory, never a review_failed outcome -- the chain still proceeds with review_verdict null', async () => {
+  test('a review-runner throw is not a review_failed outcome -- it parks (no verdict is not a PASS) with review_verdict null', async () => {
     /** @type {string[]} */
     const calls = [];
     let withClientCalls = 0;
@@ -199,10 +223,10 @@ describe('applyOneCandidate: advisory review (submit-on-resume spec section 1) -
       log: () => {},
     };
     const r = await applyOneCandidate(makeRow(), deps);
-    assert.equal(r.outcome, 'applied');
+    assert.equal(r.outcome, 'review_parked');
     assert.equal(r.review_verdict, null);
     assert.equal(r.review_reason, null);
-    assert.deepEqual(calls, ['resume', 'review', 'worker']);
+    assert.deepEqual(calls, ['resume', 'review']);
   });
 
   test('an ok:false resume result parks with resume_failed, never reaches review or approve', async () => {
@@ -276,7 +300,7 @@ describe('applyOneCandidate: advisory review (submit-on-resume spec section 1) -
         throw new Error('approve boom'); // second call is approve()
       },
       resumeRunner: { run: async () => ({ ok: true, markdownPath: 'output/markdown/x.md' }) },
-      reviewRunner: { run: async () => ({ ok: true, verdict: 'FAIL', reason: 'review_failed' }) },
+      reviewRunner: { run: async () => ({ ok: true, verdict: 'PASS', reason: 'ok_reason' }) },
       runWorker: async () => ({ ok: true, status: 'submitted' }),
       outputRoot: '/tmp/output',
       env: {},
@@ -284,8 +308,8 @@ describe('applyOneCandidate: advisory review (submit-on-resume spec section 1) -
     };
     const r = await applyOneCandidate(makeRow(), deps);
     assert.equal(r.outcome, 'approve_failed');
-    assert.equal(r.review_verdict, 'FAIL');
-    assert.equal(r.review_reason, 'review_failed');
+    assert.equal(r.review_verdict, 'PASS');
+    assert.equal(r.review_reason, 'ok_reason');
     assert.equal(withClientCalls, 2);
   });
 
@@ -1308,12 +1332,48 @@ describe('runSingleApplication: --application re-drive (submit-on-resume spec se
     const appId = await seedApplication(listingId, {
       state: 'needs_human', pendingQuestion: { kind: 'resume_failed', label: 'Resume drafting failed: approve_failed' }, resumeDocId: docId,
     });
+    await client.query(`UPDATE ic_job_applications SET review_verdict = 'PASS' WHERE id = $1`, [appId]);
     let resumeCalled = false;
     const r = await runSingleApplication(appId, baseSingleDeps({ resumeRunner: { run: async () => { resumeCalled = true; return { ok: false }; } } }));
     assert.equal(resumeCalled, false, 'the resume runner is never invoked when a document is already linked');
     assert.equal(r.outcome, 'applied');
-    // No fresh markdown from this run -- review must never have been asked to run.
-    assert.equal(r.review_verdict, null);
+    // No fresh markdown from this run -- review never ran; the persisted PASS on the linked doc is what approved.
+    assert.equal(r.review_verdict, 'PASS');
+  });
+
+  test('review gate: a linked doc with NO persisted verdict (or a persisted FAIL) parks at docs_ready, nothing approved, no cap slot', async () => {
+    for (const persisted of [null, 'FAIL']) {
+      const listingId = await insertListing();
+      const relPath = `resumes/Gate ${String(persisted)}.docx`;
+      writeResumeFile(relPath);
+      const docId = await insertDocument(listingId, relPath);
+      const appId = await seedApplication(listingId, { state: 'docs_ready', resumeDocId: docId });
+      if (persisted) await client.query(`UPDATE ic_job_applications SET review_verdict = $2 WHERE id = $1`, [appId, persisted]);
+      let workerCalled = false;
+      const r = await runSingleApplication(appId, baseSingleDeps({ runWorker: async () => { workerCalled = true; return { ok: true, status: 'submitted' }; } }));
+      assert.equal(r.outcome, 'review_parked', String(persisted));
+      assert.equal(r.review_verdict, persisted);
+      assert.equal(workerCalled, false);
+      assert.equal((await getApplication(client, appId)).state, 'docs_ready');
+      const ev = await client.query(`SELECT 1 FROM ic_job_application_events WHERE application_id = $1 AND to_state = 'approved'`, [appId]);
+      assert.equal(ev.rowCount, 0, 'no approved transition, so no cap slot');
+    }
+  });
+
+  test('review gate: a fresh review FAIL during re-drive parks; assistedRedrive (owner-driven) stays ungated', async () => {
+    const listingId = await insertListing();
+    const appId = await seedApplication(listingId, { state: 'drafting' });
+    const r = await runSingleApplication(appId, baseSingleDeps({ reviewRunner: { run: async () => ({ ok: true, verdict: 'FAIL', reason: 'bad' }) } }));
+    assert.equal(r.outcome, 'review_parked');
+    assert.equal(r.review_reason, 'bad');
+    assert.equal((await getApplication(client, appId)).state, 'docs_ready');
+
+    const listingId2 = await insertListing();
+    const appId2 = await seedApplication(listingId2, { state: 'drafting' });
+    await client.query(`UPDATE ic_job_applications SET ats_type = 'linkedin_easy' WHERE id = $1`, [appId2]);
+    const r2 = await runSingleApplication(appId2, baseSingleDeps({ classifyCandidateFn: () => 'easy_apply_assisted', reviewRunner: { run: async () => ({ ok: true, verdict: 'FAIL', reason: 'bad' }) } }));
+    assert.equal(r2.outcome, 'applied');
+    assert.equal((await getApplication(client, appId2)).state, 'approved');
   });
 
   test('re-drive from docs_ready: skips the resume runner AND review entirely, still approves and submits', async () => {
@@ -1322,6 +1382,7 @@ describe('runSingleApplication: --application re-drive (submit-on-resume spec se
     writeResumeFile(relPath);
     const docId = await insertDocument(listingId, relPath);
     const appId = await seedApplication(listingId, { state: 'docs_ready', resumeDocId: docId });
+    await client.query(`UPDATE ic_job_applications SET review_verdict = 'PASS' WHERE id = $1`, [appId]);
     let resumeCalled = false;
     let reviewCalled = false;
     const r = await runSingleApplication(appId, baseSingleDeps({
@@ -1331,7 +1392,7 @@ describe('runSingleApplication: --application re-drive (submit-on-resume spec se
     assert.equal(resumeCalled, false);
     assert.equal(reviewCalled, false);
     assert.equal(r.outcome, 'applied');
-    assert.equal(r.review_verdict, null);
+    assert.equal(r.review_verdict, 'PASS');
   });
 
   test('a resume-runner failure on re-drive is reported as resume_failed with review fields null', async () => {
@@ -1346,13 +1407,13 @@ describe('runSingleApplication: --application re-drive (submit-on-resume spec se
     assert.equal(r.review_reason, null);
   });
 
-  test('a review-runner throw during re-drive is advisory only -- the chain still reaches applied', async () => {
+  test('a review-runner throw during re-drive yields no verdict, which parks (not a PASS)', async () => {
     const listingId = await insertListing();
     const appId = await seedApplication(listingId, { state: 'drafting' });
     const r = await runSingleApplication(appId, baseSingleDeps({
       reviewRunner: { run: async () => { throw new Error('review-cv crashed'); } },
     }));
-    assert.equal(r.outcome, 'applied');
+    assert.equal(r.outcome, 'review_parked');
     assert.equal(r.review_verdict, null);
   });
 
