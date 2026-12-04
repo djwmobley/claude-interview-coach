@@ -63,7 +63,10 @@ informational for a human reading the application event log later.
 
 For each of the 10 extracted keywords:
 - Check whether it appears in the CV (case-insensitive, but exact product names must match: "React Native" is not the same as "React").
-- Flag any missing keyword as a **CRITICAL** issue.
+- Look up each missing keyword in the candidate's source data (`data/`, excluding `data/project-background/`). Classify it:
+  - Data supports the keyword but the CV leaves it out: **CRITICAL**.
+  - Data does not support it (the candidate lacks that skill or experience): **WARNING**. A WARNING never fails the review.
+  - Exception: a hardware or infrastructure gap the data does not support (for example data center operations, network or server engineering, hardware design) stays **CRITICAL**.
 
 **Special attention to technology sub-products:**
 - If the posting specifies a product variant or sub-service, the CV must match that specificity: don't rely on the broader product name alone (e.g., if the posting says "PostgreSQL", the word "PostgreSQL" must appear, not just "SQL" or "database").
@@ -143,7 +146,7 @@ Present results as a concise severity-grouped table:
 - Z minor issues (nice to fix)
 ```
 
-**PASS criteria:** Zero CRITICAL issues.
+**PASS criteria:** Zero CRITICAL issues (WARNING issues do not affect the verdict).
 **FAIL criteria:** One or more CRITICAL issues.
 
 If the CV fails, list the critical issues prominently with specific suggested fixes.
@@ -178,7 +181,7 @@ VERDICT: PASS
 when present), each as `{severity, text}` with `text` a short, specific
 description (include the location inline in the text, e.g. "(Line 51)" --
 there is no separate location field). `critical_count`/`important_count`/
-`minor_count` must match the counts in `findings`. This block is parsed
+`minor_count` must match the counts in `findings`. WARNING findings go in `findings` with severity `WARNING` and are not counted in any of the three counts. This block is parsed
 mechanically by src/dashboard/review-runner.js: it reads ONLY the VERDICT
 line and this json block, never the prose report above it, so keep both
 exactly in this shape -- the literal string `VERDICT: `, then `PASS` or
