@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * Interactive verification for blocked detail pages (S6). When a detail fetch comes back blocked:* and
- * the run is interactive (dashboard or mcp trigger; the existing `interactive` flag in scan-run.js),
+ * the run (any run, scheduled or interactive)
  * the source's own scan-Chrome page is already sitting on the blocked URL. "Pop" means: bring that
  * page to the front of the scan Chrome window so Damian can click the verification, show a notice, and
  * poll the page text every 15 s with classifyDetail until it stops classifying as blocked.
@@ -10,8 +10,8 @@
  * Cloudflare or Indeed challenge sets a clearance cookie in the browser profile that makes the
  * following fetches. The scan profile is the one that fetches, and only a page we hold can be polled.
  *
- * Limits: at most one pop per source per run, 10 minutes of total waiting per run across all sources.
- * Unattended runs never pop: they defer. Everything time-related is injected so the logic is testable
+ * Limit: 10 minutes of total waiting per run across all sources and all callers (list pages, detail pages,
+ * auto-apply prepare). Scheduled and interactive runs both pop and wait; the budget running out is the fallback. Everything time-related is injected so the logic is testable
  * with fakes (no real sleeping, no browser).
  */
 import { classifyDetail, isBlockedClass } from '../browser/detail-classify.js';
@@ -21,7 +21,7 @@ export const VERIFY_TOTAL_CAP_MS = 10 * 60 * 1000;
 
 /**
  * @typedef {Object} VerifyDeps
- * @property {boolean} interactive
+ * @property {boolean} [interactive] informational only; the wait applies to every run
  * @property {(source: string) => Promise<any>} capFor scan-Chrome capability for the source (null when no browser)
  * @property {(ms: number) => Promise<void>} sleep
  * @property {(source: string, message: string) => (void|Promise<void>)} notify dashboard notice hook
@@ -48,16 +48,18 @@ export function createVerifyCoordinator(deps) {
    * One blocked detail fetch for `source`. Resolves 'cleared' (caller retries the fetch once) or
    * 'deferred' (caller stops this source's detail fetches for the run).
    * @param {string} source
-   * @param {{ url?: string|null, reason: string }} info
+   * @param {{ url?: string|null, reason: string, cap?: any }} info
    * @returns {Promise<'cleared'|'deferred'>}
    */
   async function onBlocked(source, info) {
-    if (!deps.interactive || popped.has(source) || deferred.has(source) || waitedMs >= totalCapMs) {
+    // Every run waits, scheduled and interactive alike. After one unanswered timeout the budget is spent,
+    // so later challenges fall back at once and an unattended run still finishes.
+    if (deferred.has(source) || waitedMs >= totalCapMs) {
       deferred.add(source);
       return 'deferred';
     }
     popped.add(source);
-    const cap = await deps.capFor(source);
+    const cap = info.cap ?? (await deps.capFor(source));
     if (!cap) {
       deferred.add(source);
       return 'deferred';
@@ -77,11 +79,14 @@ export function createVerifyCoordinator(deps) {
       waitedMs += slice;
       let cls = 'blocked:captcha';
       try {
-        const text = /** @type {string} */ (await cap.readJson('bodyText'));
+        // A capability without readJson (the LinkedIn prepare page) is polled through its HTML text.
+        const text = typeof cap.readJson === 'function'
+          ? /** @type {string} */ (await cap.readJson('bodyText'))
+          : String(await cap.readHtml()).replace(/<[^>]*>/g, ' ');
         /** @type {any} */
         let markers = null;
         try {
-          markers = await cap.readJson('wallMarkers');
+          markers = typeof cap.readJson === 'function' ? await cap.readJson('wallMarkers') : null;
         } catch {
           markers = null;
         }

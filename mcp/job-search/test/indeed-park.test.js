@@ -53,6 +53,8 @@ function challengeSession(o = {}) {
         const page = await inner.attachPage();
         const origEval = page.evaluate.bind(page);
         page.evaluate = async (/** @type {Function} */ fn, /** @type {unknown} */ arg) => {
+          if (fn.name === 'bodyText' && challenge) return 'Additional Verification Required';
+          if (fn.name === 'wallMarkers' && challenge) return { indeedChallenge: true };
           if (fn.name === 'indeedChallengeProbe') return challenge ? { challengeForm: true, bodyText: 'Additional Verification Required' } : { bodyText: '' };
           return origEval(fn, arg);
         };

@@ -68,6 +68,14 @@ const WALL_PATH = /\/(login|checkpoint|authwall|uas)(\/|$|\?)/i;
  * @property {string} code error code to surface (LOGIN_WALL or UNRECOGNIZED_PAGE) or '' for ok/empty
  */
 
+/** Wall reasons that are a human-verification page Damian can clear by hand (never a login form or a rate limit). */
+export const VERIFICATION_WALL_REASONS = Object.freeze(['indeed_verification', 'cloudflare_challenge', 'cf_mitigated', 'challenge_form', 'recaptcha']);
+
+/** @param {string|null|undefined} reason */
+export function isVerificationWall(reason) {
+  return VERIFICATION_WALL_REASONS.includes(String(reason));
+}
+
 /**
  * @param {PageSignals} s
  * @returns {PageVerdict}

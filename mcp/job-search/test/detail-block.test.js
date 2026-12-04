@@ -89,13 +89,11 @@ describe('verification coordinator (fakes)', () => {
     assert.equal(VERIFY_TOTAL_CAP_MS, 600000);
   });
 
-  test('unattended: never pops, never opens a page, defers', async () => {
-    const { coord, state } = setup({ interactive: false });
-    assert.equal(await coord.onBlocked('indeed', { reason: 'blocked:cloudflare_challenge' }), 'deferred');
-    assert.equal(state.capCalls, 0);
-    assert.equal(state.notices.length, 0);
-    assert.equal(state.fronted, 0);
-    assert.equal(coord.isDeferred('indeed'), true);
+  test('unattended runs wait too: same pop, notice and polling as interactive', async () => {
+    const { coord, state } = setup({ interactive: false, clearAfterPolls: 1 });
+    assert.equal(await coord.onBlocked('indeed', { reason: 'blocked:cloudflare_challenge' }), 'cleared');
+    assert.equal(state.fronted, 1);
+    assert.equal(state.notices.length, 1);
   });
 
   test('interactive: one notice, page brought to front, polls every 15 s until cleared', async () => {
@@ -107,14 +105,14 @@ describe('verification coordinator (fakes)', () => {
     assert.equal(coord.waitedMs, 45000);
   });
 
-  test('at most one pop per source per run: a second block on the same source defers with no new notice', async () => {
+  test('a second challenge on the same source after a clear pops again (same item continues)', async () => {
     const { coord, state } = setup({ clearAfterPolls: 0 });
     assert.equal(await coord.onBlocked('indeed', { reason: 'blocked:captcha' }), 'cleared');
-    assert.equal(await coord.onBlocked('indeed', { reason: 'blocked:captcha' }), 'deferred');
-    assert.equal(state.notices.length, 1);
+    assert.equal(await coord.onBlocked('indeed', { reason: 'blocked:captcha' }), 'cleared');
+    assert.equal(state.notices.length, 2);
   });
 
-  test('cleared then blocked again on the retry: markDeferred stops the source, still one pop', async () => {
+  test('cleared then blocked again on the retry: markDeferred stops the source, no further pop', async () => {
     const { coord, state } = setup({ clearAfterPolls: 0 });
     assert.equal(await coord.onBlocked('indeed', { reason: 'blocked:captcha' }), 'cleared');
     coord.markDeferred('indeed');
@@ -129,7 +127,7 @@ describe('verification coordinator (fakes)', () => {
     assert.equal(coord.waitedMs, VERIFY_TOTAL_CAP_MS);
     assert.equal(state.sleeps.length, VERIFY_TOTAL_CAP_MS / VERIFY_POLL_MS);
     assert.equal(await coord.onBlocked('linkedin', { reason: 'blocked:login_wall' }), 'deferred');
-    assert.equal(state.notices.length, 1, 'the cap is shared across sources');
+    assert.equal(state.notices.length, 1, 'after one unanswered timeout later challenges fall back at once');
     assert.deepEqual(coord.poppedSources, ['indeed']);
   });
 
