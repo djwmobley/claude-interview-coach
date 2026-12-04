@@ -51,6 +51,7 @@ import { errFields } from '../core/errors.js';
 import { prepareLinkedInListing as defaultPrepareLinkedIn } from './linkedin-button-prepare.js';
 import { classifyExclusion as defaultClassifyExclusion } from './exclusions.js';
 import { classifyApplyUrl } from './ats-detect.js';
+import { isExactTarget } from './apply-target.js';
 import { UNATTENDED_ATS, unattendedSubmitConfig } from './submit-gate.js';
 
 /** Every outcome rerouteApplication returns (closed). */
@@ -199,8 +200,9 @@ export async function rerouteApplication(applicationId, readState, deps) {
 
     const now = deps.now();
     const reprobeMs = (deps.config?.autoApply?.reprobeAfterHours ?? 48) * 3600000;
-    const exactTarget = (/** @type {any} */ l) => l.apply_ats_confidence === 'exact' && typeof l.apply_url === 'string' && l.apply_url
-      && typeof l.apply_ats === 'string' && l.apply_ats !== 'linkedin_easy' && l.apply_easy_only === false;
+    const exactTarget = (/** @type {any} */ l) => typeof l.apply_url === 'string' && l.apply_url
+      && typeof l.apply_ats === 'string' && l.apply_ats !== 'linkedin_easy' && l.apply_easy_only === false
+      && isExactTarget({ ats: l.apply_ats, tenant: null, confidence: l.apply_ats_confidence }, l.apply_url);
     const fresh = listing.apply_probed_at && now.getTime() - new Date(listing.apply_probed_at).getTime() < reprobeMs;
 
     /** @type {string} */
