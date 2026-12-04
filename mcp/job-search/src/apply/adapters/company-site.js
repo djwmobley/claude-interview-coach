@@ -199,11 +199,30 @@ async function pickForm(cap) {
  * @returns {Promise<{ outcome: 'ok', landedUrl: string } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 async function prepare(cap0, ctx) {
-  let cap = cap0;
   /** @type {Array<{ step: number, class: string, idx: number|null, reason: string, control?: string }>} */
   const trail = [];
+  const st = { stage: 'classify' };
+  try {
+    return await pageStepLoop(cap0, ctx, trail, st);
+  } catch (err) {
+    // One invariant: no non-abort error in the page step fails the application; it parks with the trail and the stage.
+    if (cap0.signal && cap0.signal.aborted) throw err;
+    return park(ctx, 'unrecognized_page', `The page step failed (${st.stage}); apply by hand.`, { assisted_reason: `${st.stage}_failed`, ...(trail.length ? { page_steps: trail } : {}) });
+  }
+}
+
+/**
+ * @param {import('../apply-capability.js').ApplyCapability} cap0
+ * @param {any} ctx
+ * @param {Array<{ step: number, class: string, idx: number|null, reason: string, control?: string }>} trail
+ * @param {{ stage: string }} st the stage the loop is in, read by prepare's catch
+ * @returns {Promise<{ outcome: 'ok', landedUrl: string } | { outcome: 'needs_human', pendingQuestion: any }>}
+ */
+async function pageStepLoop(cap0, ctx, trail, st) {
+  let cap = cap0;
   let clicks = 0;
   for (;;) {
+    st.stage = 'classify';
     const lc = await landingChecks(cap, ctx);
     if ('outcome' in lc) return lc;
     const { state, landedHost } = lc;
@@ -268,17 +287,13 @@ async function prepare(cap0, ctx) {
     if (refuseControl([control.name, ...(control.labels ?? [])])) {
       return park(ctx, 'unrecognized_page', `The control "${String(control.name).slice(0, 80)}" looks like a submit control; it was not clicked. Apply by hand.`, { assisted_reason: 'click_refused', ...modelNote });
     }
-    /** @type {{ clicked: boolean }} */
-    let r;
-    try {
-      r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${control.idx}"]`);
-    } catch (err) {
-      if (cap.signal && cap.signal.aborted) throw err;
-      return park(ctx, 'unrecognized_page', 'The Apply control could not be clicked; apply by hand.', { assisted_reason: 'click_failed', ...modelNote });
-    }
+    st.stage = 'click';
+    const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${control.idx}"]`);
     if (!r.clicked) return park(ctx, 'unrecognized_page', 'The Apply control could not be clicked; apply by hand.', { assisted_reason: 'no_form', ...modelNote });
     clicks += 1;
+    st.stage = 'settle';
     if (typeof cap.settle === 'function') await cap.settle(5000);
+    st.stage = 'popup';
     if (typeof ctx.takePopup === 'function') {
       const pop = await ctx.takePopup();
       if (pop && pop.park) return park(ctx, 'unrecognized_page', 'The Apply control opened a new tab that is not an allowed employer page; apply by hand.', { assisted_reason: 'popup_not_allowed', ...modelNote });

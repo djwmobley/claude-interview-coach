@@ -351,4 +351,48 @@ describe('listControls: obscured controls are dropped', () => {
       g.getComputedStyle = saved.getComputedStyle;
     }
   });
+
+  test('a below-fold control is kept only because the scroll is instant (smooth scroll-behavior would not move yet)', async () => {
+    const { LIST_CONTROLS_FN } = await import('../src/apply/apply-capability.js');
+    const attrs = new Map();
+    let top = 5000;
+    /** @type {any} */
+    const el = {
+      tagName: 'BUTTON', parentNode: null, innerText: 'Apply Now', textContent: 'Apply Now', href: '',
+      getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top }),
+      closest: () => null,
+      scrollIntoView(/** @type {any} */ o) { if (o && o.behavior === 'instant') top = 0; },
+      contains(/** @type {any} */ n) { return n === el; },
+      getAttribute: (/** @type {string} */ k) => attrs.get(k) ?? null,
+      setAttribute: (/** @type {string} */ k, /** @type {string} */ v) => attrs.set(k, v),
+      removeAttribute: (/** @type {string} */ k) => attrs.delete(k),
+    };
+    const g = /** @type {any} */ (globalThis);
+    const saved = { document: g.document, getComputedStyle: g.getComputedStyle };
+    g.getComputedStyle = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
+    g.document = {
+      querySelectorAll: (/** @type {string} */ s) => (s === '[data-jobsearch-ctl]' ? [] : [el]),
+      getElementById: () => null,
+      elementFromPoint: (/** @type {number} */ _x, /** @type {number} */ y) => (y < 100 ? el : null),
+    };
+    try {
+      const out = LIST_CONTROLS_FN(/** @type {any} */ (null), { nonce: 'n', max: 80 });
+      assert.deepEqual(out.map((/** @type {any} */ c) => c.name), ['Apply Now']);
+    } finally {
+      g.document = saved.document;
+      g.getComputedStyle = saved.getComputedStyle;
+    }
+  });
+});
+
+describe('page step: any non-abort error parks', () => {
+  test('a settle that throws parks needs_human with settle_failed and the trail instead of failing', async () => {
+    const site = fakeSite({ a: { controls: [ctl('Home'), ctl('Apply Now')], next: { 1: 'b' } }, b: { forms: [FORM_REAL] } });
+    /** @type {any} */ (site.cap).settle = async () => { throw new Error('boom'); };
+    const c = stub([{ class: 'job_page_with_apply', idx: 1, reason: 'go' }]);
+    const r = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ classifyPage: c.fn })));
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(r.pendingQuestion.assisted_reason, 'settle_failed');
+    assert.equal(r.pendingQuestion.page_steps.length, 1);
+  });
 });

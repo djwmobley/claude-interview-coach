@@ -254,7 +254,7 @@ export const LIST_CONTROLS_FN = (_root, req) => {
       // Keep a control only if, scrolled to the center, the topmost element at its center is the control, a
       // descendant, or (shadow DOM) a shadow host that contains it. A chatbot or banner covering it drops it.
       try {
-        /** @type {any} */ (el).scrollIntoView({ block: 'center', inline: 'center' });
+        /** @type {any} */ (el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
         const r = el.getBoundingClientRect();
         const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         if (!top) return false;
