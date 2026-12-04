@@ -136,7 +136,7 @@ describe('persistApplyTargetForListing: real attempts write exactly once', () =>
 
   test('an unresolved candidate still writes the probe attempt and any hint, never apply_ats', async () => {
     const client = fakeClient();
-    const listing = { id: 9, url: null, url_normalized: 'https://some-random-company.example.com/careers/42', apply_probed_at: null, probe_attempts: 0 };
+    const listing = { id: 9, url: null, url_normalized: 'https://www.dice.com/job-detail/42', apply_probed_at: null, probe_attempts: 0 };
     const applyDetail = { applyProbe: { applicantTrackingSystemName: 'unknown', companyName: 'Acme' } };
     const r = await persistApplyTargetForListing(client, listing, applyDetail, { probeRegistry: REGISTRY, reprobeAfterHours: 48, now: NOW, dryRun: false, lookup: publicLookup });
     assert.equal(r.outcome, 'unresolved');

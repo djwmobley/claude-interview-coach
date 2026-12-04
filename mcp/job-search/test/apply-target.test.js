@@ -126,17 +126,19 @@ describe('resolveApplyTarget: total classification', () => {
     }
   });
 
-  test('an unknown, non-intermediary host that is not itself exact is unresolved, never chased', async () => {
+  test('an unknown, non-intermediary host is a company_site (inferred), never chased', async () => {
     const r = await resolveApplyTarget('https://some-random-company-careers-page.example.com/jobs/42', REGISTRY, { lookup: publicLookup });
-    assert.equal(r.resolved, false);
-    if (!r.resolved) assert.equal(r.reason, 'apply_target_unresolved');
+    assert.equal(r.resolved, true);
+    if (r.resolved) {
+      assert.equal(r.ats, 'company_site');
+      assert.equal(r.confidence, 'inferred');
+    }
   });
 
-  test('a completely unknown host classified "unknown" by ats-detect.js is unresolved', async () => {
-    const c = classifyApplyUrl('https://some-random-company-careers-page.example.com/jobs/42');
-    assert.equal(c.ats, 'unknown');
-    const r = await resolveApplyTarget('https://some-random-company-careers-page.example.com/jobs/42', REGISTRY, { lookup: publicLookup });
+  test('a deny-host job board is unresolved, never chased', async () => {
+    const r = await resolveApplyTarget('https://www.dice.com/job-detail/42', REGISTRY, { lookup: publicLookup });
     assert.equal(r.resolved, false);
+    if (!r.resolved) assert.equal(r.reason, 'apply_target_unresolved');
   });
 
   test('no candidate href at all -> no_candidate, never a guessed target', async () => {

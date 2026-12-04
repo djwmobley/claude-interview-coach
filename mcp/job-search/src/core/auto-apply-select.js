@@ -26,6 +26,17 @@ import { classifyExclusion, EXCLUSION_BRANCHES, loadExclusionConfig } from '../a
 import { loadConfig } from './config.js';
 import { classifyTitle } from './title-gate.js';
 import { loadActiveManualLocks, lockMatches, lockSubjectFromRow } from './manual-lock.js';
+import { normalizeTargetKey } from './ready-link.js';
+
+/**
+ * apply_url of every application not withdrawn, for the host+path exclusion in selectCandidates.
+ * @param {import('pg').ClientBase} client
+ * @returns {Promise<string[]>}
+ */
+export async function loadApplicationTargetUrls(client) {
+  const r = await client.query(`SELECT apply_url FROM ic_job_applications WHERE apply_url IS NOT NULL AND state <> 'withdrawn'`);
+  return r.rows.map((x) => String(x.apply_url));
+}
 
 /**
  * Hourly-pay signal (Damian's ruling, spec item D): true when `salaryPeriod === 'hour'` (the structured,
@@ -284,7 +295,9 @@ export function dedupResolvedTargets(classified) {
     if (entry.reason !== 'eligible') return entry;
     // ' || ' is a safe delimiter here: applyAts is a lowercase ATS identifier (e.g. 'workday',
     // 'icims') and applyUrl is a URL string, neither of which contains this sequence.
-    const key = `${entry.row.applyAts} || ${entry.row.applyUrl}`;
+    // Keyed on the normalized host+path (ready-link.js normalizeTargetKey: case, www, trailing slash and
+    // tracking params folded), not the raw ats+url pair, so two listings pointing at one careers page collapse.
+    const key = `${entry.row.applyAts} || ${normalizeTargetKey(entry.row.applyUrl) ?? entry.row.applyUrl}`;
     if (seen.has(key)) return { row: entry.row, reason: 'duplicate_of' };
     seen.add(key);
     return entry;
@@ -448,7 +461,7 @@ export function isManualOnly(row, locks) {
  * Full select phase: fetch, classify, dedup, cap. Total and deterministic given the same input rows and
  * `now` -- no randomness, no hidden state.
  * @param {import('pg').ClientBase} client
- * @param {{ fitFloor: number, floors: import('./salary-floor.js').SalaryFloors, atsAllow: string[], dailyCap: number, now: Date, timezone: string, fetchCandidateRows?: (client: import('pg').ClientBase) => Promise<CandidateRow[]>, countAutoApprovedToday?: (client: import('pg').ClientBase, now: Date, timezone: string) => Promise<number>, exclusionConfig?: import('../apply/exclusions.js').ExclusionConfig, classifyCandidateWithExclusions?: (client: import('pg').ClientBase, row: CandidateRow, ctx: any) => Promise<string>, loadManualLocks?: (client: import('pg').ClientBase) => Promise<any[]> }} opts
+ * @param {{ fitFloor: number, floors: import('./salary-floor.js').SalaryFloors, atsAllow: string[], dailyCap: number, now: Date, timezone: string, fetchCandidateRows?: (client: import('pg').ClientBase) => Promise<CandidateRow[]>, countAutoApprovedToday?: (client: import('pg').ClientBase, now: Date, timezone: string) => Promise<number>, exclusionConfig?: import('../apply/exclusions.js').ExclusionConfig, classifyCandidateWithExclusions?: (client: import('pg').ClientBase, row: CandidateRow, ctx: any) => Promise<string>, loadManualLocks?: (client: import('pg').ClientBase) => Promise<any[]>, loadApplicationTargetUrls?: (client: import('pg').ClientBase) => Promise<string[]> }} opts
  * @returns {Promise<SelectResult>}
  */
 export async function selectCandidates(client, opts) {
@@ -469,9 +482,14 @@ export async function selectCandidates(client, opts) {
   // classifyCandidateWithExclusions) also skips the lock load unless locks are injected explicitly.
   const loadLocks = opts.loadManualLocks ?? (opts.classifyCandidateWithExclusions ? async () => [] : loadActiveManualLocks);
   const locks = await loadLocks(client);
+  // Existing applications by normalized host+path: a different listing pointing at a careers page that
+  // already has an application is not applied to again (same DB-free seam as the lock load above).
+  const loadAppUrls = opts.loadApplicationTargetUrls ?? (opts.classifyCandidateWithExclusions ? async () => [] : loadApplicationTargetUrls);
+  const appKeys = new Set((await loadAppUrls(client)).map((u) => normalizeTargetKey(u)).filter((k) => k !== null));
   const classified = [];
   for (const row of rows) {
-    const reason = await classify(client, row, ctx);
+    let reason = await classify(client, row, ctx);
+    if (reason === 'eligible' && appKeys.has(normalizeTargetKey(row.applyUrl))) reason = 'active_application';
     classified.push({ row, reason: (reason === 'eligible' || reason === 'easy_apply_assisted') && isManualOnly(row, locks) ? 'manual_only' : reason });
   }
   const funnel = computeFunnel(classified);
