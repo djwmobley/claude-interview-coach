@@ -134,3 +134,19 @@ export function setRunVerifyCoordinator(coordinator) {
 export function getRunVerifyCoordinator() {
   return runCoordinator;
 }
+
+/**
+ * List-page wall decision: a wall that returns after a cleared retry never asks the owner again (mirrors the
+ * detail path): the source is deferred and the caller takes its fallback.
+ * @param {{ onBlocked: Function, markDeferred: (s: string) => void }} verify
+ * @param {string} source
+ * @param {{ url: string|null, reason: string }} info
+ * @param {boolean} retried
+ */
+export async function listWallVerify(verify, source, info, retried) {
+  if (retried) {
+    verify.markDeferred(source);
+    return 'deferred';
+  }
+  return verify.onBlocked(source, info);
+}
