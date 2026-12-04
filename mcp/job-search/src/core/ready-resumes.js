@@ -7,7 +7,8 @@
  * display, so no lock is written here), then walks the ready rows highest fit first:
  *   1. skip rows whose resume is ready, gave_up, running, or skipped_no_description;
  *   2. reuse: a resume document already linked to the listing whose file is on disk is used as is (no
- *      model call, no cap slot); a reused document that an application's review FAILED is not reused;
+ *      model call, no cap slot); reuseDecision() gates it: any FAIL in the ledger
+ *      or an application blocks, and a generated or unknown-origin document needs a PASS;
  *   3. otherwise reserve one slot of the daily cap (budget source 'ready_resume', America/Chicago day,
  *      min(config, READY_RESUME_HARD_CEILING)); refused -> stop ('daily_cap'), the rest stay 'queued';
  *   4. take the shared cross-process spawn lock (bounded wait); not obtained -> refund, stop ('spawn_busy');
@@ -71,27 +72,85 @@ function resumeConfig(config) {
  */
 async function setLedger(client, listingId, fields) {
   const keys = Object.keys(fields);
-  const sets = keys.map((k, i) => `${k} = $${i + 2}`).join(', ');
-  await client.query(`UPDATE ic_ready_to_apply SET ${sets}, updated_at = now() WHERE listing_id = $1`, [listingId, ...keys.map((k) => fields[k])]);
+  const params = [listingId, ...keys.map((k) => fields[k])];
+  const sets = keys.map((k, i) => {
+    // A FAIL verdict is never replaced by null for the same resume_doc_id.
+    if (k === 'review_verdict' && fields[k] === null) {
+      const docRef = 'resume_doc_id' in fields ? `$${keys.indexOf('resume_doc_id') + 2}` : 'resume_doc_id';
+      return `review_verdict = CASE WHEN review_verdict = 'FAIL' AND resume_doc_id = ${docRef} THEN review_verdict ELSE $${i + 2} END`;
+    }
+    return `${k} = $${i + 2}`;
+  }).join(', ');
+  await client.query(`UPDATE ic_ready_to_apply SET ${sets}, updated_at = now() WHERE listing_id = $1`, params);
 }
 
 /**
- * A resume already linked to the listing with its file on disk, newest first. A document an application's
- * review FAILED is skipped. Returns the verdict that application review gave, when there was one.
+ * ic_job_documents.actor values that mean the owner supplied the file: the dashboard manual-link route
+ * (routes/documents.js) and the opportunity seed (bin/seed-opportunities.js). render_doc writes 'mcp' for
+ * every resume it links, generated ones included (the write-resume skill path), so 'mcp' cannot mean owner.
+ * Anything not in this set is treated as generated.
+ */
+export const OWNER_DOC_ACTORS = Object.freeze(['dashboard', 'seed']);
+
+/**
+ * The single reuse predicate. Blocked when any store holds a FAIL for the document, or when the document is
+ * not owner-provided (generated, or origin unknown) and no store holds a PASS. An owner document with no
+ * verdict stays reusable. `verdict` is what a reuse writes to the ledger.
+ * @param {{ actor: string|null, generatedLinked: boolean, verdicts: Array<string|null> }} d
+ * @returns {{ blocked: boolean, verdict: 'PASS'|null }}
+ */
+export function reuseDecision(d) {
+  const v = d.verdicts.filter((x) => x === 'PASS' || x === 'FAIL');
+  if (v.includes('FAIL')) return { blocked: true, verdict: null };
+  const hasPass = v.includes('PASS');
+  const owner = !d.generatedLinked && OWNER_DOC_ACTORS.includes(String(d.actor));
+  if (!owner && !hasPass) return { blocked: true, verdict: null };
+  return { blocked: false, verdict: hasPass ? 'PASS' : null };
+}
+
+/**
+ * reuseDecision for one document id, reading both verdict stores. A missing document row is blocked.
+ * The submit gate (apply/approved-driver.js) uses this so the reuse invariant also holds at submit.
+ * @param {import('pg').ClientBase} client
+ * @param {number} docId
+ * @returns {Promise<{ blocked: boolean, verdict: 'PASS'|null }>}
+ */
+export async function resumeDocDecision(client, docId) {
+  const r = await client.query(
+    `SELECT d.actor,
+            EXISTS (SELECT 1 FROM ic_ready_to_apply r WHERE r.resume_doc_id = d.id AND r.resume_source = 'generated') AS generated_linked,
+            ARRAY(SELECT r.review_verdict FROM ic_ready_to_apply r WHERE r.resume_doc_id = d.id AND r.review_verdict IS NOT NULL) AS ledger_verdicts,
+            ARRAY(SELECT a.review_verdict FROM ic_job_applications a WHERE a.resume_doc_id = d.id AND a.review_verdict IS NOT NULL) AS app_verdicts
+       FROM ic_job_documents d WHERE d.id = $1`,
+    [docId],
+  );
+  const d = r.rows[0];
+  if (!d) return { blocked: true, verdict: null };
+  return reuseDecision({ actor: d.actor, generatedLinked: Boolean(d.generated_linked), verdicts: [...d.ledger_verdicts, ...d.app_verdicts] });
+}
+
+/**
+ * A resume already linked to the listing with its file on disk, newest first, that reuseDecision allows.
+ * Verdicts come from both stores: the ledger row whose resume_doc_id is this document, and every application
+ * row whose resume_doc_id is this document.
  * @param {import('pg').ClientBase} client
  * @param {number} listingId
  * @param {string} outputRoot
  */
 export async function findReusableResume(client, listingId, outputRoot) {
   const r = await client.query(
-    `SELECT d.id, d.rel_path,
-            (SELECT a.review_verdict FROM ic_job_applications a WHERE a.resume_doc_id = d.id AND a.review_verdict IS NOT NULL ORDER BY a.id DESC LIMIT 1) AS verdict,
-            (SELECT a.review_findings FROM ic_job_applications a WHERE a.resume_doc_id = d.id AND a.review_verdict IS NOT NULL ORDER BY a.id DESC LIMIT 1) AS findings
+    `SELECT d.id, d.rel_path, d.actor,
+            EXISTS (SELECT 1 FROM ic_ready_to_apply r WHERE r.resume_doc_id = d.id AND r.resume_source = 'generated') AS generated_linked,
+            ARRAY(SELECT r.review_verdict FROM ic_ready_to_apply r WHERE r.resume_doc_id = d.id AND r.review_verdict IS NOT NULL) AS ledger_verdicts,
+            ARRAY(SELECT a.review_verdict FROM ic_job_applications a WHERE a.resume_doc_id = d.id AND a.review_verdict IS NOT NULL) AS app_verdicts,
+            COALESCE((SELECT a.review_findings FROM ic_job_applications a WHERE a.resume_doc_id = d.id AND a.review_verdict = 'PASS' ORDER BY a.id DESC LIMIT 1),
+                     (SELECT r.review_findings FROM ic_ready_to_apply r WHERE r.resume_doc_id = d.id AND r.review_verdict = 'PASS' LIMIT 1)) AS findings
        FROM ic_job_documents d WHERE d.listing_id = $1 AND d.kind = 'resume' ORDER BY d.created_at DESC, d.id DESC`,
     [listingId],
   );
   for (const d of r.rows) {
-    if (d.verdict === 'FAIL') continue;
+    const dec = reuseDecision({ actor: d.actor, generatedLinked: Boolean(d.generated_linked), verdicts: [...d.ledger_verdicts, ...d.app_verdicts] });
+    if (dec.blocked) continue;
     const abs = path.join(outputRoot, ...String(d.rel_path).split('/'));
     if (!abs.startsWith(path.resolve(outputRoot))) continue;
     let ok = false;
@@ -100,7 +159,7 @@ export async function findReusableResume(client, listingId, outputRoot) {
     } catch {
       ok = false;
     }
-    if (ok) return { docId: Number(d.id), relPath: String(d.rel_path), verdict: d.verdict ?? null, findings: d.findings ?? null };
+    if (ok) return { docId: Number(d.id), relPath: String(d.rel_path), verdict: dec.verdict, findings: dec.verdict === 'PASS' ? (d.findings ?? null) : null };
   }
   return null;
 }

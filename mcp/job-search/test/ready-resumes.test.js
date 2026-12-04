@@ -92,7 +92,7 @@ describe('runReadyResumes', () => {
   test('reuse: an existing resume document with its file on disk takes no cap slot and no model call', async () => {
     const id = await seed(85);
     fs.writeFileSync(path.join(outputRoot, 'resumes', `Reuse ${id}.docx`), 'docx');
-    await client.query(`INSERT INTO ic_job_documents (listing_id, kind, rel_path, actor) VALUES ($1, 'resume', $2, 'mcp')`, [id, `resumes/Reuse ${id}.docx`]);
+    await client.query(`INSERT INTO ic_job_documents (listing_id, kind, rel_path, actor) VALUES ($1, 'resume', $2, 'dashboard')`, [id, `resumes/Reuse ${id}.docx`]);
     const f = fakeRunner();
     await runReadyResumes(deps({ runner: f.runner, classifyAndRefresh: async () => result([id]) }));
     const l = await led(id);
@@ -146,6 +146,106 @@ describe('runReadyResumes', () => {
     assert.equal(r.status, 'locked');
     const d = await runReadyResumes(deps({ runner: fakeRunner().runner, config: { autoApply: { readyToApply: { resume: { enabled: false } } } } }));
     assert.equal(d.status, 'disabled');
+  });
+});
+
+describe('reuse predicate (generated or unknown origin needs a PASS; any FAIL blocks)', () => {
+  /**
+   * @param {number} id
+   * @param {{ actor?: string, ledger?: { verdict: string|null, source: string, doc?: boolean }, app?: string|null }} o
+   */
+  async function setup(id, o = {}) {
+    const rel = `resumes/Pred ${id}-${Math.floor(Math.random() * 1e6)}.docx`;
+    fs.writeFileSync(path.join(outputRoot, rel), 'docx');
+    const d = await client.query(`INSERT INTO ic_job_documents (listing_id, kind, rel_path, actor) VALUES ($1, 'resume', $2, $3) RETURNING id`, [id, rel, o.actor ?? 'mcp']);
+    const docId = Number(d.rows[0].id);
+    if (o.ledger) {
+      await client.query('UPDATE ic_ready_to_apply SET resume_doc_id = $2, resume_source = $3, review_verdict = $4, resume_status = $5 WHERE listing_id = $1', [id, o.ledger.doc === false ? null : docId, o.ledger.source, o.ledger.verdict, 'failed']);
+    }
+    if (o.app !== undefined) {
+      await client.query(`INSERT INTO ic_job_applications (listing_id, resume_doc_id, review_verdict) VALUES ($1, $2, $3)`, [id, docId, o.app]);
+    }
+    return docId;
+  }
+  const run = async (/** @type {number} */ id) => {
+    const f = fakeRunner();
+    await runReadyResumes(deps({ runner: f.runner, classifyAndRefresh: async () => result([id]) }));
+    return f;
+  };
+
+  test('generated doc with ledger FAIL is not reused; it is regenerated and the FAIL is not nulled', async () => {
+    const id = await seed(90, { status: 'failed', attempts: 1 });
+    await setup(id, { ledger: { verdict: 'FAIL', source: 'generated' } });
+    const f = await run(id);
+    assert.equal(f.calls.gen.length, 1);
+    assert.notEqual((await led(id)).resume_source, 'reused');
+  });
+
+  test('generated doc with application FAIL is not reused', async () => {
+    const id = await seed(90);
+    await setup(id, { ledger: { verdict: null, source: 'generated' }, app: 'FAIL' });
+    assert.equal((await run(id)).calls.gen.length, 1);
+  });
+
+  test('generated doc with no verdict anywhere is not reused', async () => {
+    const id = await seed(90);
+    await setup(id, { ledger: { verdict: null, source: 'generated' } });
+    assert.equal((await run(id)).calls.gen.length, 1);
+  });
+
+  test('generated doc with a PASS is reused and the PASS is written', async () => {
+    const id = await seed(90);
+    await setup(id, { ledger: { verdict: 'PASS', source: 'generated' } });
+    const f = await run(id);
+    assert.equal(f.calls.gen.length, 0);
+    const l = await led(id);
+    assert.deepEqual([l.resume_status, l.resume_source, l.review_verdict], ['ready', 'reused', 'PASS']);
+  });
+
+  test('owner-provided doc (dashboard) with no verdict stays reusable and writes a null verdict', async () => {
+    const id = await seed(90);
+    await setup(id, { actor: 'dashboard' });
+    const f = await run(id);
+    assert.equal(f.calls.gen.length, 0);
+    const l = await led(id);
+    assert.deepEqual([l.resume_status, l.resume_source, l.review_verdict], ['ready', 'reused', null]);
+  });
+
+  test('owner-provided doc with an application FAIL is blocked', async () => {
+    const id = await seed(90);
+    await setup(id, { actor: 'dashboard', app: 'FAIL' });
+    assert.equal((await run(id)).calls.gen.length, 1);
+  });
+
+  test('a dashboard-actor doc that a generated ledger row points at is treated as generated', async () => {
+    const id = await seed(90);
+    await setup(id, { actor: 'dashboard', ledger: { verdict: null, source: 'generated' } });
+    assert.equal((await run(id)).calls.gen.length, 1);
+  });
+
+  test('unknown origin (mcp actor, no ledger or application row) with no PASS is blocked', async () => {
+    const id = await seed(90);
+    await setup(id, { actor: 'mcp' });
+    assert.equal((await run(id)).calls.gen.length, 1);
+  });
+
+  test('a ledger verdict applies only to the doc its resume_doc_id names', async () => {
+    const id = await seed(90);
+    const failed = await setup(id, { actor: 'dashboard', ledger: { verdict: 'FAIL', source: 'generated' } });
+    const other = await setup(id, { actor: 'dashboard' });
+    assert.notEqual(failed, other);
+    const f = await run(id);
+    assert.equal(f.calls.gen.length, 0, 'the other, owner-provided doc is reusable');
+    assert.equal((await led(id)).resume_doc_id, other);
+  });
+
+  test('setLedger path: reuse never overwrites a FAIL on the same doc with null (guard in the UPDATE)', async () => {
+    const id = await seed(90);
+    const docId = await setup(id, { actor: 'dashboard', ledger: { verdict: 'FAIL', source: 'reused' } });
+    // Not reachable through prepareItem (FAIL blocks), so drive the stored guard through a failed review with no verdict.
+    const f = fakeRunner({ gen: () => ({ ok: true, docId, relPath: 'x', markdownPath: 'm' }), rev: () => ({ ok: false, reason: 'boom' }) });
+    await runReadyResumes(deps({ runner: f.runner, classifyAndRefresh: async () => result([id]) }));
+    assert.equal((await led(id)).review_verdict, 'FAIL');
   });
 });
 

@@ -28,7 +28,7 @@ async function freshClient() {
   return x;
 }
 
-/** @param {{ ats?: string, state?: string, easyOnly?: boolean|null, resume?: boolean, pq?: any, expired?: boolean }} [o] */
+/** @param {{ ats?: string, state?: string, easyOnly?: boolean|null, resume?: boolean, pq?: any, expired?: boolean, docActor?: string, verdict?: string|null }} [o] */
 async function seed(o = {}) {
   const n = Math.floor(Math.random() * 1e9);
   const ats = o.ats ?? 'workday';
@@ -43,11 +43,11 @@ async function seed(o = {}) {
   const app = await createApplication(c, { listingId, atsType: ats, applyUrl: url, actor: 'mcp', floors: { texas_or_remote: 1, relocation: 1 } });
   let docId = null;
   if (o.resume !== false) {
-    docId = Number((await c.query(`INSERT INTO ic_job_documents (listing_id, kind, rel_path, actor) VALUES ($1, 'resume', $2, 'mcp') RETURNING id`, [listingId, `resumes/zz-driver-${n}.docx`])).rows[0].id);
+    docId = Number((await c.query(`INSERT INTO ic_job_documents (listing_id, kind, rel_path, actor) VALUES ($1, 'resume', $2, $3) RETURNING id`, [listingId, `resumes/zz-driver-${n}.docx`, o.docActor ?? 'dashboard'])).rows[0].id);
   }
   const state = o.state ?? 'approved';
-  await c.query(`UPDATE ic_job_applications SET state = $2, resume_doc_id = $3, pending_question = $4::jsonb WHERE id = $1`,
-    [app.id, state, docId, state === 'needs_human' ? JSON.stringify(o.pq ?? { kind: 'question', label: 'x' }) : null]);
+  await c.query(`UPDATE ic_job_applications SET state = $2, resume_doc_id = $3, pending_question = $4::jsonb, review_verdict = $5 WHERE id = $1`,
+    [app.id, state, docId, state === 'needs_human' ? JSON.stringify(o.pq ?? { kind: 'question', label: 'x' }) : null, o.verdict ?? null]);
   // A real approval event, as approve() would write.
   if (state === 'approved') await c.query(`INSERT INTO ic_job_application_events (application_id, kind, from_state, to_state, actor) VALUES ($1, 'state', 'docs_ready', 'approved', 'auto')`, [app.id]);
   return { id: Number(app.id), listingId, n, url };
@@ -151,6 +151,43 @@ function driverDeps(o = {}) {
   };
   return { h, deps };
 }
+
+describe('resume review gate at submit (reuseDecision)', () => {
+  const ctx = { atsAllow: ATS_ALLOW };
+  test('classifyApproved parks resume_review_not_pass before any drive or Easy Apply branch', () => {
+    assert.equal(classifyApproved(facts({ resumeReviewBlocked: true }), ctx).reason, 'resume_review_not_pass');
+    assert.equal(classifyApproved(facts({ resumeReviewBlocked: true, ats_type: 'linkedin_easy', apply_easy_only: true }), ctx).reason, 'resume_review_not_pass');
+  });
+  test('generated doc with a FAIL parks and the worker never runs', async () => {
+    const a = await seed({ docActor: 'mcp', verdict: 'FAIL' });
+    const { h, deps } = driverDeps({ onlyId: a.id });
+    const out = await runApprovedDriver(deps);
+    assert.deepEqual(h.driven, []);
+    assert.deepEqual([out.results[0].outcome, out.results[0].reason], ['parked', 'resume_review_not_pass']);
+    const row = await getApplication(c, a.id);
+    assert.deepEqual([row.state, row.pending_question.reason], ['needs_human', 'resume_review_not_pass']);
+  });
+  test('unknown-origin doc (mcp actor) with no verdict anywhere parks', async () => {
+    const a = await seed({ docActor: 'mcp' });
+    const { h, deps } = driverDeps({ onlyId: a.id });
+    const out = await runApprovedDriver(deps);
+    assert.deepEqual(h.driven, []);
+    assert.equal(out.results[0].reason, 'resume_review_not_pass');
+  });
+  test('owner doc (dashboard actor) with no verdict submits as before', async () => {
+    const a = await seed({ docActor: 'dashboard' });
+    const { h, deps } = driverDeps({ onlyId: a.id });
+    const out = await runApprovedDriver(deps);
+    assert.deepEqual(h.driven, [a.id]);
+    assert.equal(out.results[0].outcome, 'drove_ok');
+  });
+  test('a generated doc with a PASS submits', async () => {
+    const a = await seed({ docActor: 'mcp', verdict: 'PASS' });
+    const { h, deps } = driverDeps({ onlyId: a.id });
+    await runApprovedDriver(deps);
+    assert.deepEqual(h.driven, [a.id]);
+  });
+});
 
 describe('runApprovedDriver (real DB, stub worker)', () => {
   test('drives a clean Workday row, parks a closed listing, leaves an Easy Apply row alone; each row classified once', async () => {
