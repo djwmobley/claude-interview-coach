@@ -3,7 +3,7 @@
  * Assisted apply profile: an employer's own careers site (ats_type 'company_site'; PR A resolves unknown
  * careers hosts to it). Same shape as the Workday profile, so the same model-driven loop (snapshot, answer,
  * upload_resume, advance, finish) runs it. Differences, all fail-closed:
- *   - scope is the ONE visible form that holds a file input (the resume); Next is allowed only with a textual
+ *   - scope is the ONE visible form that holds a file or email input, else the page body; Next is allowed only with a textual
  *     "step N of M" indicator and N < M (no indicator or the last step: refused) and a visible Submit stops the session at the final step
  *     (uncertain_last_step with every field verified -> awaiting_submit). Damian clicks Submit himself;
  *   - the resume upload is confirmed by the file input's own file name (resumeCheck 'fileInput');
@@ -28,13 +28,20 @@ function deepFreeze(o) {
 /** The form scope: a form holding a file input. adapters/company-site.js proves exactly one such form is the application. */
 export const COMPANY_SITE_FORM_SELECTOR = 'form:has(input[type="file"])';
 
+/**
+ * The filler's scope: the single visible form holding a file or email input; with none or several, the page
+ * body (bodyFallback, easy-apply-driver.js findDialog), so hidden file inputs outside the form (Phenom) stay
+ * reachable by label. Never null on a page with inputs. Other profiles do not set bodyFallback.
+ */
+export const COMPANY_SITE_SCOPE_SELECTOR = 'form:has(input[type="file"]), form:has(input[type="email"])';
+
 const { nameDeny, dataDeny, sent, challengeText, challengeUrl, reviewHeader, alreadyApplied, sessionTimeout, appliedEvidence } = WORKDAY_RULES;
 
 export const COMPANY_SITE_RULES = deepFreeze({
   advanceKinds: { next: ['next', 'continue'] },
   nameDeny, dataDeny, sent, challengeText, challengeUrl, reviewHeader, alreadyApplied, sessionTimeout, appliedEvidence,
   authLost: { selector: 'input[type="password"]', text: { source: 'sign in to (?:continue|apply)|please (?:sign|log) in|log in to (?:continue|apply)', flags: 'i' } },
-  scope: { containerSelector: COMPANY_SITE_FORM_SELECTOR, anyContainer: false },
+  scope: { containerSelector: COMPANY_SITE_SCOPE_SELECTOR, anyContainer: false, bodyFallback: true },
   // Next or Continue is allowed ONLY with a textual "step N of M" indicator and N < M; a bare progress bar,
   // or no indicator, refuses Next (guard.js stepTextProgress -> checkNotLastStep -> uncertain_last_step).
   progress: { mode: 'stepText' },

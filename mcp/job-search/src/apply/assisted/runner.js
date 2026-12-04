@@ -124,6 +124,8 @@ export function createAssistedRunner(deps) {
       } catch {
         j = null;
       }
+      const resultText = typeof j?.result === 'string' ? j.result.slice(0, 1000) : null;
+      say({ evt: 'easy_apply_runner_result', application_id: input.applicationId, is_error: typeof j?.is_error === 'boolean' ? j.is_error : null, result_text: resultText });
       return {
         ...outcome,
         costUsd: typeof j?.total_cost_usd === 'number' ? j.total_cost_usd : null,
