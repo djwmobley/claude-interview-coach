@@ -49,6 +49,16 @@ describe('classification', () => {
   test('case-insensitive, whole words only', () => {
     assert.deepEqual(classes([c('RESUME'), c('Cvs'), c('Resumes')]), ['resume', 'unknown', 'unknown']);
   });
+  test('R7: a bare "additional" in a heading is not other; additional + attachments/documents/files is', () => {
+    assert.deepEqual(classes([c('Upload Resume', 'Additional Information')]), ['resume']);
+    assert.deepEqual(classes([c('Upload CV', 'Additional Attachments')]), ['other']);
+    assert.deepEqual(classes([c('Upload', 'Additional   Documents'), c('Upload', 'Additional file'), c('Upload', 'Additional Files'), c('Upload', 'Additional attachment')]), ['other', 'other', 'other', 'other']);
+    assert.deepEqual(classes([c('Upload', 'Additional Information')]), ['unknown']);
+  });
+  test('R8: accented resume spellings are resume; cvs and resumed are not', () => {
+    assert.deepEqual(classes([c('Résumé'), c('RÉSUMÉ'), c('Resumé'), c('Résume'), c('Upload your résumé here')]), ['resume', 'resume', 'resume', 'resume', 'resume']);
+    assert.deepEqual(classes([c('cvs'), c('resumed'), c('résumés'), c('xcv')]), ['unknown', 'unknown', 'unknown', 'unknown']);
+  });
   test('total: malformed input classifies as unknown, never throws', () => {
     // @ts-expect-error deliberately wrong
     assert.deepEqual(classes([null, undefined, 5, {}, { own: 7, parent: null, heading: [] }]), ['unknown', 'unknown', 'unknown', 'unknown', 'unknown']);

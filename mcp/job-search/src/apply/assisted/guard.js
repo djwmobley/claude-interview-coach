@@ -403,8 +403,8 @@ export function hasLeadingRequiredStar(label) {
  *     generic (only the words upload, choose, select, browse, attach, file(s), drop, drag, here, or, and, a, your);
  *   - heading: the nearest preceding heading.
  * other: the effective own text matches additional|attachments?|cover letter|supporting|portfolio|transcript, or the
- * heading matches additional|cover letter|supporting|portfolio|transcript (a bare "attachments" applies to own text
- * only). other beats resume, always (an input labeled "Upload CV" under "Additional Attachments" is other).
+ * heading matches additional (attachments|documents|files)|cover letter|supporting|portfolio|transcript (a bare
+ * "attachments" or "additional" applies to own text only). other beats resume, always (an input labeled "Upload CV" under "Additional Attachments" is other).
  * resume: not other, and the effective own text matches resume|cv|curriculum vitae; the heading may supply it ONLY
  * when the effective own text is empty or generic.
  * `strict` (company_site): upload only when exactly one candidate is resume; otherwise stop (no_resume_upload).
@@ -417,9 +417,11 @@ export function pickResumeFileInput(candidates, strict) {
   const GENERIC = ['upload', 'choose', 'select', 'browse', 'attach', 'file', 'files', 'drop', 'drag', 'here', 'or', 'and', 'a', 'your'];
   const clean = (/** @type {unknown} */ s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
   const generic = (/** @type {string} */ s) => s.toLowerCase().split(/[\s\p{P}\p{S}]+/u).filter(Boolean).every((t) => GENERIC.includes(t));
-  const otherOwn = /\b(additional|attachments?|cover letter|supporting|portfolio|transcript)\b/i;
-  const otherHead = /\b(additional|cover letter|supporting|portfolio|transcript)\b/i;
-  const resumeRe = /\b(resume|cv|curriculum vitae)\b/i;
+  // Unicode lookarounds, not \b (JS \b treats e-acute as a non-word character). The u flag and \p{L} are supported by
+  // the in-page Chromium engine.
+  const otherOwn = /(?<![\p{L}\p{N}])(additional|attachments?|cover letter|supporting|portfolio|transcript)(?![\p{L}\p{N}])/iu;
+  const otherHead = /(?<![\p{L}\p{N}])(additional\s+(attachments?|documents?|files?)|cover letter|supporting|portfolio|transcript)(?![\p{L}\p{N}])/iu;
+  const resumeRe = /(?<![\p{L}\p{N}])(r[eé]sum[eé]|cv|curriculum vitae)(?![\p{L}\p{N}])/iu;
   const list = Array.isArray(candidates) ? candidates : [];
   /** @type {Array<'other'|'resume'|'unknown'>} */
   const classes = list.map((cand) => {
