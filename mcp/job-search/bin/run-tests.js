@@ -15,13 +15,60 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bootstrapTestDb } from './bootstrap-test-db.js';
+import pg from 'pg';
+import { bootstrapTestDb, sourceDsn } from './bootstrap-test-db.js';
+import { runDbName, sweepOrphans, dropRunDb, withDbName, dbNameFromDsn } from './test-run-db.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
+const log = (/** @type {string} */ m) => process.stdout.write(m + '\n');
 
 async function main() {
-  const { testDsn, testDbName } = await bootstrapTestDb({ log: (m) => process.stdout.write(m + '\n') });
+  // Per-run scratch database (see bin/test-run-db.js). An explicit caller PG_TEST_DSN wins unchanged and
+  // disables both the sweep and the drop.
+  const source = sourceDsn();
+  const sourceDbName = dbNameFromDsn(source);
+  const maintenanceDsn = withDbName(source, 'postgres');
+  const explicit = Boolean(process.env.PG_TEST_DSN);
+  const ownName = explicit ? null : runDbName(sourceDbName, new Date(), process.pid);
+
+  /** @param {(admin: pg.Client) => Promise<any>} fn */
+  const withAdmin = async (fn) => {
+    const admin = new pg.Client({ connectionString: maintenanceDsn });
+    await admin.connect();
+    try { return await fn(admin); } finally { await admin.end(); }
+  };
+  let dropStarted = false;
+  const dropOnce = async () => {
+    if (dropStarted || !ownName) return;
+    dropStarted = true;
+    try {
+      await withAdmin((admin) => dropRunDb(admin, ownName, sourceDbName, ownName));
+      log(`bin/run-tests.js: dropped scratch database "${ownName}"`);
+    } catch (err) {
+      process.stderr.write(`bin/run-tests.js: failed to drop "${ownName}": ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  };
+  for (const sig of /** @type {const} */ (['SIGINT', 'SIGTERM'])) {
+    process.on(sig, () => { dropOnce().finally(() => process.exit(1)); });
+  }
+
+  if (ownName) {
+    try {
+      await withAdmin((admin) => sweepOrphans(admin, sourceDbName, Date.now(), log));
+    } catch (err) {
+      process.stderr.write(`bin/run-tests.js: orphan sweep skipped: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+    process.env.PG_TEST_DSN = withDbName(source, ownName);
+  }
+
+  let testDsn, testDbName;
+  try {
+    ({ testDsn, testDbName } = await bootstrapTestDb({ log }));
+  } catch (err) {
+    await dropOnce();
+    throw err;
+  }
   process.stdout.write(`bin/run-tests.js: running the suite against "${testDbName}"\n`);
   const extraArgs = process.argv.slice(2);
   // --test-concurrency=1: ic_report_state (spec R1) is a real singleton row shared by every test
@@ -46,7 +93,7 @@ async function main() {
   // etc. are excluded, which is exactly the set that should never have been "test files" in the first
   // place. A caller passing an explicit file/pattern via `npm test -- <path>` is unaffected.
   const files = extraArgs.length ? extraArgs : ['test/*.test.js'];
-  const child = spawn(process.execPath, ['--test', '--test-concurrency=1', ...files], {
+  const child = spawn(process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=300000', ...files], {
     cwd: ROOT,
     stdio: 'inherit',
     // JOBSEARCH_TEST_GUARD=1 backs up src/core/config.js's assertTestDbGuard() in case a future Node
@@ -56,10 +103,10 @@ async function main() {
   });
   child.on('error', (err) => {
     process.stderr.write(`bin/run-tests.js: failed to start node --test: ${err.message}\n`);
-    process.exit(1);
+    dropOnce().finally(() => process.exit(1));
   });
   child.on('exit', (code, signal) => {
-    process.exit(code ?? (signal ? 1 : 0));
+    dropOnce().finally(() => process.exit(code ?? (signal ? 1 : 0)));
   });
 }
 

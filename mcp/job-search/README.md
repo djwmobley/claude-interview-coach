@@ -993,8 +993,8 @@ The default run never launches a real browser. To run the real-browser suites by
 
 `npm test` (== `node bin/run-tests.js`) is the only supported way to run the suite. It NEVER touches the
 real, shared `ic_context` database: `bin/bootstrap-test-db.js` first creates or refreshes a throwaway
-`<name>_test` database (`ic_context_test` for the default local setup) by `pg_dump --schema-only` of the
-configured real database, then re-applies this server's own SQL migrations (`sql/001-011`) against the
+per-run `<name>_r<UTC YYYYMMDDtHHMMSS>_<pid>_test` database (for example `ic_context_r20261205t140309_4242_test`,
+so concurrent runs never wipe each other) by `pg_dump --schema-only` of the configured real database, then re-applies this server's own SQL migrations (`sql/001-011`) against the
 copy -- idempotent, so this also proves the migrations themselves are sound, not just that the schema
 copy succeeded -- and seeds the `exec-default` profile from the deterministic fallback (never personal
 `data/profile.md`). `bin/run-tests.js` then spawns `node --test --test-concurrency=1` with `PG_DSN` pointed
@@ -1002,7 +1002,14 @@ at that database, set via the child process's environment (not a shell-exported 
 identically on Windows and POSIX). Test FILES run serially (`--test-concurrency=1`), not in parallel:
 several suites write real, shared singleton rows (`ic_report_state`, `ic_source_state`) even in the
 isolated database, and serializing file execution is what makes those tests deterministic rather than
-occasionally racing each other.
+occasionally racing each other. Each test process also gets `--test-timeout=300000`, so a hung test fails
+after 5 minutes instead of sitting forever.
+
+The run's database is dropped (`DROP DATABASE ... WITH (FORCE)`) when the suite exits or on SIGINT/SIGTERM.
+At start, the runner also drops orphaned run databases (exact name pattern, embedded timestamp more than 6
+hours old; never the source or the legacy `<name>_test`) left behind by hard kills. A caller-set
+`PG_TEST_DSN` is honored unchanged and disables both the drop and the sweep. The logic lives in
+`bin/test-run-db.js`.
 
 **Hard safety gate**: `bin/bootstrap-test-db.js` refuses to create, drop, or dump into any database whose
 name does not end in `_test`, with no override flag. This exists because a bug in an earlier version of
