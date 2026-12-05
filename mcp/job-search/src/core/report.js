@@ -748,6 +748,86 @@ export async function collectDisabledSources(client) {
 // ---------------------------------------------------------------------------
 
 /**
+ * @typedef {{ messageId: string, subject: string|null, from: string|null, listingId: number|null, title: string|null, company: string|null, note: string|null }} RejectionRow
+ * @typedef {{ marked: RejectionRow[], ambiguous: RejectionRow[], noMatch: RejectionRow[], closed: RejectionRow[], unknown: RejectionRow[], race: RejectionRow[] }} Rejections
+ */
+
+const REJECTION_BUCKETS = Object.freeze({ marked: 'marked', ambiguous: 'ambiguous', no_match: 'noMatch', closed_report: 'closed', unknown_named: 'unknown', race: 'race' });
+
+/**
+ * Rejection mails the confirm job processed since the previous report (the same `since` every other section
+ * uses): marked lost, ambiguous, no match, position closed (report only), a race, and unknown mails that name
+ * a candidate company. A received-kind no_match is not a rejection and is left out.
+ * @param {import('pg').ClientBase} client
+ * @param {Date} since
+ * @returns {Promise<Rejections>}
+ */
+export async function collectRejections(client, since) {
+  const r = await client.query(
+    `SELECT g.message_id, g.outcome, g.subject, g.from_display, g.listing_id, g.note, l.title, l.company
+       FROM ic_gmail_processed_messages g LEFT JOIN ic_job_listings l ON l.id = g.listing_id
+      WHERE g.processed_at >= $1
+        AND ((g.outcome = ANY($2::text[]) AND g.kind IN ('rejected', 'closed')) OR g.outcome = 'unknown_named')
+        AND NOT (g.outcome = 'no_match' AND g.kind <> 'rejected')
+      ORDER BY g.processed_at ASC LIMIT 200`,
+    [since, ['marked', 'ambiguous', 'no_match', 'closed_report', 'race']],
+  );
+  /** @type {Rejections} */
+  const out = { marked: [], ambiguous: [], noMatch: [], closed: [], unknown: [], race: [] };
+  for (const row of r.rows) {
+    const bucket = /** @type {Record<string, keyof Rejections>} */ (REJECTION_BUCKETS)[row.outcome];
+    if (!bucket) continue;
+    out[bucket].push({
+      messageId: row.message_id, subject: row.subject ?? null, from: row.from_display ?? null,
+      listingId: row.listing_id === null ? null : Number(row.listing_id), title: row.title ?? null, company: row.company ?? null, note: row.note ?? null,
+    });
+  }
+  return out;
+}
+
+const REJECTION_LABELS = Object.freeze({
+  marked: 'marked lost', ambiguous: 'ambiguous, no change', noMatch: 'no matching listing', closed: 'position closed, report only',
+  unknown: 'unclassified mail naming an active company', race: 'listing changed first, no change',
+});
+
+/** Section title plus one line per mail, or [] when there is nothing to show. @param {Rejections|undefined} rej */
+export function rejectionEntries(rej) {
+  if (!rej) return [];
+  /** @type {Array<{ label: string, rows: string[] }>} */
+  const groups = [];
+  for (const key of /** @type {Array<keyof Rejections>} */ (['marked', 'ambiguous', 'race', 'noMatch', 'closed', 'unknown'])) {
+    const rows = (rej[key] ?? []).map((x) => {
+      const who = x.listingId !== null ? `#${x.listingId} ${x.title ?? 'n/a'} at ${x.company ?? 'n/a'}: ` : '';
+      return `${who}"${x.subject ?? '(no subject)'}" from ${x.from ?? 'unknown sender'}`;
+    });
+    if (rows.length) groups.push({ label: `${REJECTION_LABELS[key]} (${rows.length})`, rows });
+  }
+  return groups;
+}
+
+/** @param {Rejections|undefined} rej @param {{ markdown?: boolean }} [o] */
+export function rejectionLines(rej, o = {}) {
+  const groups = rejectionEntries(rej);
+  if (!groups.length) return [];
+  const lines = [o.markdown ? '## Rejections' : '== Rejections ==', ''];
+  for (const g of groups) {
+    lines.push(o.markdown ? `**${g.label}**` : `${g.label}:`);
+    for (const row of g.rows) lines.push(o.markdown ? `- ${row}` : `  ${row}`);
+  }
+  lines.push('');
+  return lines;
+}
+
+/** @param {Rejections|undefined} rej @param {(s: string) => string} esc */
+export function rejectionHtml(rej, esc) {
+  const groups = rejectionEntries(rej);
+  if (!groups.length) return [];
+  const parts = ['<h3>Rejections</h3>'];
+  for (const g of groups) parts.push(`<p>${esc(g.label)}:</p><ul>${g.rows.map((row) => `<li>${esc(row)}</li>`).join('')}</ul>`);
+  return parts;
+}
+
+/**
  * @param {import('pg').ClientBase} client
  * @param {{ now?: Date, timezone?: string, topN?: number, homeLocationNorms?: string[], homeMinPrescore?: number, profile?: string, sinceOverride?: Date|null, mailIntakeCap?: number }} [opts]
  *   sinceOverride bypasses the DB marker read entirely (test seam / on-demand scan_report with an explicit
@@ -807,8 +887,17 @@ export async function buildScanReport(client, opts = {}) {
   } catch {
     googleCapabilityLine = null;
   }
+  // Auto-recorded rejections (sql/034): a database not yet migrated never fails the report.
+  /** @type {Rejections} */
+  let rejections;
+  try {
+    rejections = await collectRejections(client, since);
+  } catch {
+    rejections = { marked: [], ambiguous: [], noMatch: [], closed: [], unknown: [], race: [] };
+  }
   return {
     mailIntake,
+    rejections,
     googleCapabilityLine,
     now,
     timezone,
@@ -859,6 +948,8 @@ export function buildReportSubject(data, extra = {}) {
   const newCount = data.lookAtThese.rows.length;
   parts.push(`${newCount} to look at`);
   if (data.reviewQueue.total) parts.push(`${data.reviewQueue.total} in review`);
+  const markedRejections = /** @type {any} */ (data).rejections?.marked?.length ?? 0;
+  if (markedRejections) parts.push(`${markedRejections} rejection${markedRejections === 1 ? '' : 's'} recorded`);
   if (extra.followupsDue) parts.push(`${extra.followupsDue} follow-up${extra.followupsDue === 1 ? '' : 's'} due`);
   // Ready to apply list A9: a tripped markup-drift breaker is a headline, not a buried count.
   if (extra.readyDrift) prefixes.push('[MARKUP DRIFT]');
@@ -1200,6 +1291,7 @@ export function renderReportText(data, registry, googleAuthState, dashboardHealt
     lines.push(dashboardLine);
     lines.push('');
   }
+  lines.push(...rejectionLines(/** @type {any} */ (data).rejections));
   lines.push('== Runs since last report ==');
   if (data.runs.length === 0) lines.push('(none)');
   for (const r of data.runs) {
@@ -1291,6 +1383,7 @@ export function renderReportHtml(data, registry, googleAuthState, dashboardHealt
   if (googleAuthState !== undefined) parts.push(`<p>${esc(googleAuthLineText(googleAuthState))}</p>`);
   const dashboardLineHtml = dashboardHealthLineText(dashboardHealthState ?? null);
   if (dashboardLineHtml) parts.push(`<p>${esc(dashboardLineHtml)}</p>`);
+  parts.push(...rejectionHtml(/** @type {any} */ (data).rejections, esc));
   parts.push('<h3>Runs since last report</h3>');
   if (data.runs.length === 0) parts.push('<p>(none)</p>');
   else {
@@ -1371,6 +1464,7 @@ export function renderReportMarkdown(data, registry, googleAuthState, dashboardH
     lines.push(dashboardLineMd);
     lines.push('');
   }
+  lines.push(...rejectionLines(/** @type {any} */ (data).rejections, { markdown: true }));
   lines.push('## Runs since last report');
   lines.push('');
   if (data.runs.length === 0) lines.push('(none)');
