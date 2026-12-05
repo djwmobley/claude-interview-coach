@@ -188,9 +188,11 @@ file `output/markdown/20260302-default-cto.md`.
   it doesn't cause it.
 - **Payment specifics:** percentage improvements only, never baseline numbers
   (those figures are commercially privileged).
-- **No weakness admissions.** Never write: "currently expanding", "basic
-  knowledge of", "evaluated but not used". If a skill isn't strong enough to
-  state positively, omit it.
+- **Claim integrity over keyword coverage.** Use a posting keyword only when
+  the source data supports it. When claim integrity and keyword coverage
+  conflict, claim integrity wins. Never present adjacent experience as direct.
+  Where a gap matters, state the real position plainly (what the candidate
+  owned, and what differs) rather than stretching or hiding it.
 - **No expired certifications listed as active.** Check `data/certifications.md`.
   If a cert is expired, either omit it or note it as expired, never imply it
   is current.
@@ -302,8 +304,9 @@ stated nice-to-haves. Do not summarise, reproduce the full text.
 ### Step 3: Analyse the Role
 
 Extract:
-- **Top 10 keywords**: the terms most likely used in ATS screening. Write them
-  down before drafting. Every keyword must appear at least once in the final CV.
+- **Key terms**: the terms most likely used in ATS screening. Write them down
+  before drafting. Use a term only when the source data supports it; when
+  claim integrity and keyword coverage conflict, claim integrity wins.
 - **Must-have requirements**: hard requirements that will be screened on
 - **Preferred requirements**: mentioned as preferred or a plus
 - **Seniority and scope indicators**: team size, budget, P&L, domain
@@ -311,6 +314,16 @@ Extract:
 
 Check `data/plugin-activation.md` (if present) for any enabled plugins whose
 scope includes `cv`: load their rules alongside these.
+
+**Fit check (before drafting).** List the posting's core requirements and mark
+each one against the source data:
+- **direct**: the candidate owned it
+- **adjacent**: related experience; name what differs
+- **missing**: no supporting evidence
+
+Flag any missing core requirement to the candidate before drafting. Never
+present adjacent experience as direct. In headless mode do not stop: write the
+fit check into the run output and proceed with the draft.
 
 ---
 
@@ -375,7 +388,7 @@ Follow the format spec in the NON-NEGOTIABLE RULES section exactly.
 - Order roles strictly reverse chronological (newest first). Never reorder by relevance; show relevance through bullet count instead
 - Write 3–6 bullets per role: more for recent/flagship, fewer for older/shorter
 - Lead each bullet with the action and outcome, not the task
-- Connect every major bullet to something in the top 10 keyword list
+- Where a posting term is supported by the source data, use its exact wording
 - Team-fit signals: at least 2–3 collaboration references across the full resume
 
 **Content baseline:** Start from the default resume's existing bullets and adapt
@@ -387,7 +400,7 @@ and avoids re-generating content that has already been reviewed and refined.
 
 ```
 Pre-Output Checklist:
-[ ] Top 10 keywords each appear at least once
+[ ] Fit check done; every posting keyword used is supported by source data; no adjacent experience presented as direct
 [ ] No role from project-index.md is missing (or exclusion was approved)
 [ ] No em-dashes in the entire document
 [ ] No AI buzzwords
@@ -395,7 +408,7 @@ Pre-Output Checklist:
 [ ] No commas in role titles (ATS parses comma as field separator, breaks job title and company)
 [ ] Year-only dates on all roles
 [ ] Named platforms in bullets only, not summary or competencies
-[ ] No weakness admissions
+[ ] No claim stretched beyond the source data; real gaps stated plainly or left unclaimed
 [ ] Certifications are current or noted as expired
 [ ] At least 2-3 collaboration/team-fit signals
 [ ] All bullets contain a verb (no fragments)

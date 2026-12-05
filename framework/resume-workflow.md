@@ -52,6 +52,7 @@ When the candidate's source data uses accurate but different terminology from a 
 - Use qualifying adjectives that signal intent/direction without claiming full adoption (e.g. "-oriented", "-driven", "-based")
 - Never invent patterns, tools, or practices the candidate hasn't actually used
 - If a keyword gap is too wide to bridge honestly, omit it: don't stretch
+- Use a posting keyword only when the source data supports it. When claim integrity and keyword coverage conflict, claim integrity wins
 
 ## CV Quality Standards
 
@@ -59,9 +60,10 @@ These rules apply to every generated CV. They prevent recurring issues that redu
 
 ### Keyword Discipline
 
-- **Match the job posting's exact terminology.** If the posting says "CRM", the word "CRM" must appear in the CV. Don't rely on synonyms or related terms (e.g., don't write "React Native" if the posting says "React": use the exact term from the posting). ATS systems and speed-scanning recruiters won't make the connection.
+- **Match the job posting's exact terminology, for terms the source data supports.** If the posting says "CRM" and the source data supports CRM experience, the word "CRM" must appear in the CV. Don't rely on synonyms or related terms for a supported term (e.g., if the data supports React and the posting says "React", don't write "React Native": use the exact term from the posting). A term the source data does not support stays out of the CV; claim integrity wins over keyword coverage. ATS systems and speed-scanning recruiters won't make the connection.
 - **When a technology has sub-products, always specify which one.** Many platform ecosystems contain multiple distinct products under one brand name (e.g., "Salesforce" could mean Sales Cloud, Service Cloud, or Marketing Cloud; "AWS" could mean any of 200+ services; "React" could mean React, React Native, or Next.js). Same applies to cloud services, platform components, and framework ecosystems. Always label the specific product.
-- **Extract the top 10 keywords from the job posting** before writing. After drafting, verify each appears at least once in the CV. Missing a primary keyword is a critical defect.
+- **Use a posting keyword only when the source data supports it.** When claim integrity and keyword coverage conflict, claim integrity wins. A keyword the data does not support stays out.
+- **Fit check before drafting.** List the posting's core requirements and mark each one direct (the candidate owned it), adjacent (related; name what differs) or missing. Flag any missing core requirement before drafting. Never present adjacent experience as direct. Unattended runs do not stop: write the fit check into the run output and proceed.
 
 ### Honest Scoping
 
@@ -72,7 +74,7 @@ These rules apply to every generated CV. They prevent recurring issues that redu
 
 ### Avoid Self-Sabotage
 
-- **Never include weakness admissions.** Phrases like "currently expanding my X experience", "basic knowledge of Y", or "evaluated but not used in production" tell the reader what the candidate *can't* do. If the skill isn't strong enough to state positively, omit it entirely.
+- **State real gaps plainly or leave them unclaimed.** Do not stretch a skill to cover a gap, and do not dress adjacent experience as direct. Where a gap matters to the role, say what the candidate did own and what differs.
 - **Explain concurrent engagements (if any overlap exists).** If any selected projects or roles overlap in time, the CV must acknowledge how concurrent work was managed. Without explanation, reviewers assume a timeline error or exaggeration. Add a brief explanation like "[Engagement A] maintained part-time alongside [Engagement B]" where applicable. Skip this check entirely if no timelines overlap.
 - **Include team-fit signals.** Always include at least 2-3 references to collaboration across the CV: code reviews, knowledge transfer, team onboarding, training, sprint participation, coordination with client departments. Candidates who appear to only work solo raise red flags for team-based roles.
 - **Consult `data/professional-identity.md` narrative patterns table** and actively apply any reframes found there. If the table shows weaker default framings alongside stronger coached versions, use the coached versions.
@@ -96,10 +98,10 @@ These rules apply to every generated CV. They prevent recurring issues that redu
 
 Before delivering any generated CV, verify all of the following. This is mandatory: do not skip.
 
-1. **Keyword coverage:** Do the top 10 keywords from the job posting each appear at least once?
+1. **Keyword support:** Is every posting keyword used backed by the source data? Claim integrity wins over coverage. Was the fit check done, with missing core requirements flagged?
 2. **Product specificity:** Are all technology sub-products explicitly labelled (not just the parent product name)?
 3. **Claim integrity:** Does any quantifier or claim inflate beyond what the source data files support? Check experience years, project counts, scale numbers, tenant counts.
-4. **No weakness admissions:** Scan for hedging language ("currently expanding", "basic", "evaluated but not used", "consulting-level"). Remove or reframe.
+4. **No stretched claims:** Scan for adjacent experience presented as direct. Gaps are stated plainly or left unclaimed.
 5. **Concurrent engagement explanation:** If any selected projects overlap in time, is it explained? (Skip if no timelines overlap.)
 6. **Team-fit signals:** Are there at least 2-3 collaboration references across the CV?
 7. **Header consistency:** Do all project headers follow the same `Title` / `Company | City, ST | 2019 – 2021` pattern?
