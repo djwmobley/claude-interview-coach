@@ -787,7 +787,9 @@ describe('gmail', () => {
         if (s.done) break;
         events.push(s.value);
       }
-      assert.deepEqual(events.map((e) => e.code), ['AUTH_UNAVAILABLE']);
+      // A 401 is an early exit: it also reports source_stats (list_truncated, aborted); the warnings are unchanged.
+      assert.deepEqual(events.filter((e) => e.kind === 'warning').map((e) => e.code), ['AUTH_UNAVAILABLE']);
+      assert.deepEqual(events.filter((e) => e.kind === 'source_stats').map((e) => e.stats.list_truncated.reason), ['list_error']);
     }),
   );
 
@@ -808,7 +810,8 @@ describe('gmail', () => {
         if (s.value.kind === 'listing') listings.push(s.value.listing);
         else events.push(s.value);
       }
-      assert.deepEqual(events.map((e) => e.code), ['AUTH_UNAVAILABLE']);
+      assert.deepEqual(events.filter((e) => e.kind === 'warning').map((e) => e.code), ['AUTH_UNAVAILABLE']);
+      assert.deepEqual(events.filter((e) => e.kind === 'source_stats').map((e) => e.stats.list_truncated.reason), ['list_error']);
       assert.equal(listings.length, 0);
       // Only the list call and the one 401'd get call were made; the loop stopped before trying the other 9 ids.
       assert.equal(requests.length, 2);
