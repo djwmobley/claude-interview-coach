@@ -37,6 +37,13 @@ test('appendLearnedLabel strips the trailing "*" at the save site and is idempot
   assert.equal(twice, once);
 });
 
+test('appendLearnedLabel refuses a label that normalizes to empty instead of writing an unparseable line', () => {
+  const base = ['## worked_for_employer', 'type: enum', 'value: No', ''].join('\n');
+  for (const label of ['*', ' * ', '?', '', '  ']) {
+    assert.deepEqual(appendLearnedLabel(base, 'worked_for_employer', label), { written: false, reason: 'empty_label' }, JSON.stringify(label));
+  }
+});
+
 test('stripRequiredMark and oneTimeKey', () => {
   assert.equal(stripRequiredMark('Phone Number *'), 'Phone Number');
   assert.equal(stripRequiredMark(null), '');

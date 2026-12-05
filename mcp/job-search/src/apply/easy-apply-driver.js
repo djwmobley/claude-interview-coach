@@ -892,9 +892,26 @@ function pageMain(req, G) {
       HTMLElement.prototype.click.call(hits[0]);
       return { ok: true, picked: clip(innerTextOf(hits[0]), 300) };
     }
-    case 'file_input': {
+    case 'file_input':
+    case 'file_slot': {
+      // PR-R: every VISIBLE file input in scope is classified (guard.js pickResumeFileInput); hidden inputs are not candidates.
       const files = dialog ? Array.from(dialog.querySelectorAll('input[type="file"]')).filter((f) => fieldVisible(f)) : [];
-      return files.length === 1 ? files[0] : null;
+      const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'));
+      const cands = files.map((f) => {
+        const fa = /** @type {any} */ (f);
+        const labels = fa.id ? Array.from(document.querySelectorAll(`label[for="${CSS.escape(fa.id)}"]`)) : [];
+        const enclosing = f.closest('label');
+        const sources = [labels.map((l) => clip(l.textContent, 200)).filter(Boolean).join(' '), enclosing ? clip(enclosing.textContent, 200) : '', clip(f.getAttribute('aria-label'), 200)];
+        const own = sources.find((s) => s.length > 0) || '';
+        const par = f.parentElement;
+        const parent = par && par.querySelectorAll('input[type="file"]').length === 1 ? clip(par.textContent, 200) : '';
+        const before = headings.filter((h) => !h.contains(f) && (f.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_PRECEDING) !== 0);
+        const heading = before.length ? clip(before[before.length - 1].textContent, 200) : '';
+        return { own, parent, heading };
+      });
+      const pick = G.pickResumeFileInput(cands, Boolean(R) && R.resumeSlot === 'strict');
+      if (req.op === 'file_slot') return { reason: pick.reason || 'no_resume_upload' };
+      return pick.index >= 0 ? files[pick.index] : null;
     }
     case 'applied_badge': {
       const ae = R && R.appliedEvidence && typeof R.appliedEvidence === 'object' ? R.appliedEvidence : null;
@@ -1177,7 +1194,10 @@ export function createAssistedDriver(deps) {
       await pace();
       const h = await call({ op: 'file_input' }, { byValue: false });
       try {
-        if (!h.result || h.result.subtype === 'null' || !h.result.objectId) return { ok: false, reason: 'file_input_not_found' };
+        if (!h.result || h.result.subtype === 'null' || !h.result.objectId) {
+          const slot = await call({ op: 'file_slot' });
+          return { ok: false, reason: slot && typeof slot.reason === 'string' ? slot.reason : 'file_input_not_found' };
+        }
         await deps.cdp.send('DOM.setFileInputFiles', { files: [absPath], objectId: h.result.objectId }, /** @type {string} */ (sessionId));
         const nameRes = await deps.cdp.send('Runtime.callFunctionOn', {
           functionDeclaration: 'function () { return this.files && this.files[0] ? this.files[0].name : ""; }',

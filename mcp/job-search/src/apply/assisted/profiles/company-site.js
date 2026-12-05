@@ -46,6 +46,8 @@ export const COMPANY_SITE_RULES = deepFreeze({
   // or no indicator, refuses Next (guard.js stepTextProgress -> checkNotLastStep -> uncertain_last_step).
   progress: { mode: 'stepText' },
   skipUnlabeledHidden: true,
+  // PR-R: upload only to the ONE visible file input classified as the resume slot (guard.js pickResumeFileInput).
+  resumeSlot: 'strict',
 });
 
 export const COMPANY_SITE_CONTACT_LABELS = deepFreeze({
