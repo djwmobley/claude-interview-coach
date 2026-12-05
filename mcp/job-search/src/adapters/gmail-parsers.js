@@ -160,9 +160,17 @@ export function analyzeLinkedin(text, now, ctx = {}) {
     const idm = LINKEDIN_ID_RE.exec(m[1]);
     const start = boundary;
     boundary = i;
-    if (!idm) continue;
+    if (!idm) {
+      // A "View job" line with no parseable id is still a job marker whose card could not be read.
+      r.markers++;
+      r.incomplete++;
+      continue;
+    }
     r.markers++;
-    if (seen.has(idm[1])) continue;
+    if (seen.has(idm[1])) {
+      drop(r, 'duplicate');
+      continue;
+    }
     seen.add(idm[1]);
     // No boundary line before the first card: the card is the last blank-separated group above it, so a
     // preamble paragraph is never read as the title. Badge lines after the location stay ignored either way.
@@ -460,7 +468,10 @@ export function analyzeLensa(html, now) {
     const remote = /\bremote\b/i.test(flagsText) || /\bremote\b/i.test(location ?? '');
     const postedAt = postedRaw ? relativeDate(postedRaw.replace(/^posted\s*/i, ''), now) ?? isoDate(now) : isoDate(now);
     const externalId = `lensa:${cgw ? tokenIdentity(`cgw:${cgw[1]}`, title) : identityHash(title, company, location)}`;
-    if (seen.has(externalId)) return;
+    if (seen.has(externalId)) {
+      drop(r, 'duplicate');
+      return;
+    }
     seen.add(externalId);
     r.listings.push(rawListing({
       source: 'gmail',

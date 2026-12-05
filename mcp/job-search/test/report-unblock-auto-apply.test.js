@@ -12,7 +12,7 @@ import pg from 'pg';
 import { pgConnectionConfig } from '../src/core/config.js';
 import {
   collectAutoApply, renderAutoApplyText, renderAutoApplyHtml, renderAutoApplyMarkdown, renderTriageLine,
-  renderReportText, renderReportHtml, renderReportMarkdown, collectLatchedSources, latchedSourceLines, buildScanReport, buildReportSubject, gmailDetailLine, gmailManualApplyLines,
+  renderReportText, renderReportHtml, renderReportMarkdown, collectLatchedSources, latchedSourceLines, buildScanReport, buildReportSubject, gmailDetailLine, gmailManualApplyLines, aggregateGmailStats,
 } from '../src/core/report.js';
 
 const emptyClient = { async query() { return { rows: [] }; } };
@@ -208,6 +208,28 @@ describe('Gmail intake report (G4, B7)', () => {
     assert.doesNotMatch(buildReportSubject(/** @type {any} */ (data(soft))), /PARSER BROKEN/);
     const none = renderReportText(/** @type {any} */ (data(undefined)));
     assert.doesNotMatch(none, /PARSER BROKEN|gmail:/);
+  });
+  test('GMAIL TRUNCATED: line in text, html and markdown, subject prefix, summed across runs, coexists with PARSER BROKEN', () => {
+    const trunc = { ...gmailStats, list_truncated: { emails_read: 100, pages: 2, reason: 'page_cap' } };
+    const text = renderReportText(/** @type {any} */ (data(trunc)));
+    assert.match(text, /GMAIL TRUNCATED: read 100 emails in 2 pages; older alert emails in the window were not read/);
+    assert.match(renderReportHtml(/** @type {any} */ (data(trunc))), /GMAIL TRUNCATED: read 100 emails in 2 pages/);
+    assert.match(renderReportMarkdown(/** @type {any} */ (data(trunc))), /GMAIL TRUNCATED: read 100 emails in 2 pages/);
+    const subj = buildReportSubject(/** @type {any} */ (data(trunc)));
+    assert.match(subj, /\[GMAIL TRUNCATED\]/);
+    assert.match(subj, /\[PARSER BROKEN\]/, 'both prefixes coexist');
+    const softOnly = { ...trunc, by_sender: { 'jobs@my.theladders.com': gmailStats.by_sender['jobs@my.theladders.com'] } };
+    const subjSoft = buildReportSubject(/** @type {any} */ (data(softOnly)));
+    assert.match(subjSoft, /\[GMAIL TRUNCATED\]/);
+    assert.doesNotMatch(subjSoft, /PARSER BROKEN/);
+    assert.doesNotMatch(renderReportText(/** @type {any} */ (data(gmailStats))), /GMAIL TRUNCATED/);
+    assert.doesNotMatch(buildReportSubject(/** @type {any} */ (data(gmailStats))), /GMAIL TRUNCATED/);
+  });
+  test('aggregateGmailStats carries truncated across runs: OR, summed counts, reasons', () => {
+    const run = (/** @type {any} */ lt) => ({ run_id: 1, profile: 'p', status: 'ok', started_at: 'x', duration_seconds: 1, stats: { gmail: { by_sender: {}, ...(lt ? { list_truncated: lt } : {}) } }, errors: [], pages_by_source: {} });
+    const agg = aggregateGmailStats(/** @type {any} */ ([run({ emails_read: 40, pages: 2, reason: 'page_cap' }), run(null), run({ emails_read: 7, pages: 1, reason: 'budget' })]));
+    assert.deepEqual(agg?.truncated, { emails_read: 47, pages: 3, reasons: ['page_cap', 'budget'] });
+    assert.equal(aggregateGmailStats(/** @type {any} */ ([run(null)]))?.truncated, null);
   });
 });
 

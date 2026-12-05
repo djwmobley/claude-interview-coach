@@ -13,6 +13,7 @@ import {
   analyzeRemotehunter, analyzeJobs2web, decodeMailgunHref, isLensaHost, stripModeSuffix, identityHash,
 } from '../src/adapters/gmail-parsers.js';
 import { normalizeListing } from '../src/core/normalize.js';
+import { classifyMessageOutcome } from '../src/adapters/gmail.js';
 import { readGmailFixture } from './helpers/scan-fixtures.js';
 
 /** @param {string} name */
@@ -203,5 +204,59 @@ describe('new senders: grammar details', () => {
     for (const fn of [analyzeDice, analyzeEfinancialcareers, analyzeRemotehunter, analyzeJobs2web, analyzeLadders, analyzeLensa, analyzeLinkedin]) {
       assert.deepEqual(fn('', new Date()).listings, []);
     }
+  });
+});
+
+describe('repeated job in one email is a duplicate, not a partial parse (B, G4, G5, G6, G7)', () => {
+  const li = (/** @type {string[]} */ lines, /** @type {string} */ id) => ['----------------------', ...lines, `View job: https://www.linkedin.com/comm/jobs/view/${id}/?x=1`].join('\n');
+  const outcome = (/** @type {any} */ r) => classifyMessageOutcome({ listings: r.listings.length, duplicates: r.dropped.duplicate ?? 0, markers: r.markers, incomplete: r.incomplete });
+  /** @param {string} href @param {string} title @param {string} company */
+  const lensaCard = (href, title, company) => `<a href="${href}"><table><tbody><tr><td><table><tbody><tr><td>logo</td><td>${company}</td></tr><tr><td>${title}</td></tr></tbody></table></td></tr><tr><td>row</td></tr></tbody></table></a>`;
+
+  test('LinkedIn: the same job id twice gives one listing, one duplicate, outcome ok; two different jobs give two listings', () => {
+    const cto = ['Chief Technology Officer', 'Acme', 'Austin, TX'];
+    const rep = analyzeLinkedin([li(cto, '1234567'), li(cto, '1234567')].join('\n'), new Date());
+    assert.equal(rep.listings.length, 1);
+    assert.equal(rep.dropped.duplicate, 1);
+    assert.equal(rep.markers, 2);
+    assert.equal(outcome(rep), 'ok');
+    const two = analyzeLinkedin([li(cto, '1234567'), li(['VP of Product', 'Beta', 'Dallas, TX'], '7654321')].join('\n'), new Date());
+    assert.equal(two.listings.length, 2);
+    assert.equal(two.dropped.duplicate ?? 0, 0);
+    assert.equal(outcome(two), 'ok');
+  });
+
+  test('Lensa: the same job twice gives one listing, one duplicate, outcome ok; two different jobs give two listings', () => {
+    const a = lensaCard('https://email.mg3.lensa.com/c/aaa', 'Chief Technology Officer', 'Acme');
+    const dup = analyzeLensa(a + lensaCard('https://email.mg3.lensa.com/c/bbb', 'Chief Technology Officer', 'Acme'), new Date());
+    assert.equal(dup.listings.length, 1);
+    assert.equal(dup.dropped.duplicate, 1);
+    assert.equal(dup.markers, 2);
+    assert.equal(outcome(dup), 'ok');
+    const two = analyzeLensa(a + lensaCard('https://email.mg3.lensa.com/c/ccc', 'VP of Product', 'Beta'), new Date());
+    assert.equal(two.listings.length, 2);
+    assert.equal(two.dropped.duplicate ?? 0, 0);
+    assert.equal(outcome(two), 'ok');
+  });
+
+  test('G5: a View job line with no parseable id is a marker and incomplete, so the email is partial', () => {
+    const text = [li(['Chief Technology Officer', 'Acme', 'Austin, TX'], '1234567'), li(['VP of Product', 'Beta', 'Dallas, TX'], 'abc')].join('\n');
+    const r = analyzeLinkedin(text, new Date());
+    assert.equal(r.markers, 2);
+    assert.equal(r.incomplete, 1);
+    assert.equal(r.listings.length, 1);
+    assert.equal(outcome(r), 'partial');
+  });
+
+  test('G7: a card dropped as misaligned and then repeated is still partial, never ok', () => {
+    const html = '<a href="https://www.linkedin.com/comm/jobs/view/7654321/?x=1">Chief Technology Officer</a><a href="https://www.linkedin.com/comm/jobs/view/1234567/?x=1">VP of Product</a>';
+    const good = li(['VP of Product', 'Beta', 'Dallas, TX'], '1234567');
+    const bad = li(['Wrong Title', 'Acme', 'Austin, TX'], '7654321');
+    const r = analyzeLinkedin([good, bad, bad].join('\n'), new Date(), { html });
+    assert.equal(r.listings.length, 1);
+    assert.equal(r.dropped.card_misaligned, 1);
+    assert.equal(r.dropped.duplicate, 1);
+    assert.equal(r.markers, 3);
+    assert.equal(outcome(r), 'partial');
   });
 });
