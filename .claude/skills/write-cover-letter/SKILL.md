@@ -205,9 +205,7 @@ Before writing, decide:
 2. **The proof point**: one story from the candidate's career that speaks to
    the role's core need. Told briefly as narrative, not as a credential list.
 
-3. **The honest take**: the most significant requirement or potential concern
-   in the posting. How does the candidate actually stand on it? Own it directly.
-   Do not hedge, do not pre-apologize, do not acknowledge and pivot.
+3. **The decision or tradeoff**: one decision the candidate made, what was weighed, and why, from source data. Never a gap.
 
 4. **The close**: why is this the right role at the right time? Must be
    specific to this role, not generic ("I'm looking for my next challenge").
@@ -319,5 +317,5 @@ Fix any failures before writing the file.
 
 Tell the candidate:
 - DOCX path (from `render_doc`); it is not opened automatically
-- The core argument the letter is built on (hook, proof point, honest take)
+- The core argument the letter is built on (hook, proof point, decision or tradeoff)
 - Any significant choice made in the letter that the candidate should know about
