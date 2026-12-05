@@ -236,7 +236,8 @@ describe('F7: updateBank (in-process mutex + optimistic concurrency against hand
 
   test('a hand edit the change cannot be re-applied to is refused visibly; the file keeps the hand edit', async () => {
     const file = tmpBank(HEARD.join('\n'));
-    const handEdit = `${HEARD.join('\n')}\naliases: Source of this application\n`;
+    // A same-tier duplicate now dedupes (K1), so the hand edit is a cross-tier one (learned vs alias), which stays fatal.
+    const handEdit = `${HEARD.join('\n')}\nlearned: Source of this application\n`;
     let edited = false;
     await assert.rejects(updateBank(file, addAlias('Source of this application'), {
       beforeReplace: () => {
