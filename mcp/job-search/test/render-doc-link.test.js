@@ -228,6 +228,53 @@ describe('reuseExistingDocument (submit-on-resume spec section 2, amendment A4)'
     assert.ok(row.resume_doc_id);
   });
 
+  test('redraft: markdown newer than the linked DOCX is EXISTS_STALE: re-rendered to a sibling, the application relinks to the NEW document', async () => {
+    const listingId = await insertListing();
+    const app = await createApplication(client, { listingId });
+    const docxAbs = path.join(root, 'output', 'resumes', 'Stale Redraft.docx');
+    fs.writeFileSync(docxAbs, 'old-docx-bytes');
+    const old = await linkDocument(client, path.join(root, 'output'), { listingId, relPath: 'resumes/Stale Redraft.docx', kind: 'resume' });
+    fs.mkdirSync(path.join(root, 'output', 'markdown'), { recursive: true });
+    const mdAbs = path.join(root, 'output', 'markdown', 'stale-redraft.md');
+    fs.writeFileSync(mdAbs, 'new markdown');
+    const past = new Date(Date.now() - 86_400_000);
+    fs.utimesSync(docxAbs, past, past); // the DOCX is from "yesterday", the markdown is fresh
+    const calls = [];
+    const result = await reuseExistingDocument(client, {
+      listingId, kind: 'resume', outputPath: 'output/resumes/Stale Redraft.docx', root, applicationId: app.id,
+      source: 'output/markdown/stale-redraft.md', renderFn: stubRenderFn(calls),
+    });
+    assert.equal(result.ok, true);
+    assert.equal(/** @type {any} */ (result).reused, false);
+    assert.equal(/** @type {any} */ (result).conflict_code, 'EXISTS_STALE');
+    assert.equal(calls.length, 1, 'the new markdown was rendered');
+    assert.equal(fs.readFileSync(docxAbs, 'utf8'), 'old-docx-bytes', 'the old DOCX is never overwritten');
+    const row = await getApplication(client, app.id);
+    assert.notEqual(Number(row.resume_doc_id), old.id);
+    assert.equal(Number(row.resume_doc_id), /** @type {any} */ (result).document.id);
+    assert.notEqual(/** @type {any} */ (result).document.rel_path, 'resumes/Stale Redraft.docx');
+  });
+
+  test('a DOCX newer than its markdown is still reused (no needless re-render)', async () => {
+    const listingId = await insertListing();
+    await createApplication(client, { listingId });
+    const mdAbs = path.join(root, 'output', 'markdown', 'fresh-docx.md');
+    fs.mkdirSync(path.dirname(mdAbs), { recursive: true });
+    fs.writeFileSync(mdAbs, 'markdown');
+    const past = new Date(Date.now() - 86_400_000);
+    fs.utimesSync(mdAbs, past, past);
+    fs.writeFileSync(path.join(root, 'output', 'resumes', 'Fresh Docx.docx'), 'docx-bytes');
+    await linkDocument(client, path.join(root, 'output'), { listingId, relPath: 'resumes/Fresh Docx.docx', kind: 'resume' });
+    const calls = [];
+    const result = await reuseExistingDocument(client, {
+      listingId, kind: 'resume', outputPath: 'output/resumes/Fresh Docx.docx', root,
+      source: 'output/markdown/fresh-docx.md', renderFn: stubRenderFn(calls),
+    });
+    assert.equal(result.ok, true);
+    assert.equal(/** @type {any} */ (result).reused, true);
+    assert.equal(calls.length, 0);
+  });
+
   test('reuseExistingDocument scopes the link to a specific applicationId, like linkRenderedDocument', async () => {
     const listingId = await insertListing();
     const app = await createApplication(client, { listingId });

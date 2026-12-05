@@ -109,9 +109,11 @@ export async function linkRenderedDocument(client, input) {
  * @param {string} absPath
  * @param {number} listingId
  * @param {string} kind render_doc kind (resume, cover_letter, cheatsheet)
- * @returns {Promise<{ branch: 'SAME_LISTING_CURRENT' } | { branch: 'DEFAULT', conflict: 'EMPTY_DOCX' | 'EXISTS_OTHER_LISTING' | 'EXISTS_UNVERIFIED', otherListingId?: number }>}
+ * @param {string} [sourceAbs] absolute path of the markdown being rendered. When given and the markdown is
+ *   newer than the DOCX, the DOCX is EXISTS_STALE (a redraft wrote new markdown): never re-linked.
+ * @returns {Promise<{ branch: 'SAME_LISTING_CURRENT' } | { branch: 'DEFAULT', conflict: 'EMPTY_DOCX' | 'EXISTS_OTHER_LISTING' | 'EXISTS_UNVERIFIED' | 'EXISTS_STALE', otherListingId?: number }>}
  */
-export async function classifyExistingFile(client, outputRoot, absPath, listingId, kind) {
+export async function classifyExistingFile(client, outputRoot, absPath, listingId, kind, sourceAbs) {
   try {
     const relPath = path.relative(outputRoot, absPath).split(path.sep).join('/');
     const resolved = resolveOutputPath(outputRoot, relPath);
@@ -130,6 +132,15 @@ export async function classifyExistingFile(client, outputRoot, absPath, listingI
       if (!checkResumeFile(resolved.absPath, path.join(path.dirname(outputRoot), 'data', 'project-index.md')).ok) return { branch: 'DEFAULT', conflict: 'EXISTS_UNVERIFIED' };
     } else if (!isValidDocxFile(resolved.absPath)) {
       return { branch: 'DEFAULT', conflict: 'EXISTS_UNVERIFIED' };
+    }
+    if (sourceAbs) {
+      let sourceMtime = -1;
+      try {
+        sourceMtime = fs.statSync(sourceAbs).mtimeMs;
+      } catch {
+        sourceMtime = -1; // source unreadable here: the render step reports it; do not call the DOCX stale
+      }
+      if (sourceMtime > stat.mtimeMs) return { branch: 'DEFAULT', conflict: 'EXISTS_STALE' };
     }
     return { branch: 'SAME_LISTING_CURRENT' };
   } catch {
@@ -165,7 +176,7 @@ function siblingNameCandidates(stem, companySuffix, listingId) {
  * @param {import('pg').ClientBase} client
  * @param {{ listingId: number, kind: string, root: string, outputRoot: string, applicationId?: number, source?: string, outName?: string, allowMissing?: string[], renderFn: typeof renderToPath }} input
  * @param {string} absTarget the primary target's absolute path (the one that is not reusable)
- * @param {'EMPTY_DOCX'|'EXISTS_OTHER_LISTING'|'EXISTS_UNVERIFIED'} conflictCode
+ * @param {'EMPTY_DOCX'|'EXISTS_OTHER_LISTING'|'EXISTS_UNVERIFIED'|'EXISTS_STALE'} conflictCode
  * @param {number} [otherListingId]
  * @returns {Promise<{ ok: true, document: any, application_link: any, reused: boolean, renamed_to: string, conflict_code: string } | { ok: false, code: string, conflict_code: string, otherListingId?: number }>}
  */
@@ -192,7 +203,7 @@ async function resolveSiblingForListing(client, input, absTarget, conflictCode, 
       });
       return { ok: true, ...linked, reused: false, renamed_to: /** @type {string} */ (rendered.output_path), conflict_code: conflictCode };
     }
-    const candidateState = await classifyExistingFile(client, input.outputRoot, candidateAbs, input.listingId, input.kind);
+    const candidateState = await classifyExistingFile(client, input.outputRoot, candidateAbs, input.listingId, input.kind, path.resolve(input.root, input.source));
     if (candidateState.branch !== 'SAME_LISTING_CURRENT') continue; // unverified sibling: never reused, try the next name
     const linked = await linkRenderedDocument(client, {
       listingId: input.listingId, kind: input.kind, outputPath: candidateOutputPath, root: input.root, applicationId: input.applicationId,
@@ -219,7 +230,7 @@ export async function reuseExistingDocument(client, input) {
   const root = input.root ?? repoRoot();
   const outputRoot = path.join(root, 'output');
   const absTarget = path.isAbsolute(input.outputPath) ? input.outputPath : path.join(root, input.outputPath);
-  const state = await classifyExistingFile(client, outputRoot, absTarget, input.listingId, input.kind);
+  const state = await classifyExistingFile(client, outputRoot, absTarget, input.listingId, input.kind, input.source ? path.resolve(root, input.source) : undefined);
 
   if (state.branch === 'DEFAULT') {
     const renderFn = input.renderFn ?? renderToPath;

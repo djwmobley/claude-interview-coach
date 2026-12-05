@@ -85,7 +85,9 @@ export const TRANSITIONS = Object.freeze({
   submitting: Object.freeze(['submitted', 'needs_human', 'failed']),
   submitted: Object.freeze(['confirmed', 'withdrawn']),
   needs_human: Object.freeze(['approved', 'submitted', 'drafting', 'withdrawn']),
-  failed: Object.freeze(['approved', 'withdrawn']),
+  // failed -> drafting is the redraft edge. transitionUnwrapped refuses it unless the caller is
+  // redraftFailed() (helperName guard), so no automatic path can take it.
+  failed: Object.freeze(['approved', 'drafting', 'withdrawn']),
   confirmed: Object.freeze([]),
   withdrawn: Object.freeze([]),
 });
@@ -98,6 +100,8 @@ export const APPLICATION_EVENT_KINDS = Object.freeze(['state', 'note', 'error', 
  * them once the durable submit marker exists (unattended submit spec v2 C2).
  */
 const REARM_STATES = Object.freeze(['approved', 'drafting']);
+
+const REDRAFT_FAILED_HELPER = 'redraftFailed';
 
 /** Progress-event note of the durable submit marker (recordSubmitRequestSent / reserveSubmitMarker). */
 export const SUBMIT_REQUEST_SENT_NOTE = 'submit_request_sent';
@@ -315,6 +319,11 @@ export async function transitionUnwrapped(client, id, toState, opts, extra = {})
   const allowed = TRANSITIONS[fromState] ?? [];
   if (!allowed.includes(toState)) {
     throw new JobSearchError('VALIDATION', `cannot transition application ${id} from "${fromState}" to "${toState}"`, {
+      details: { from: fromState, to: toState },
+    });
+  }
+  if (fromState === 'failed' && toState === 'drafting' && helperName !== REDRAFT_FAILED_HELPER) {
+    throw new JobSearchError('VALIDATION', `cannot transition application ${id} from "failed" to "drafting" except through redraftFailed()`, {
       details: { from: fromState, to: toState },
     });
   }
@@ -615,6 +624,23 @@ export async function retry(client, id, opts = {}) {
       : transitionOpts;
     return transitionUnwrapped(c, id, 'approved', withAck, { incrementAttempt: true, expectedFromState: 'failed', helperName: 'retry' });
   });
+}
+
+/**
+ * failed -> drafting, for an explicit human-requested redraft only (never approved: the morning approved
+ * driver submits approved rows). Clears the resume link and its review verdict so the redraft must link a
+ * freshly rendered DOCX. The submit-marker guard in transitionUnwrapped still applies (drafting re-arms).
+ * @param {import('pg').ClientBase} client
+ * @param {number} id
+ * @param {{ actor?: string, note?: string|null }} [opts]
+ */
+export async function redraftFailed(client, id, opts = {}) {
+  return withTransaction(client, async (c) => transitionUnwrapped(c, id, 'drafting', {
+    actor: opts.actor, note: opts.note ?? 'redraft requested from failed',
+  }, {
+    expectedFromState: 'failed', helperName: REDRAFT_FAILED_HELPER,
+    extraSet: { resume_doc_id: null, review_verdict: null, review_findings: null },
+  }));
 }
 
 /**
