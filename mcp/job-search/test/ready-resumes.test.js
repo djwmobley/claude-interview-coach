@@ -276,3 +276,65 @@ describe('startReadyResumeForListing (dashboard button)', () => {
     assert.equal(r.code, 'READY_RESUME_NOT_ELIGIBLE');
   });
 });
+
+describe('closed-posting check (liveness seam)', () => {
+  test('closed: skipped before a cap slot or a spawn lock is taken; no model call; the ledger row is left for the next classify', async () => {
+    const id = await seed(90);
+    const f = fakeRunner();
+    let locks = 0;
+    const lv = { classify: async (/** @type {number} */ x) => { assert.equal(x, id); return { cls: 'closed', signal: 'http_404', skip: true }; } };
+    const r = await runReadyResumes(deps({ runner: f.runner, liveness: lv, classifyAndRefresh: async () => result([id]), spawnLock: { acquire: async () => { locks++; return { release: async () => {} }; } } }));
+    assert.equal(r.skipped, 1);
+    assert.equal(f.calls.gen.length, 0);
+    assert.equal(await capUsed(), 0);
+    assert.equal(locks, 0);
+    assert.equal((await led(id)).resume_status, 'none');
+  });
+
+  test('closed sets expired_at through the real checker (greenhouse 404 stub) and reserves no budget', async () => {
+    const id = await seed(90);
+    await client.query(`UPDATE ic_job_listings SET apply_url = 'https://boards.greenhouse.io/acme/jobs/777' WHERE id = $1`, [id]);
+    const { createLivenessChecker } = await import('../src/core/posting-liveness.js');
+    const liveness404 = createLivenessChecker({
+      withClient: (/** @type {any} */ fn) => fn(client), config: { adapters: { adapters: {}, run: {} } }, sleep: async () => {}, now: () => NOW,
+      fetchDetail: async () => ({ description: null, detailSignals: { httpStatus: 404 } }),
+    });
+    const f = fakeRunner();
+    await runReadyResumes(deps({ runner: f.runner, liveness: liveness404, classifyAndRefresh: async () => result([id]) }));
+    assert.equal(f.calls.gen.length, 0);
+    assert.equal(await capUsed(), 0);
+    assert.notEqual((await client.query('SELECT expired_at FROM ic_job_listings WHERE id = $1', [id])).rows[0].expired_at, null);
+    const ev = await client.query(`SELECT note FROM ic_job_events WHERE listing_id = $1`, [id]);
+    assert.ok(ev.rows.some((e) => e.note === 'liveness:closed:http_404:2026-10-07'));
+    await client.query('DELETE FROM ic_job_events WHERE listing_id = $1', [id]);
+  });
+
+  test('unknown warns and drafting goes ahead; open drafts too', async () => {
+    const a = await seed(90);
+    const b = await seed(80);
+    const f = fakeRunner();
+    /** @type {any[]} */
+    const logs = [];
+    const lv = { classify: async (/** @type {number} */ x) => (x === a ? { cls: 'unknown', signal: 'budget', skip: false } : { cls: 'open', signal: 'ok', skip: false }) };
+    const r = await runReadyResumes(deps({ runner: f.runner, liveness: lv, log: (/** @type {any} */ x) => logs.push(x), classifyAndRefresh: async () => result([a, b]) }));
+    assert.equal(r.generated, 2);
+    assert.ok(logs.some((l) => l.evt === 'ready_resume_liveness_unknown' && l.signal === 'budget'));
+  });
+
+  test('a reused resume is never checked (a ready resume costs nothing)', async () => {
+    const id = await seed(85);
+    fs.writeFileSync(path.join(outputRoot, 'resumes', `Reuse ${id}.docx`), 'docx');
+    await client.query(`INSERT INTO ic_job_documents (listing_id, kind, rel_path, actor) VALUES ($1, 'resume', $2, 'dashboard')`, [id, `resumes/Reuse ${id}.docx`]);
+    const lv = { classify: async () => { throw new Error('must not be called'); } };
+    const r = await runReadyResumes(deps({ runner: fakeRunner().runner, liveness: lv, classifyAndRefresh: async () => result([id]) }));
+    assert.equal(r.reused, 1);
+  });
+
+  test('the dashboard button refuses a closed posting with no cap slot taken', async () => {
+    const id = await seed(86);
+    const lv = { classify: async () => ({ cls: 'closed', signal: 'http_410', skip: true }) };
+    const r = await startReadyResumeForListing(deps({ runner: fakeRunner().runner, liveness: lv }), id);
+    assert.deepEqual([r.status, r.code], [409, 'READY_RESUME_NOT_ELIGIBLE']);
+    assert.equal(await capUsed(), 0);
+  });
+});

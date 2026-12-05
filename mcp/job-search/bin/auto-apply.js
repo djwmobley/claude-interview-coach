@@ -113,6 +113,7 @@ import { createApplication, approve, getApplication, transition, retry, checkApp
 import { createResumeRunner } from '../src/dashboard/resume-runner.js';
 import { createAdvisoryLock, RESUME_SPAWN_LOCK_KEY } from '../src/core/resume-spawn-lock.js';
 import { createReviewRunner } from '../src/dashboard/review-runner.js';
+import { createLivenessChecker } from '../src/core/posting-liveness.js';
 import { runApplyWorker } from '../src/apply/worker.js';
 import { connectSession as defaultConnectSession } from '../src/browser/session.js';
 import { defaultAutoApplySummaryFile, writeAutoApplySummary } from '../src/core/auto-apply-state.js';
@@ -818,9 +819,21 @@ export function isReviewPass(verdict) {
  *   outputRoot: string,
  *   env: import('../src/core/config.js').Env,
  *   log: (f: any) => void,
+ *   liveness?: { classify: (listingId: number) => Promise<{ cls: string, signal: string, skip: boolean }> },
  * }} deps
  */
 export async function applyOneCandidate(row, deps) {
+  // Closed-posting check (src/core/posting-liveness.js): only a closed verdict stops here; unknown warns and
+  // the chain goes ahead. A closed skip does not refund the cap slot. Optional, so callers without it are unchanged.
+  if (deps.liveness) {
+    try {
+      const lv = await deps.liveness.classify(row.listingId);
+      if (lv.skip) return { outcome: 'posting_closed', listingId: row.listingId, signal: lv.signal, review_verdict: null, review_reason: null };
+      if (lv.cls === 'unknown') deps.log({ evt: 'auto_apply_liveness_unknown', severity: 'warning', listing_id: row.listingId, signal: lv.signal });
+    } catch (err) {
+      deps.log({ evt: 'auto_apply_liveness_threw', severity: 'warning', listing_id: row.listingId, ...errFields(err) });
+    }
+  }
   /** @type {any} */
   let app;
   try {
@@ -1522,9 +1535,10 @@ async function main() {
       const runnerDeps = { env, logDir: env.JOBSEARCH_LOG_DIR, repoRoot: repoRoot(), withClient, spawn, spawnLock: createAdvisoryLock({ key: RESUME_SPAWN_LOCK_KEY }) };
       const resumeRunner = createResumeRunner(runnerDeps);
       const reviewRunner = createReviewRunner(runnerDeps);
+      const liveness = createLivenessChecker({ withClient, config, env, log });
       for (const row of selection.eligible) {
         const r = await applyOneCandidate(row, {
-          withClientFn: withClient, resumeRunner, reviewRunner, runWorker: runApplyWorker, outputRoot, env, log,
+          withClientFn: withClient, resumeRunner, reviewRunner, runWorker: runApplyWorker, outputRoot, env, log, liveness,
           // createApplication runs inside applyOneCandidate, so the id isn't known until it reports back
           // here -- unlike the --application path above, which already has it before the run starts.
           onApplicationStarted: (id) => { inFlight = { applicationId: id, phase: summary.phase }; },

@@ -1647,6 +1647,41 @@ describe('runPrepare: unblock Item 3 (probe order, cap 30, counted not_us) and A
   });
 });
 
+describe('applyOneCandidate: closed-posting check', () => {
+  const row = { listingId: 1, applyAts: 'greenhouse', applyUrl: 'https://boards.greenhouse.io/acme/jobs/1' };
+  /** @param {any} liveness @param {string[]} calls */
+  const mk = (liveness, calls) => ({
+    withClientFn: async () => { calls.push('createApplication'); return { id: 5, listing_id: 1 }; },
+    resumeRunner: { run: async () => { calls.push('resume'); return { ok: false, reason: 'stop_here' }; } },
+    reviewRunner: { run: async () => ({ ok: true, verdict: 'PASS' }) },
+    runWorker: async () => ({ ok: true }), outputRoot: '/tmp/output', env: {}, log: (/** @type {any} */ f) => calls.push(`log:${f.evt}`), liveness,
+  });
+  test('closed: outcome posting_closed and createApplication is never called', async () => {
+    /** @type {string[]} */
+    const calls = [];
+    const r = await applyOneCandidate(row, /** @type {any} */ (mk({ classify: async () => ({ cls: 'closed', signal: 'http_410', skip: true }) }, calls)));
+    assert.deepEqual([r.outcome, r.listingId], ['posting_closed', 1]);
+    assert.deepEqual(calls, []);
+  });
+  test('unknown warns and proceeds to createApplication', async () => {
+    /** @type {string[]} */
+    const calls = [];
+    const r = await applyOneCandidate(row, /** @type {any} */ (mk({ classify: async () => ({ cls: 'unknown', signal: 'cap', skip: false }) }, calls)));
+    assert.equal(r.outcome, 'resume_failed');
+    assert.deepEqual(calls, ['log:auto_apply_liveness_unknown', 'createApplication', 'resume']);
+  });
+  test('a throwing checker warns and proceeds; no checker at all is unchanged', async () => {
+    /** @type {string[]} */
+    const calls = [];
+    await applyOneCandidate(row, /** @type {any} */ (mk({ classify: async () => { throw new Error('x'); } }, calls)));
+    assert.deepEqual(calls, ['log:auto_apply_liveness_threw', 'createApplication', 'resume']);
+    /** @type {string[]} */
+    const c2 = [];
+    await applyOneCandidate(row, /** @type {any} */ (mk(undefined, c2)));
+    assert.deepEqual(c2, ['createApplication', 'resume']);
+  });
+});
+
 // Fixtures here are fake resume bytes; the stale or foreign resume content gate has its own tests
 // (resume-content-gate.test.js), so these suites stand it in with an always-pass gate.
 import { setGateHooksForTests } from '../src/core/resume-content-gate.js';
