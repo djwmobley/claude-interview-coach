@@ -105,6 +105,42 @@ export function readyView(res, o) {
 }
 
 /**
+ * Closed-posting check counts for the last 24 hours, read from the `liveness:<class>:<signal>:<date>` event
+ * notes (src/core/posting-liveness.js). A read failure is zeros, never an error in the section.
+ * @param {import('pg').ClientBase} client
+ * @param {Date} now
+ * @returns {Promise<{ closed: number, unknown: number, reasons: Record<string, number> }>}
+ */
+export async function postingCheckCounts(client, now) {
+  const out = { closed: 0, unknown: 0, reasons: /** @type {Record<string, number>} */ ({}) };
+  try {
+    const r = await client.query(
+      `SELECT note FROM ic_job_events WHERE kind = 'note' AND note LIKE 'liveness:%' AND at >= $1::timestamptz - interval '24 hours'`,
+      [now.toISOString()],
+    );
+    for (const { note } of r.rows) {
+      const m = /^liveness:(closed|unknown):([^:]+):/.exec(String(note));
+      if (!m) continue;
+      if (m[1] === 'closed') out.closed++;
+      else {
+        out.unknown++;
+        out.reasons[m[2]] = (out.reasons[m[2]] ?? 0) + 1;
+      }
+    }
+  } catch {
+    /* the line shows zeros */
+  }
+  return out;
+}
+
+/** @param {any} d */
+function postingLine(d) {
+  const p = d.postingCheck ?? { closed: 0, unknown: 0, reasons: {} };
+  const reasons = Object.entries(p.reasons ?? {}).sort((a, b) => Number(b[1]) - Number(a[1]) || a[0].localeCompare(b[0])).map(([k, n]) => `${k} ${n}`).join(', ');
+  return `posting check (24h): closed, skipped ${p.closed} | unknown, drafted anyway ${p.unknown} (${reasons})`;
+}
+
+/**
  * @param {import('pg').ClientBase} client
  * @param {{ config: any, now: Date, display: boolean, dashboardUrl?: string|null }} o
  */
@@ -114,7 +150,8 @@ export async function collectReadyToApply(client, o) {
     if (!readyConfig(o.config).enabled) return { enabled: false };
     const res = await classifyReadyList(client, { config: o.config, now: o.now });
     await refreshReadyLedger(client, res, o.now, { display: o.display });
-    return readyView(res, o);
+    const view = readyView(res, o);
+    return { ...view, postingCheck: await postingCheckCounts(client, o.now) };
   } catch (err) {
     return { error: errFields(err).err_message };
   }
@@ -180,7 +217,7 @@ function terminalState(d) {
 export function renderReadyToApplyText(d) {
   const term = terminalState(d);
   if (term) return ['== Ready to apply ==', term].join('\n');
-  const lines = [`== Ready to apply (${d.counts.ready}) ==`, countsLine(d)];
+  const lines = [`== Ready to apply (${d.counts.ready}) ==`, countsLine(d), postingLine(d)];
   const drift = driftLine(d);
   if (drift) lines.push(drift);
   if (d.ready.length === 0) lines.push('(none)');
@@ -202,7 +239,7 @@ export function renderReadyToApplyText(d) {
 export function renderReadyToApplyHtml(d) {
   const term = terminalState(d);
   if (term) return `<h3>Ready to apply</h3><p>${esc(term)}</p>`;
-  const parts = [`<h3>Ready to apply (${d.counts.ready})</h3>`, `<p>${esc(countsLine(d))}</p>`];
+  const parts = [`<h3>Ready to apply (${d.counts.ready})</h3>`, `<p>${esc(countsLine(d))}</p>`, `<p>${esc(postingLine(d))}</p>`];
   const drift = driftLine(d);
   if (drift) parts.push(`<p><strong>${esc(drift)}</strong></p>`);
   if (d.ready.length === 0) parts.push('<p>(none)</p>');
@@ -234,7 +271,7 @@ export function renderReadyToApplyHtml(d) {
 export function renderReadyToApplyMarkdown(d) {
   const term = terminalState(d);
   if (term) return ['## Ready to apply', '', term].join('\n');
-  const lines = [`## Ready to apply (${d.counts.ready})`, '', countsLine(d), ''];
+  const lines = [`## Ready to apply (${d.counts.ready})`, '', countsLine(d), '', postingLine(d), ''];
   const drift = driftLine(d);
   if (drift) lines.push(`**${drift}**`, '');
   if (d.ready.length === 0) lines.push('(none)');

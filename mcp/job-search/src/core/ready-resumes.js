@@ -50,6 +50,7 @@ const STALE_RUNNING_MS = 3 * 3600000;
  * @property {string} [budgetSource] test seam; production uses READY_RESUME_BUDGET_SOURCE
  * @property {string} [timezone]
  * @property {() => Promise<{ ready: Array<{ listingId: number, resumeEligible: boolean }> }>} [classifyAndRefresh] test seam
+ * @property {{ check: (listingId: number) => Promise<{ cls: string, signal: string, skip: boolean }> }} [liveness] closed-posting check (src/core/posting-liveness.js); absent means no check
  */
 
 /** @param {any} config */
@@ -236,6 +237,13 @@ async function prepareItem(deps, listingId) {
       review_verdict: reuse.verdict, review_findings: reuse.findings === null ? null : JSON.stringify(reuse.findings),
     }));
     return { reuse: true };
+  }
+  // Closed-posting check: after reuse (a ready resume costs nothing) and before a cap slot is taken. Only a
+  // closed verdict skips; unknown warns and drafting goes ahead.
+  if (deps.liveness) {
+    const lv = await deps.liveness.check(listingId);
+    if (lv.skip) return { skip: 'posting_closed' };
+    if (lv.cls === 'unknown') deps.log({ evt: 'ready_resume_liveness_unknown', severity: 'warning', listing_id: listingId, signal: lv.signal });
   }
   return { attempts: Number(l.resume_attempts ?? 0) };
 }

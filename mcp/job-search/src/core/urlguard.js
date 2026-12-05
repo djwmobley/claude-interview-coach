@@ -379,3 +379,66 @@ export async function guardedFetch(input, registry, opts = {}) {
   }
   throw new JobSearchError('URL_REJECTED', 'too many redirects', { details: { reason: 'too_many_redirects' } });
 }
+
+/**
+ * Guarded GET for a URL that belongs to no registered adapter (a company career page). It applies the same
+ * SSRF checks as guardedFetch on EVERY hop (https only, no credentials, no non-default port, a real host
+ * name, every resolved address public) but has no adapter-registry host requirement: the owner rule is no
+ * host allow-lists. `denyHost` lets the caller refuse hosts outright on any hop. The body is never read.
+ * @param {string} input
+ * @param {{ fetch?: typeof fetch, lookup?: Lookup, signal?: AbortSignal, timeoutMs?: number, headers?: Record<string, string>, denyHost?: (host: string) => boolean }} [opts]
+ * @returns {Promise<{ status: number, url: string, hops: number }>}
+ */
+export async function guardedFetchOpen(input, opts = {}) {
+  const f = opts.fetch ?? fetch;
+  let current = String(input);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    /** @type {URL} */
+    let url;
+    try {
+      url = new URL(current);
+    } catch {
+      throw new JobSearchError('URL_REJECTED', 'url refused: invalid_url', { details: { reason: 'invalid_url' } });
+    }
+    const host = url.hostname.toLowerCase();
+    const hostProblem = hostNameProblem(host);
+    const reason = url.username || url.password ? 'credentials_in_url'
+      : url.protocol !== 'https:' ? 'scheme_not_https'
+        : url.port !== '' ? 'nonstandard_port'
+          : hostProblem ? `host_${hostProblem}`
+            : opts.denyHost && opts.denyHost(host) ? 'host_denied' : null;
+    if (reason) throw new JobSearchError('URL_REJECTED', `url refused: ${reason}`, { details: { reason, host } });
+    const r = await checkResolvedAddresses(host, opts.lookup);
+    if (!r.ok) throw new JobSearchError('URL_REJECTED', `url refused: ${r.reason}`, { details: { reason: r.reason, host } });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 30000);
+    const onAbort = () => controller.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        clearTimeout(timer);
+        throw new JobSearchError('INTERNAL', 'aborted');
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    let res;
+    try {
+      res = await f(url.toString(), { method: 'GET', headers: opts.headers ?? {}, redirect: 'manual', signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new JobSearchError('URL_REJECTED', 'redirect without location', { details: { reason: 'redirect_no_location' } });
+      current = new URL(loc, url).toString();
+      continue;
+    }
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* body already consumed or absent */
+    }
+    return { status: res.status, url: url.toString(), hops: hop };
+  }
+  throw new JobSearchError('URL_REJECTED', 'too many redirects', { details: { reason: 'too_many_redirects' } });
+}

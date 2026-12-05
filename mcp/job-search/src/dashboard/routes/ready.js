@@ -22,6 +22,7 @@ import { sendJson } from '../http.js';
 import { classifyReadyList, refreshReadyLedger, readyConfig } from '../../core/ready-to-apply.js';
 import { readyView } from '../../core/report-ready.js';
 import { startReadyResumeForListing } from '../../core/ready-resumes.js';
+import { createLivenessChecker } from '../../core/posting-liveness.js';
 import { handBackManualLock } from '../../core/manual-lock.js';
 import { withTransaction } from '../../core/db.js';
 import { log as defaultLog } from '../../core/logger.js';
@@ -76,6 +77,7 @@ export function register(router, deps, streamHub) {
     const r = await startReadyResumeForListing({
       withClient: deps.withClient, config: deps.config, now: () => new Date(), log, runner: deps.readyResumeRunner,
       spawnLock: deps.resumeSpawnLock, outputRoot: deps.outputRoot,
+      liveness: deps.liveness ?? createLivenessChecker({ withClient: deps.withClient, config: deps.config, env: deps.env, log }),
     }, listingId);
     if (r.status !== 202) return sendJson(ctx.res, r.status, { ok: false, error: { code: r.code, message: r.message } });
     invalidate();

@@ -98,6 +98,32 @@ describe('renderReadyToApply*', () => {
   });
 });
 
+describe('posting check line (closed-posting check, 24h)', () => {
+  const WITH = { ...DATA, postingCheck: { closed: 2, unknown: 4, reasons: { cap: 1, budget: 3 } } };
+  const EXPECT = 'posting check (24h): closed, skipped 2 | unknown, drafted anyway 4 (budget 3, cap 1)';
+  test('text, html and markdown all carry the line', () => {
+    assert.ok(renderReadyToApplyText(WITH).includes(EXPECT));
+    assert.ok(renderReadyToApplyHtml(WITH).includes(`<p>${EXPECT}</p>`));
+    assert.ok(renderReadyToApplyMarkdown(WITH).includes(EXPECT));
+  });
+  test('always shown: zeros when the counts are absent', () => {
+    for (const out of [renderReadyToApplyText(DATA), renderReadyToApplyHtml(DATA), renderReadyToApplyMarkdown(DATA)]) {
+      assert.ok(out.includes('posting check (24h): closed, skipped 0 | unknown, drafted anyway 0 ()'));
+    }
+  });
+  test('postingCheckCounts reads the liveness: notes inside the 24h window by exact prefix', async () => {
+    const { postingCheckCounts } = await import('../src/core/report-ready.js');
+    /** @type {any[]} */
+    const seen = [];
+    const client = { query: async (/** @type {string} */ sql, /** @type {any[]} */ p) => { seen.push([sql, p]); return { rows: [{ note: 'liveness:closed:http_404:2026-12-05' }, { note: 'liveness:unknown:cap:2026-12-05' }, { note: 'liveness:unknown:cap:2026-12-05' }, { note: 'liveness:open:ok:x' }, { note: 'liveness:garbage' }] }; } };
+    const c = await postingCheckCounts(/** @type {any} */ (client), new Date('2026-12-05T12:00:00Z'));
+    assert.deepEqual(c, { closed: 1, unknown: 2, reasons: { cap: 2 } });
+    assert.match(seen[0][0], /note LIKE 'liveness:%'/);
+    assert.match(seen[0][0], /interval '24 hours'/);
+    assert.deepEqual(await postingCheckCounts(/** @type {any} */ ({ query: async () => { throw new Error('x'); } }), new Date()), { closed: 0, unknown: 0, reasons: {} });
+  });
+});
+
 describe('subject and R5 pointers', () => {
   test('subject gains "ready N"', () => {
     const data = /** @type {any} */ ({ dayKey: '2026-10-07', runs: [], noScan: false, worstStatus: 'ok', lookAtThese: { rows: [] }, reviewQueue: { total: 0 } });

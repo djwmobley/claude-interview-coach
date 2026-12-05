@@ -30,6 +30,7 @@ import { errFields } from '../src/core/errors.js';
 import { runningMarkerPath, readLiveMarker } from '../src/core/running-marker.js';
 import { runReadyResumes, startReadyResumeForListing } from '../src/core/ready-resumes.js';
 import { readyConfig } from '../src/core/ready-to-apply.js';
+import { createLivenessChecker } from '../src/core/posting-liveness.js';
 import { createAdvisoryLock, RESUME_SPAWN_LOCK_KEY, READY_RESUME_RUN_LOCK_KEY } from '../src/core/resume-spawn-lock.js';
 import { createReadyResumeRunner } from '../src/dashboard/ready-resume-runner.js';
 
@@ -108,6 +109,7 @@ async function main() {
       spawnLock: createAdvisoryLock({ key: RESUME_SPAWN_LOCK_KEY }),
       runLock: createAdvisoryLock({ key: READY_RESUME_RUN_LOCK_KEY }),
       outputRoot: path.join(root, 'output'),
+      liveness: createLivenessChecker({ withClient, config, env, log }),
     };
     const only = parseListingArgs(process.argv.slice(2));
     if (only.length) {
