@@ -64,7 +64,8 @@ informational for a human reading the application event log later.
 For each of the 10 extracted keywords:
 - Check whether it appears in the CV (case-insensitive, but exact product names must match: "React Native" is not the same as "React").
 - Look up each missing keyword in the candidate's source data (`data/`, excluding `data/project-background/`). Classify it:
-  - Data supports the keyword but the CV leaves it out: **CRITICAL**.
+  - Data supports the keyword but the CV leaves it out: **WARNING** (the lowest severity; keyword coverage is no longer required).
+  - A keyword the CV contains but the source data does not support: **CRITICAL**.
   - Data does not support it (the candidate lacks that skill or experience): **WARNING**. A WARNING never fails the review.
   - Exception: a hardware or infrastructure gap the data does not support (for example data center operations, network or server engineering, hardware design) stays **CRITICAL**.
 
@@ -110,7 +111,7 @@ Flag as **IMPORTANT** for consistency breaks, **MINOR** for style preferences.
 
 Scan the CV text for patterns that undermine the candidate:
 
-1. **Weakness admissions:** Search for hedging qualifiers that undermine claimed expertise: e.g. "currently expanding", "basic knowledge", "evaluated but not used", "learning", "aspiring", "growing", "exposure to", "introductory". Flag each occurrence as **CRITICAL**.
+1. **Weakness admissions:** Search for hedging qualifiers that undermine claimed expertise: e.g. "currently expanding", "basic knowledge", "evaluated but not used", "learning", "aspiring", "growing", "exposure to", "introductory". Flag each occurrence as **CRITICAL**. Also flag as **CRITICAL** any stated gap, shortfall or undelivered work (for example "not yet delivered", "planned but not completed", "lacks X").
 2. **Concurrent engagement gaps:** If any projects overlap in time, is there an explanation? Flag if missing as **IMPORTANT**.
 3. **Lone-wolf impression:** Count collaboration signals (code reviews, training, team onboarding, sprint participation, coordination). If fewer than 2, flag as **IMPORTANT**.
 4. **Native-language calques:** Check `data/profile.md` for the candidate's native language, then search for common false friends and literal translations from that language into English (e.g. German: "consequent" → consistent, "beamer" → projector; French: "résumé" → summary, "formation" → training; Spanish: "actually" → currently, "sensible" → sensitive; Dutch: "eventually" → possibly). Also check standard compound forms: "sub-contractors" should be "subcontractors". Flag each as **MINOR**.
