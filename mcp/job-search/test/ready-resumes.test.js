@@ -282,7 +282,7 @@ describe('closed-posting check (liveness seam)', () => {
     const id = await seed(90);
     const f = fakeRunner();
     let locks = 0;
-    const lv = { check: async (/** @type {number} */ x) => { assert.equal(x, id); return { cls: 'closed', signal: 'http_404', skip: true }; } };
+    const lv = { classify: async (/** @type {number} */ x) => { assert.equal(x, id); return { cls: 'closed', signal: 'http_404', skip: true }; } };
     const r = await runReadyResumes(deps({ runner: f.runner, liveness: lv, classifyAndRefresh: async () => result([id]), spawnLock: { acquire: async () => { locks++; return { release: async () => {} }; } } }));
     assert.equal(r.skipped, 1);
     assert.equal(f.calls.gen.length, 0);
@@ -315,7 +315,7 @@ describe('closed-posting check (liveness seam)', () => {
     const f = fakeRunner();
     /** @type {any[]} */
     const logs = [];
-    const lv = { check: async (/** @type {number} */ x) => (x === a ? { cls: 'unknown', signal: 'budget', skip: false } : { cls: 'open', signal: 'ok', skip: false }) };
+    const lv = { classify: async (/** @type {number} */ x) => (x === a ? { cls: 'unknown', signal: 'budget', skip: false } : { cls: 'open', signal: 'ok', skip: false }) };
     const r = await runReadyResumes(deps({ runner: f.runner, liveness: lv, log: (/** @type {any} */ x) => logs.push(x), classifyAndRefresh: async () => result([a, b]) }));
     assert.equal(r.generated, 2);
     assert.ok(logs.some((l) => l.evt === 'ready_resume_liveness_unknown' && l.signal === 'budget'));
@@ -325,14 +325,14 @@ describe('closed-posting check (liveness seam)', () => {
     const id = await seed(85);
     fs.writeFileSync(path.join(outputRoot, 'resumes', `Reuse ${id}.docx`), 'docx');
     await client.query(`INSERT INTO ic_job_documents (listing_id, kind, rel_path, actor) VALUES ($1, 'resume', $2, 'dashboard')`, [id, `resumes/Reuse ${id}.docx`]);
-    const lv = { check: async () => { throw new Error('must not be called'); } };
+    const lv = { classify: async () => { throw new Error('must not be called'); } };
     const r = await runReadyResumes(deps({ runner: fakeRunner().runner, liveness: lv, classifyAndRefresh: async () => result([id]) }));
     assert.equal(r.reused, 1);
   });
 
   test('the dashboard button refuses a closed posting with no cap slot taken', async () => {
     const id = await seed(86);
-    const lv = { check: async () => ({ cls: 'closed', signal: 'http_410', skip: true }) };
+    const lv = { classify: async () => ({ cls: 'closed', signal: 'http_410', skip: true }) };
     const r = await startReadyResumeForListing(deps({ runner: fakeRunner().runner, liveness: lv }), id);
     assert.deepEqual([r.status, r.code], [409, 'READY_RESUME_NOT_ELIGIBLE']);
     assert.equal(await capUsed(), 0);

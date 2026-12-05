@@ -128,7 +128,7 @@ export async function classifyPosting(row, io) {
 }
 
 /**
- * One checker per batch: one shared limiter, a cap on checks. check(listingId) loads the row, classifies,
+ * One checker per batch: one shared limiter, a cap on checks. classify(listingId) loads the row, classifies,
  * records the event note and (closed with a trustworthy signal) expired_at, and reports whether to skip.
  * Never throws.
  * @param {{
@@ -181,7 +181,7 @@ export function createLivenessChecker(deps) {
      * @param {number} listingId
      * @returns {Promise<{ cls: string, signal: string, skip: boolean }>}
      */
-    async check(listingId) {
+    async classify(listingId) {
       /** @type {Verdict} */
       let v = { cls: 'unknown', signal: 'error', expire: false };
       try {

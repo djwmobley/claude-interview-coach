@@ -1659,21 +1659,21 @@ describe('applyOneCandidate: closed-posting check', () => {
   test('closed: outcome posting_closed and createApplication is never called', async () => {
     /** @type {string[]} */
     const calls = [];
-    const r = await applyOneCandidate(row, /** @type {any} */ (mk({ check: async () => ({ cls: 'closed', signal: 'http_410', skip: true }) }, calls)));
+    const r = await applyOneCandidate(row, /** @type {any} */ (mk({ classify: async () => ({ cls: 'closed', signal: 'http_410', skip: true }) }, calls)));
     assert.deepEqual([r.outcome, r.listingId], ['posting_closed', 1]);
     assert.deepEqual(calls, []);
   });
   test('unknown warns and proceeds to createApplication', async () => {
     /** @type {string[]} */
     const calls = [];
-    const r = await applyOneCandidate(row, /** @type {any} */ (mk({ check: async () => ({ cls: 'unknown', signal: 'cap', skip: false }) }, calls)));
+    const r = await applyOneCandidate(row, /** @type {any} */ (mk({ classify: async () => ({ cls: 'unknown', signal: 'cap', skip: false }) }, calls)));
     assert.equal(r.outcome, 'resume_failed');
     assert.deepEqual(calls, ['log:auto_apply_liveness_unknown', 'createApplication', 'resume']);
   });
   test('a throwing checker warns and proceeds; no checker at all is unchanged', async () => {
     /** @type {string[]} */
     const calls = [];
-    await applyOneCandidate(row, /** @type {any} */ (mk({ check: async () => { throw new Error('x'); } }, calls)));
+    await applyOneCandidate(row, /** @type {any} */ (mk({ classify: async () => { throw new Error('x'); } }, calls)));
     assert.deepEqual(calls, ['log:auto_apply_liveness_threw', 'createApplication', 'resume']);
     /** @type {string[]} */
     const c2 = [];

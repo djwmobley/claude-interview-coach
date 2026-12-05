@@ -819,7 +819,7 @@ export function isReviewPass(verdict) {
  *   outputRoot: string,
  *   env: import('../src/core/config.js').Env,
  *   log: (f: any) => void,
- *   liveness?: { check: (listingId: number) => Promise<{ cls: string, signal: string, skip: boolean }> },
+ *   liveness?: { classify: (listingId: number) => Promise<{ cls: string, signal: string, skip: boolean }> },
  * }} deps
  */
 export async function applyOneCandidate(row, deps) {
@@ -827,7 +827,7 @@ export async function applyOneCandidate(row, deps) {
   // the chain goes ahead. A closed skip does not refund the cap slot. Optional, so callers without it are unchanged.
   if (deps.liveness) {
     try {
-      const lv = await deps.liveness.check(row.listingId);
+      const lv = await deps.liveness.classify(row.listingId);
       if (lv.skip) return { outcome: 'posting_closed', listingId: row.listingId, signal: lv.signal, review_verdict: null, review_reason: null };
       if (lv.cls === 'unknown') deps.log({ evt: 'auto_apply_liveness_unknown', severity: 'warning', listing_id: row.listingId, signal: lv.signal });
     } catch (err) {

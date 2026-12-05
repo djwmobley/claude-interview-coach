@@ -192,43 +192,43 @@ describe('createLivenessChecker (test DB)', () => {
   test('closed (greenhouse 404): skip, expired_at set, note liveness:closed:http_404:<date>', async () => {
     const id = await seed(GH);
     const c = createLivenessChecker({ ...base(), fetchDetail: detail(404, null) });
-    assert.deepEqual(await c.check(id), { cls: 'closed', signal: 'http_404', skip: true });
+    assert.deepEqual(await c.classify(id), { cls: 'closed', signal: 'http_404', skip: true });
     assert.notEqual(await expired(id), null);
     assert.deepEqual((await notes(id)).map((n) => n.note), ['liveness:closed:http_404:2026-12-05']);
   });
   test('company_site 404 close skips and writes the note but not expired_at; 410 writes it', async () => {
     const id = await seed('https://x.example.com/apply');
     const c404 = createLivenessChecker({ ...base(), fetchOpen: async () => ({ status: 404, hops: 0 }) });
-    assert.equal((await c404.check(id)).skip, true);
+    assert.equal((await c404.classify(id)).skip, true);
     assert.equal(await expired(id), null);
     assert.deepEqual((await notes(id)).map((n) => n.note), ['liveness:closed:http_404:2026-12-05']);
     const c410 = createLivenessChecker({ ...base(), fetchOpen: async () => ({ status: 410, hops: 0 }) });
-    assert.equal((await c410.check(id)).skip, true);
+    assert.equal((await c410.classify(id)).skip, true);
     assert.notEqual(await expired(id), null);
   });
   test('unknown never skips and leaves expired_at alone; the note carries the reason', async () => {
     const id = await seed(GH);
     const c = createLivenessChecker({ ...base(), fetchDetail: async () => { throw new JobSearchError('BUDGET_EXHAUSTED', 'x'); } });
-    assert.deepEqual(await c.check(id), { cls: 'unknown', signal: 'budget', skip: false });
+    assert.deepEqual(await c.classify(id), { cls: 'unknown', signal: 'budget', skip: false });
     assert.equal(await expired(id), null);
     assert.deepEqual((await notes(id)).map((n) => n.note), ['liveness:unknown:budget:2026-12-05']);
   });
   test('open writes no note and does not skip', async () => {
     const id = await seed(GH);
     const c = createLivenessChecker({ ...base(), fetchDetail: detail(200, LONG) });
-    assert.deepEqual(await c.check(id), { cls: 'open', signal: 'ok', skip: false });
+    assert.deepEqual(await c.classify(id), { cls: 'open', signal: 'ok', skip: false });
     assert.deepEqual(await notes(id), []);
   });
   test('L5: past the per-batch cap a check is unknown:cap; a missing listing is unknown:no_row; a DB write failure is still unknown', async () => {
     const id = await seed(GH);
     const c = createLivenessChecker({ ...base(), maxChecks: 2, fetchDetail: detail(200, LONG) });
-    await c.check(id);
-    await c.check(id);
-    assert.deepEqual(await c.check(id), { cls: 'unknown', signal: 'cap', skip: false });
+    await c.classify(id);
+    await c.classify(id);
+    assert.deepEqual(await c.classify(id), { cls: 'unknown', signal: 'cap', skip: false });
     assert.equal(MAX_LIVENESS_CHECKS, 30);
     const c2 = createLivenessChecker({ ...base(), fetchDetail: detail(200, LONG) });
-    assert.equal((await c2.check(2147483000)).signal, 'no_row');
+    assert.equal((await c2.classify(2147483000)).signal, 'no_row');
     const c3 = createLivenessChecker({ ...base(), withClient: async () => { throw new Error('db down'); } });
-    assert.deepEqual(await c3.check(id), { cls: 'unknown', signal: 'error', skip: false });
+    assert.deepEqual(await c3.classify(id), { cls: 'unknown', signal: 'error', skip: false });
   });
 });
