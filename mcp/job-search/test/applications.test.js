@@ -16,7 +16,7 @@ import pg from 'pg';
 import { pgConnectionConfig } from '../src/core/config.js';
 import { ensureAuxSchema } from '../src/core/schema.js';
 import {
-  TRANSITIONS, APPLICATION_STATES, ATS_TYPES,
+  TRANSITIONS, APPLICATION_STATES, ATS_TYPES, redraftFailed,
   createApplication, transition, resume, retry, onDocumentLinked, onDocumentLinkedForApplication, markSubmitted, reconcileStale,
   getApplication, getApplicationForListing, approve, listApplicationEvents,
   recordSubmitRequestSent, hasSubmitRequestSentThisAttempt, markAppliedByHand, recordApplicationEvent, APPLY_NUDGE_PREFIX,
@@ -227,6 +227,8 @@ describe('transition(): every TRANSITIONS edge is accepted', () => {
   }
 
   for (const [from, to] of edges) {
+    // failed -> drafting is the redraft edge: only redraftFailed() may take it (tested below).
+    if (from === 'failed' && to === 'drafting') continue;
     test(`${from} -> ${to}`, async () => {
       const { id } = await seedApplication(from);
       const opts = to === 'needs_human' ? { actor: 'apply', pending_question: { kind: 'question', label: 'test question' } } : { actor: 'apply' };
@@ -238,6 +240,39 @@ describe('transition(): every TRANSITIONS edge is accepted', () => {
       assert.equal(last.to_state, to);
     });
   }
+});
+
+describe('failed -> drafting is reachable only through redraftFailed()', () => {
+  test('the edge exists in TRANSITIONS and failed still does not reach submitting or submitted', () => {
+    assert.deepEqual([...TRANSITIONS.failed].sort(), ['approved', 'drafting', 'withdrawn']);
+  });
+  test('generic transition() refuses failed -> drafting and leaves the row failed', async () => {
+    const { id } = await seedApplication('failed', { attempt: 1, error: 'boom' });
+    await assert.rejects(transition(client, id, 'drafting', { actor: 'apply' }), /except through redraftFailed/);
+    assert.equal((await getApplication(client, id)).state, 'failed');
+  });
+  test('redraftFailed() moves failed -> drafting (never approved), clears the resume link and verdict, records the event', async () => {
+    const { id, listingId } = await seedApplication('failed', { attempt: 1, error: 'boom' });
+    const docId = await insertDocument(listingId, 'resume', 'resumes/old.docx');
+    await client.query(`UPDATE ic_job_applications SET resume_doc_id = $2, review_verdict = 'PASS' WHERE id = $1`, [id, docId]);
+    const row = await redraftFailed(client, id, { actor: 'dashboard' });
+    assert.equal(row.state, 'drafting');
+    assert.equal(row.resume_doc_id, null);
+    assert.equal(row.review_verdict, null);
+    const events = await listApplicationEvents(client, id);
+    assert.equal(events[events.length - 1].from_state, 'failed');
+    assert.equal(events[events.length - 1].to_state, 'drafting');
+  });
+  test('redraftFailed() rejects a row that is not failed', async () => {
+    const { id } = await seedApplication('approved');
+    await assert.rejects(redraftFailed(client, id, {}), /requires application \d+ to be in state "failed"/);
+  });
+  test('redraftFailed() refuses when the submit marker exists (never re-armed)', async () => {
+    const { id } = await seedApplication('failed');
+    await recordSubmitRequestSent(client, id);
+    await assert.rejects(redraftFailed(client, id, {}), /submit request sent/);
+    assert.equal((await getApplication(client, id)).state, 'failed');
+  });
 });
 
 describe('transition(): approved -> needs_human (Easy Apply page-state park, spec v2 B1)', () => {
