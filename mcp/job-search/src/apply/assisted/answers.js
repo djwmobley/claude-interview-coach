@@ -102,7 +102,8 @@ export function candidatesFor(fact, value, board = null) {
  */
 export function resolveFieldAnswer(field, ctx) {
   const question = typeof field?.question === 'string' ? field.question : '';
-  const norm = normalizeText(question);
+  // The ONE label key (K4): computed once, used by the follow, empty, one-time, contact, bank and synonym tiers.
+  const norm = normalizeLabel(question);
   const required = Boolean(field?.required);
   const options = Array.isArray(field?.options) ? field.options.filter((o) => typeof o === 'string') : [];
   const kind = typeof field?.kind === 'string' ? field.kind : '';
@@ -119,9 +120,8 @@ export function resolveFieldAnswer(field, ctx) {
 
   // 1. one_time: a human's answer for THIS application and this exact label wins over everything.
   const oneTime = ctx.oneTime && typeof ctx.oneTime === 'object' ? ctx.oneTime : null;
-  const oneKey = normalizeLabel(question);
-  if (oneTime && oneKey && Object.prototype.hasOwnProperty.call(oneTime, oneKey) && typeof oneTime[oneKey] === 'string' && oneTime[oneKey].trim()) {
-    return finishValue('one_time', oneTime[oneKey], kind, options, 'one_time', null, null, null);
+  if (oneTime && Object.prototype.hasOwnProperty.call(oneTime, norm) && typeof oneTime[norm] === 'string' && oneTime[norm].trim()) {
+    return finishValue('one_time', oneTime[norm], kind, options, 'one_time', null, null, null);
   }
 
   // 2. salary_floor: only a plain base-annual text field; every other compensation shape parks.
@@ -146,7 +146,7 @@ export function resolveFieldAnswer(field, ctx) {
   }
 
   // 4. bank: learned, alias, then the hard-coded synonym table.
-  const normBank = normalizeLabel(question);
+  const normBank = norm;
   /** @type {{ key: string, tier: 'learned'|'alias'|'synonym', polarity: 'same'|'invert' }|null} */
   let label = ctx.bank.labels.get(normBank) ?? null;
   if (!label && Object.prototype.hasOwnProperty.call(SYNONYM_TABLE, normBank)) {

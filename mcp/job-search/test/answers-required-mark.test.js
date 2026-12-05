@@ -23,7 +23,9 @@ test('a learned label saved with a trailing "?*" still resolves for the stripped
 test('an alias label with a trailing "*" is registered stripped; a starred and an unstarred duplicate collide', () => {
   const bank = parseAnswerBank(['## k', 'type: enum', 'value: No', 'aliases: Some question *', ''].join('\n'));
   assert.equal(bank.labels.has('some question'), true);
-  assert.throws(() => parseAnswerBank(['## k', 'type: enum', 'value: No', 'learned: Dup q*', 'learned: Dup q', ''].join('\n')));
+  // Same entry, same tier: a starred and an unstarred duplicate dedupe (K1). A different entry still collides.
+  assert.equal(parseAnswerBank(['## k', 'type: enum', 'value: No', 'learned: Dup q*', 'learned: Dup q', ''].join('\n')).labels.size, 1);
+  assert.throws(() => parseAnswerBank(['## k', 'type: enum', 'value: No', 'learned: Dup q*', '## j', 'type: enum', 'value: No', 'learned: Dup q', ''].join('\n')));
 });
 
 test('appendLearnedLabel strips the trailing "*" at the save site and is idempotent across starred and plain forms', () => {

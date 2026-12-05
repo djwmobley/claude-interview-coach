@@ -781,7 +781,11 @@ export function register(router, deps, streamHub) {
 
     if (save && key) {
       try {
-        await updateBank(bankPath, (text) => appendLearnedLabel(text, key, String(pq.label ?? '')));
+        await updateBank(bankPath, (text) => {
+          const r = appendLearnedLabel(text, key, String(pq.label ?? ''));
+          if (typeof r !== 'string') throw new Error(`label_collision: this label already belongs to a different answer-bank entry; nothing was written`);
+          return r;
+        });
       } catch (err) {
         return bankWriteFailed(err);
       }

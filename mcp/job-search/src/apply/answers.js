@@ -59,7 +59,7 @@ export const CONTROL_TYPES = Object.freeze(['text', 'radio', 'checkbox-group', '
  * @returns {string}
  */
 export function stripRequiredMark(s) {
-  return typeof s === 'string' ? s.replace(/[\s*]+$/g, '').trim() : '';
+  return typeof s === 'string' ? s.replace(/^[\s*]+|[\s*]+$/g, '') : '';
 }
 
 /**
@@ -78,7 +78,49 @@ export function oneTimeKey(s) {
  * @returns {string}
  */
 export function normalizeLabel(s) {
-  return normalizeText(stripRequiredMark(s));
+  if (typeof s !== 'string') return '';
+  // Pinned order (spec K3): lowercase, every \s run -> one space, trim, strip a leading [ *] run, strip a
+  // trailing [ *.,;:!?] run. No NFC/NFKC, no locale folding; everything else (parens, interior *, fullwidth
+  // star, ellipsis, zero-width) is kept. Does not call normalizeText (K7).
+  return s.toLowerCase().replace(/\s+/g, ' ').trim().replace(/^[ *]+/, '').replace(/[ *.,;:!?]+$/, '');
+}
+
+/**
+ * True when a label is a "follow <company>" opt-in. Uses the same key as every other label comparison.
+ * @param {unknown} s
+ * @returns {boolean}
+ */
+export function isFollowLabel(s) {
+  return /^follow\b/.test(normalizeLabel(s));
+}
+
+/**
+ * Re-key stored one-time answers ({ key: { source, value } }) under normalizeLabel. Only human answers count.
+ * Keys that collide under the new key: equal values (after trim) keep one; differing values drop both (and
+ * any later key landing there), so the field parks instead of guessing.
+ * @param {unknown} stored
+ * @returns {Record<string, string>}
+ */
+export function rekeyOneTime(stored) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  /** @type {Set<string>} */
+  const dropped = new Set();
+  const src = stored && typeof stored === 'object' ? /** @type {Record<string, any>} */ (stored) : {};
+  for (const [k, e] of Object.entries(src)) {
+    if (!(e && typeof e === 'object' && e.source === 'human' && typeof e.value === 'string')) continue;
+    const key = normalizeLabel(k);
+    if (!key || dropped.has(key)) continue;
+    if (Object.prototype.hasOwnProperty.call(out, key)) {
+      if (out[key].trim() !== e.value.trim()) {
+        delete out[key];
+        dropped.add(key);
+      }
+      continue;
+    }
+    out[key] = e.value;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -158,6 +200,8 @@ function registerLabel(labels, label, key, tier, polarity, lineNo) {
   if (!label) throw new JobSearchError('VALIDATION', `apply-answers.md: empty ${tier} label under key "${key}" (line ${lineNo})`, { details: { key, line: lineNo } });
   const existing = labels.get(label);
   if (existing) {
+    // Same key, same tier, same polarity: the same label written twice in one entry. Silent no-op.
+    if (existing.key === key && existing.tier === tier && existing.polarity === polarity) return;
     throw new JobSearchError(
       'VALIDATION',
       `apply-answers.md: duplicate label "${label}" -- already resolves to key "${existing.key}" (${existing.tier}), cannot also resolve to key "${key}" (${tier}) at line ${lineNo}`,
@@ -361,7 +405,8 @@ export function parseAnswerBank(rawText, opts = {}) {
  * @param {string} bankText
  * @param {string} key
  * @param {string} label raw (un-normalized) label text, exactly as seen on the page
- * @returns {string}
+ * @returns {string | { written: false, reason: 'label_collision' }} the new text, or a refusal object when
+ *   the label's key collides with a different entry's alias or learned label
  */
 export function appendLearnedLabel(bankText, key, label) {
   if (typeof bankText !== 'string') throw new JobSearchError('VALIDATION', 'appendLearnedLabel: bankText must be a string');
@@ -390,11 +435,25 @@ export function appendLearnedLabel(bankText, key, label) {
 
   const cleanLabel = stripRequiredMark(String(label));
   const normLabel = normalizeLabel(cleanLabel);
+  // An alias OR learned line of this same entry with the same key already resolves it (a learned line next
+  // to an alias of the same key would be a cross-tier parse error), so the text is returned unchanged.
   const alreadyLearned = lines.slice(start, end).some((l) => {
-    const m2 = LEARNED_RE.exec(l.trim());
+    const m2 = LEARNED_RE.exec(l.trim()) ?? ALIASES_RE.exec(l.trim());
     return m2 && normalizeLabel(m2[1]) === normLabel;
   });
   if (alreadyLearned) return bankText;
+
+  // K6/K8: a label whose key is already an alias or learned label of a DIFFERENT entry is refused (a label
+  // resolves to exactly one key); same-entry matches were handled above or dedupe at parse time.
+  let section = null;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    const sm = SECTION_RE.exec(t);
+    if (sm) { section = sm[1]; continue; }
+    if (section === null || section === key) continue;
+    const am = ALIASES_RE.exec(t) ?? LEARNED_RE.exec(t);
+    if (am && normLabel && normalizeLabel(am[1]) === normLabel) return { written: false, reason: 'label_collision' };
+  }
 
   const newLine = `learned: ${cleanLabel}`;
   const updated = [...lines.slice(0, end), newLine, ...lines.slice(end)];

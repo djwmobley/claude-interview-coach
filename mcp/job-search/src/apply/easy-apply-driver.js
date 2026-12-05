@@ -429,7 +429,8 @@ function pageMain(req, G) {
       const fs = el.closest('fieldset');
       if (fs && (fs.getAttribute('aria-required') === 'true' || fs.querySelector('input[required]'))) return true;
     }
-    return /\*\s*$|\brequired\b/i.test(fieldLabel(el));
+    const lbl = fieldLabel(el);
+    return G.hasLeadingRequiredStar(lbl) || /\*\s*$|\brequired\b/i.test(lbl);
   }
   function chooseOptions(/** @type {HTMLSelectElement} */ s) {
     return Array.from(s.options).filter((o) => o.value !== '' && !/^select an option$/i.test(o.text.trim())).map((o) => o.text.trim());

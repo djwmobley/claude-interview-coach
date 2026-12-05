@@ -40,7 +40,7 @@ import {
   ASSISTED_LEASE_ENV, validateLease, closeLease, updateLeaseState, tripBreaker,
 } from '../core/easy-apply-state.js';
 import { recordAssistedNextClick } from '../core/applications.js';
-import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText, normalizeLabel } from '../apply/answers.js';
+import { parseAnswerBank, answerCandidates, boardCandidate, matchCandidates, normalizeText, normalizeLabel, rekeyOneTime, isFollowLabel } from '../apply/answers.js';
 import { fillMultiselect } from '../apply/assisted/multiselect.js';
 import { fillSourceBrowse } from '../apply/assisted/source-browse.js';
 import { resolveFieldAnswer, sanitizeValue, candidatesFor } from '../apply/assisted/answers.js';
@@ -286,12 +286,8 @@ export function makeAssistedApplyTool(seams = {}) {
         const board = boardCandidate(sess.app.listing_source);
         // One-time answers a human posted for this application (ic_job_applications.answers, keyed by the
         // normalized label, source 'human'); they outrank everything for that exact label only.
-        /** @type {Record<string, string>} */
-        const oneTime = {};
-        const stored = sess.app.answers && typeof sess.app.answers === 'object' ? sess.app.answers : {};
-        for (const [k, e] of Object.entries(stored)) {
-          if (e && typeof e === 'object' && /** @type {any} */ (e).source === 'human' && typeof /** @type {any} */ (e).value === 'string') oneTime[k] = /** @type {any} */ (e).value;
-        }
+        // Re-keyed under normalizeLabel (old stored keys may differ); colliding differing values are dropped.
+        const oneTime = rekeyOneTime(sess.app.answers);
         const floor = sess.app.salary_floor ?? sess.bank.meta?.salary_floor ?? null;
         return {
           bank: sess.bank, accountEmail: sess.app.account_email ?? null, contactLabels: sess.profile.contactLabels, board, oneTime,
@@ -597,7 +593,7 @@ export function makeAssistedApplyTool(seams = {}) {
       if (args.action === 'advance') {
         const b = snap.buttons.find((/** @type {any} */ x) => x.ref === args.ref);
         if (!b) return stop('unknown_button', { message: 'ref is not a button in the current step. Session over.' });
-        const unvisited = snap.fields.filter((/** @type {any} */ f) => FORM_KINDS.includes(f.kind) && !sess.visited.has(f.ref) && !/^follow\b/i.test(String(f.question).trim()));
+        const unvisited = snap.fields.filter((/** @type {any} */ f) => FORM_KINDS.includes(f.kind) && !sess.visited.has(f.ref) && !isFollowLabel(f.question));
         if (unvisited.length > 0) return stop('unvisited_fields');
         if (sess.profile.parkUnsupportedRequired) {
           const blocked = snap.fields.find((/** @type {any} */ f) => !FORM_KINDS.includes(f.kind) && f.kind !== 'file' && f.required && !f.filled);

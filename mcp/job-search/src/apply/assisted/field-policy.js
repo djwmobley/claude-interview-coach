@@ -8,7 +8,7 @@
  * A profile without a given policy key skips that check (LinkedIn has none of them, so its behavior is
  * unchanged); a profile that HAS a key but carries an unusable regex fails closed (park).
  */
-import { normalizeLabel } from '../answers.js';
+import { normalizeLabel, stripRequiredMark } from '../answers.js';
 import { LABEL_POLICY } from './shared-policy.js';
 
 /** Most options a parked choice field persists into pending_question.options (answer-fallback spec F5). */
@@ -94,7 +94,7 @@ function rx(spec) {
  */
 export function matchQuestion(question, profile) {
   const q = typeof question === 'string' ? question : '';
-  return profile && profile.stripRequiredMark ? q.replace(/[\s*]+$/g, '').trim() : q;
+  return profile && profile.stripRequiredMark ? stripRequiredMark(q) : q;
 }
 
 /** Field kinds the server can fill. 'listbox' is a Workday prompt (button + popup option list). */
