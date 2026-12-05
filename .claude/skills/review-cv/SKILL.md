@@ -65,7 +65,7 @@ For each of the 10 extracted keywords:
 - Check whether it appears in the CV (case-insensitive, but exact product names must match: "React Native" is not the same as "React").
 - Look up each missing keyword in the candidate's source data (`data/`, excluding `data/project-background/`). Classify it:
   - Data supports the keyword but the CV leaves it out: **WARNING** (the lowest severity; keyword coverage is no longer required).
-  - A keyword the CV contains but the source data does not support: **CRITICAL**.
+  - Separately, for each keyword the CV contains: a keyword the CV contains but the source data does not support: **CRITICAL**.
   - Data does not support it (the candidate lacks that skill or experience): **WARNING**. A WARNING never fails the review.
   - Exception: a hardware or infrastructure gap the data does not support (for example data center operations, network or server engineering, hardware design) stays **CRITICAL**.
 
@@ -137,7 +137,7 @@ Present results as a concise severity-grouped table:
 
 | # | Severity | Category | Issue | Location |
 |---|----------|----------|-------|----------|
-| 1 | CRITICAL | Keyword  | "PostgreSQL" not found in CV | N/A |
+| 1 | WARNING  | Keyword  | "PostgreSQL" not found in CV | N/A |
 | 2 | IMPORTANT | Structure | Missing availability in header | Header |
 | 3 | MINOR | Language | Non-standard English term detected | Line 51 |
 
