@@ -467,9 +467,10 @@
       "source": "contact"
     },
     "first name star": {
-      "action": "park",
-      "reason": "no_exact_match",
-      "bankKey": null
+      "action": "fill",
+      "value": "Damian",
+      "bankKey": "first_name",
+      "source": "contact"
     },
     "last name": {
       "action": "fill",

@@ -383,5 +383,16 @@ export function pickBodyFallbackScope(sc, matchCount) {
   return matchCount === 1 ? 'single' : 'body';
 }
 
+/**
+ * A label that LEADS with a required marker (`*Name`, `  * Name`): required, like a trailing `*`. Only an
+ * ASCII `*` after optional whitespace counts (the label key strips the same leading [ *] run). Self-contained
+ * (injected into the page by source text).
+ * @param {unknown} label
+ * @returns {boolean}
+ */
+export function hasLeadingRequiredStar(label) {
+  return typeof label === 'string' && /^\s*\*/.test(label);
+}
+
 /** The functions the driver injects into the page by source text (see the module doc comment). */
-export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, pickFingerprintMatch, pickBodyFallbackScope]);
+export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, pickFingerprintMatch, pickBodyFallbackScope, hasLeadingRequiredStar]);

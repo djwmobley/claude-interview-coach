@@ -107,9 +107,10 @@ describe('parseAnswerBank: fatal cases', () => {
     assert.throws(() => parseAnswerBank(text), /duplicate key "eeo_gender"/);
   });
 
-  test('duplicate alias under the same key is fatal', () => {
+  test('duplicate alias under the same key dedupes (same tier, same polarity); a cross-tier duplicate is fatal', () => {
     const text = `## eeo_gender\ntype: enum\nvalue: male\naliases: what is your gender\naliases: what is your gender\n`;
-    assert.throws(() => parseAnswerBank(text), /duplicate label/);
+    assert.equal(parseAnswerBank(text).labels.size, 1);
+    assert.throws(() => parseAnswerBank(`${text}learned: what is your gender\n`), /duplicate label/);
   });
 
   test('the same alias label across two different keys is fatal', () => {
