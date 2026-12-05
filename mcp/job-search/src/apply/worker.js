@@ -49,6 +49,7 @@ import { buildRegistry } from '../core/urlguard.js';
 import { guardApplyTarget } from './company-site-guard.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
 import { makeApplyCapability } from './apply-capability.js';
+import { runConsentDismiss } from './consent-dismiss.js';
 import { ADAPTERS } from './adapters/index.js';
 import { credentialTarget, readCredential, writeCredential, generatePassword } from '../core/credentials.js';
 import { findVerificationMessage, findGreenhouseCode } from './gmail-verify.js';
@@ -740,6 +741,8 @@ export async function runApplyWorker(applicationId, deps = {}) {
     await page.goto(embedUrl ?? guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
 
     const cap = makeApplyCapability(page, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot, policyFor: (/** @type {any} */ pg) => session?.policyFor(pg) });
+    // H0: a consent overlay never decides the outcome (runs once per landing; never throws, always logs).
+    await runConsentDismiss(cap, { at: 'worker_run', log: (/** @type {any} */ f) => lg({ application_id: app.id, ...f }), waitMs: 2500 });
     const documents = await loadLinkedDocuments(c, app);
     const ctx = {
       applicationId: app.id,
@@ -893,6 +896,8 @@ export async function runApplyWorker(applicationId, deps = {}) {
 
     const capFor = (/** @type {any} */ pg) => makeApplyCapability(pg, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot, policyFor: (/** @type {any} */ pg2) => session?.policyFor(pg2) });
     const cap = capFor(page);
+    // H0: a consent overlay never decides the outcome (runs once per landing; never throws, always logs).
+    await runConsentDismiss(cap, { at: 'worker_prepare', log: (/** @type {any} */ f) => lg({ application_id: app.id, ...f }), waitMs: 2500 });
     // Kept for the worker's own scripted post-finish submit step (workdaySubmitStep), never handed to
     // prepare() or to the model.
     preludeCap = cap;

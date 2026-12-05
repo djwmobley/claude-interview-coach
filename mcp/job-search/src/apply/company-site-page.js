@@ -24,7 +24,7 @@ export function refuseControl(labels) {
 }
 
 const CLOSED_TEXT_RE = /(?<![\p{L}\p{N}_])(?:no longer|closed|expired|filled|not accepting)(?![\p{L}\p{N}_])/u;
-const APPLY_LIKE_RE = /(?<![\p{L}\p{N}_])apply(?![\p{L}\p{N}_])|start (?:an? )?application/u;
+export const APPLY_LIKE_RE =/(?<![\p{L}\p{N}_])apply(?![\p{L}\p{N}_])|start (?:an? )?application/u;
 
 /** @param {unknown} text */
 export function closedTextMatches(text) {
