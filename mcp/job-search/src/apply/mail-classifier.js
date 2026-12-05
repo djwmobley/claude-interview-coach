@@ -46,7 +46,23 @@ const REJECTION_PHRASES = Object.freeze([
   /\byou (?:were|are) not selected for (?:this|the) (?:position|role)\b/i,
   /\bno longer (?:being considered|under consideration) for this (?:position|role)\b/i,
   /\bwe have decided to pursue candidates? whose (?:experience|qualifications|background) (?:more closely|better) (?:match|matches|align)\b/i,
+  // Auto-recorded rejections (A8): "another candidate" and "not be proceeding" shapes.
+  /\b(?:selected|chosen|hired|offered (?:the (?:position|role) )?to|proceed(?:ing)?|mov(?:e|ing)(?: forward)?|pursu(?:e|ing)|going|gone)\s+(?:forward\s+)?(?:with\s+)?(?:another|other|different)\s+(?:candidate|applicant)s?\b/i,
+  /\b(?:will|would|can|do|are|is|shall)\s+not\s+be\s+proceeding\b/i,
+  /\b(?:won['’]t|wo?n't|aren['’]t|isn['’]t)\s+(?:be\s+)?proceeding\b/i,
+  /\bnot\s+proceeding\s+with\s+your\s+(?:application|candidacy)\b/i,
 ]);
+
+/**
+ * True when the ONLY rejection wording in `text` is the bare "we regret to inform you" clause. That clause
+ * also opens interview-scheduling notices, so for an interviewing listing it is never enough on its own.
+ * @param {string} text
+ */
+export function isRegretOnlyRejection(text) {
+  const t = String(text ?? '');
+  if (!/\bwe regret to inform you\b/i.test(t)) return false;
+  return !REJECTION_PHRASES.some((re) => !/regret to inform/.test(re.source) && re.test(t));
+}
 
 /**
  * Position-closed clauses: the requisition itself closed, distinct from a personal rejection. The

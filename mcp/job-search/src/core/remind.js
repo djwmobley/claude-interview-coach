@@ -153,7 +153,9 @@ export async function runRemind(opts) {
   // feature) the dashboard watchdog has something to report (down, stuck, error, or unacknowledged
   // restarts) -- "healthy, no restarts" already renders as a null line above, so this never fires a send
   // on a quiet watchdog day.
-  const shouldReport = rows.length > 0 || report.runs.length > 0 || report.noScan || Boolean(dashboardHealthLine);
+  // Auto-recorded rejections: a rejection the confirm job just marked lost is reported the same day.
+  const markedRejections = /** @type {any} */ (report).rejections?.marked?.length ?? 0;
+  const shouldReport = rows.length > 0 || report.runs.length > 0 || report.noScan || Boolean(dashboardHealthLine) || markedRejections > 0;
   if (!shouldReport && !opts.dryRun) {
     // The token layer is not even consulted here (unchanged from before the auth-health hardening): the
     // single Google auth attempt below only runs once shouldReport (or dryRun) is confirmed.
