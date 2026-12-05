@@ -63,7 +63,7 @@ export function stripRequiredMark(s) {
 }
 
 /**
- * The key a one-time (per-application) answer is stored and looked up under: required mark stripped, then normalizeText.
+ * The key a one-time (per-application) answer is stored and looked up under: normalizeLabel (the K3 steps).
  * @param {unknown} s
  * @returns {string}
  */
@@ -73,7 +73,8 @@ export function oneTimeKey(s) {
 
 /**
  * The ONE normalizer for every label comparison and key against bank labels (parse, match, write, verify,
- * assisted lookups, one-time keys): required mark stripped, then normalizeText. No profile flag involved.
+ * assisted lookups, one-time keys), the K3 steps: lowercase, whitespace runs to one space, trim, strip a leading
+ * [ *] run, strip a trailing [ *.,;:!?] run. No profile flag involved.
  * @param {unknown} s
  * @returns {string}
  */
@@ -405,8 +406,8 @@ export function parseAnswerBank(rawText, opts = {}) {
  * @param {string} bankText
  * @param {string} key
  * @param {string} label raw (un-normalized) label text, exactly as seen on the page
- * @returns {string | { written: false, reason: 'label_collision' }} the new text, or a refusal object when
- *   the label's key collides with a different entry's alias or learned label
+ * @returns {string | { written: false, reason: 'label_collision' | 'empty_label' }} the new text, or a refusal
+ *   object when the label's key collides with a different entry's alias or learned label, or is empty
  */
 export function appendLearnedLabel(bankText, key, label) {
   if (typeof bankText !== 'string') throw new JobSearchError('VALIDATION', 'appendLearnedLabel: bankText must be a string');
@@ -435,6 +436,7 @@ export function appendLearnedLabel(bankText, key, label) {
 
   const cleanLabel = stripRequiredMark(String(label));
   const normLabel = normalizeLabel(cleanLabel);
+  if (normLabel === '') return { written: false, reason: 'empty_label' };
   // An alias OR learned line of this same entry with the same key already resolves it (a learned line next
   // to an alias of the same key would be a cross-tier parse error), so the text is returned unchanged.
   const alreadyLearned = lines.slice(start, end).some((l) => {

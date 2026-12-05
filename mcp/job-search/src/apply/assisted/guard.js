@@ -394,5 +394,52 @@ export function hasLeadingRequiredStar(label) {
   return typeof label === 'string' && /^\s*\*/.test(label);
 }
 
+/**
+ * PR-R: which visible file input is the resume slot. A TOTAL classification of every candidate into 'other',
+ * 'resume' or 'unknown' (unknown is the default; malformed input is unknown). Self-contained (injected into the
+ * page by source text). A candidate is { own, parent, heading }: the page supplies the texts, this decides.
+ *   - own: the first non-empty of label[for], the closest enclosing label, aria-label;
+ *   - parent: the input's parent element text (capped at 200 by the page), used ONLY when own is empty or
+ *     generic (only the words upload, choose, select, browse, attach, file(s), drop, drag, here, or, and, a, your);
+ *   - heading: the nearest preceding heading.
+ * other: the effective own text matches additional|attachments?|cover letter|supporting|portfolio|transcript, or the
+ * heading matches additional (attachments|documents|files)|cover letter|supporting|portfolio|transcript (a bare
+ * "attachments" or "additional" applies to own text only). other beats resume, always (an input labeled "Upload CV" under "Additional Attachments" is other).
+ * resume: not other, and the effective own text matches resume|cv|curriculum vitae; the heading may supply it ONLY
+ * when the effective own text is empty or generic.
+ * `strict` (company_site): upload only when exactly one candidate is resume; otherwise stop (no_resume_upload).
+ * Not strict (other profiles): today's single-input rule, but never onto an other input.
+ * @param {unknown} candidates
+ * @param {boolean} strict
+ * @returns {{ index: number, reason: null|'no_resume_upload', classes: Array<'other'|'resume'|'unknown'> }}
+ */
+export function pickResumeFileInput(candidates, strict) {
+  const GENERIC = ['upload', 'choose', 'select', 'browse', 'attach', 'file', 'files', 'drop', 'drag', 'here', 'or', 'and', 'a', 'your'];
+  const clean = (/** @type {unknown} */ s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
+  const generic = (/** @type {string} */ s) => s.toLowerCase().split(/[\s\p{P}\p{S}]+/u).filter(Boolean).every((t) => GENERIC.includes(t));
+  // Unicode lookarounds, not \b (JS \b treats e-acute as a non-word character). The u flag and \p{L} are supported by
+  // the in-page Chromium engine.
+  const otherOwn = /(?<![\p{L}\p{N}])(additional|attachments?|cover letter|supporting|portfolio|transcript)(?![\p{L}\p{N}])/iu;
+  const otherHead = /(?<![\p{L}\p{N}])(additional\s+(attachments?|documents?|files?)|cover letter|supporting|portfolio|transcript)(?![\p{L}\p{N}])/iu;
+  const resumeRe = /(?<![\p{L}\p{N}])(r[eé]sum[eé]|cv|curriculum vitae)(?![\p{L}\p{N}])/iu;
+  const list = Array.isArray(candidates) ? candidates : [];
+  /** @type {Array<'other'|'resume'|'unknown'>} */
+  const classes = list.map((cand) => {
+    const o = cand && typeof cand === 'object' ? /** @type {any} */ (cand) : {};
+    const own = clean(o.own);
+    const parent = clean(o.parent);
+    const heading = clean(o.heading);
+    const eff = generic(own) && parent && !generic(parent) ? parent : own;
+    if (otherOwn.test(eff) || otherHead.test(heading)) return 'other';
+    if (resumeRe.test(eff) || (generic(eff) && resumeRe.test(heading))) return 'resume';
+    return 'unknown';
+  });
+  if (strict === true) {
+    const hits = classes.map((k, i) => (k === 'resume' ? i : -1)).filter((i) => i >= 0);
+    return hits.length === 1 ? { index: hits[0], reason: null, classes } : { index: -1, reason: 'no_resume_upload', classes };
+  }
+  return classes.length === 1 && classes[0] !== 'other' ? { index: 0, reason: null, classes } : { index: -1, reason: 'no_resume_upload', classes };
+}
+
 /** The functions the driver injects into the page by source text (see the module doc comment). */
-export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, pickFingerprintMatch, pickBodyFallbackScope, hasLeadingRequiredStar]);
+export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, pickFingerprintMatch, pickBodyFallbackScope, hasLeadingRequiredStar, pickResumeFileInput]);
