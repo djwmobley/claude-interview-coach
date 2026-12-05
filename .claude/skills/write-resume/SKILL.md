@@ -191,8 +191,10 @@ file `output/markdown/20260302-default-cto.md`.
 - **Claim integrity over keyword coverage.** Use a posting keyword only when
   the source data supports it. When claim integrity and keyword coverage
   conflict, claim integrity wins. Never present adjacent experience as direct.
-  Where a gap matters, state the real position plainly (what the candidate
-  owned, and what differs) rather than stretching or hiding it.
+  Name a gap only in the fit check, to the candidate. The document never
+  states a gap, a shortfall or undelivered work. It claims only what the
+  candidate owned, at its true scope, and never words adjacent experience as
+  direct.
 - **No expired certifications listed as active.** Check `data/certifications.md`.
   If a cert is expired, either omit it or note it as expired, never imply it
   is current.
@@ -408,7 +410,7 @@ Pre-Output Checklist:
 [ ] No commas in role titles (ATS parses comma as field separator, breaks job title and company)
 [ ] Year-only dates on all roles
 [ ] Named platforms in bullets only, not summary or competencies
-[ ] No claim stretched beyond the source data; real gaps stated plainly or left unclaimed
+[ ] No claim stretched beyond the source data; no gap, shortfall or undelivered work stated (gaps go in the fit check only)
 [ ] Certifications are current or noted as expired
 [ ] At least 2-3 collaboration/team-fit signals
 [ ] All bullets contain a verb (no fragments)

@@ -74,7 +74,7 @@ These rules apply to every generated CV. They prevent recurring issues that redu
 
 ### Avoid Self-Sabotage
 
-- **State real gaps plainly or leave them unclaimed.** Do not stretch a skill to cover a gap, and do not dress adjacent experience as direct. Where a gap matters to the role, say what the candidate did own and what differs.
+- **Name a gap only in the fit check, to the candidate.** The document never states a gap, a shortfall or undelivered work. It claims only what the candidate owned, at its true scope, and never words adjacent experience as direct.
 - **Explain concurrent engagements (if any overlap exists).** If any selected projects or roles overlap in time, the CV must acknowledge how concurrent work was managed. Without explanation, reviewers assume a timeline error or exaggeration. Add a brief explanation like "[Engagement A] maintained part-time alongside [Engagement B]" where applicable. Skip this check entirely if no timelines overlap.
 - **Include team-fit signals.** Always include at least 2-3 references to collaboration across the CV: code reviews, knowledge transfer, team onboarding, training, sprint participation, coordination with client departments. Candidates who appear to only work solo raise red flags for team-based roles.
 - **Consult `data/professional-identity.md` narrative patterns table** and actively apply any reframes found there. If the table shows weaker default framings alongside stronger coached versions, use the coached versions.
@@ -101,7 +101,7 @@ Before delivering any generated CV, verify all of the following. This is mandato
 1. **Keyword support:** Is every posting keyword used backed by the source data? Claim integrity wins over coverage. Was the fit check done, with missing core requirements flagged?
 2. **Product specificity:** Are all technology sub-products explicitly labelled (not just the parent product name)?
 3. **Claim integrity:** Does any quantifier or claim inflate beyond what the source data files support? Check experience years, project counts, scale numbers, tenant counts.
-4. **No stretched claims:** Scan for adjacent experience presented as direct. Gaps are stated plainly or left unclaimed.
+4. **No stretched claims:** Scan for adjacent experience presented as direct. The document states no gap, shortfall or undelivered work; gaps are named only in the fit check.
 5. **Concurrent engagement explanation:** If any selected projects overlap in time, is it explained? (Skip if no timelines overlap.)
 6. **Team-fit signals:** Are there at least 2-3 collaboration references across the CV?
 7. **Header consistency:** Do all project headers follow the same `Title` / `Company | City, ST | 2019 – 2021` pattern?

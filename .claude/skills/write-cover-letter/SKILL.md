@@ -49,9 +49,10 @@ These override all judgment calls.
 - **Claim integrity over keyword coverage.** Use a posting keyword only when
   the source data supports it. When claim integrity and keyword coverage
   conflict, claim integrity wins. Never present adjacent experience as direct.
-  Where a gap matters to the role, state the real position plainly: what the
-  candidate owned and what differs. Do not apologize, hedge, or pivot to "but
-  I'm ready to learn".
+  Name a gap only in the fit check, to the candidate. The letter never
+  states a gap, a shortfall or undelivered work. It claims only what the
+  candidate owned, at its true scope, and never words adjacent experience as
+  direct.
 - **No hollow openers.** Do not start with:
   - "I am writing to express my interest in..."
   - "I was excited to see this opportunity..."
@@ -66,7 +67,9 @@ These override all judgment calls.
   to a real person. These two rules are complementary, not in tension. A letter
   to a known contact that opens straight into the pitch is a rule violation.
 - **No formal sign-off phrases.** "Sincerely," "Best regards," "I look forward
-  to hearing from you", all cut. The letter ends with the candidate's name.
+  to hearing from you", all cut. A warm close is required: "Thanks for
+  reading." is the default and is not a formal sign-off. The candidate's name
+  follows it.
 - **Informal slant, always.** This candidate is direct, candid, and
   conversational. Not formal. The letter should sound like something a sharp
   person wrote, not like a template.
@@ -80,8 +83,9 @@ These override all judgment calls.
 - **Each paragraph must do one job:**
   1. Why this role / what specifically caught attention (not generic enthusiasm)
   2. One concrete proof point from career history: told as a story, not a list
-  3. A direct, honest take on the most significant requirement or gap: owned
-     confidently, never hedged
+  3. A decision or tradeoff: one decision the candidate made, what was
+     weighed, and why, from source data. Not a restated resume bullet; never
+     a gap or undelivered work
   4. Close: what makes this role genuinely the right next move: said with
      conviction, no apology, no future-aspiration language
 
@@ -201,9 +205,7 @@ Before writing, decide:
 2. **The proof point**: one story from the candidate's career that speaks to
    the role's core need. Told briefly as narrative, not as a credential list.
 
-3. **The honest take**: the most significant requirement or potential concern
-   in the posting. How does the candidate actually stand on it? Own it directly.
-   Do not hedge, do not pre-apologize, do not acknowledge and pivot.
+3. **The decision or tradeoff**: one decision the candidate made, what was weighed, and why, from source data. Never a gap.
 
 4. **The close**: why is this the right role at the right time? Must be
    specific to this role, not generic ("I'm looking for my next challenge").
@@ -229,18 +231,18 @@ One story, briefly told. Not a bullet list. Not "at Company X, I did Y and
 achieved Z." More like: here's what was happening, here's what I did, here's
 why it mattered. 4–6 sentences maximum.
 
-**Paragraph 3: The honest take**
-Address the most significant requirement or concern directly. Do not hedge.
-Do not pre-apologize. Own the position with confidence. If the candidate
-has done the thing, say so plainly. If there's an adjacent experience that
-covers it, make the connection explicitly, do not leave the reader to
-figure it out.
+**Paragraph 3: A decision or tradeoff**
+One decision the candidate made, what was weighed, and why, taken from
+source data. It is not a restated resume bullet. It never states a gap,
+a shortfall or undelivered work, and never words adjacent experience as
+direct.
 
 **Paragraph 4: The close**
 Why this is the right move. Not aspirational. Not future-looking in a way
 that implies the current situation is lacking. Specific to this role and
 this company. Ends with something that makes a hiring manager want to
-continue the conversation.
+continue the conversation. A warm close follows: "Thanks for reading." by
+default.
 
 ---
 
@@ -251,11 +253,12 @@ Pre-Output Checklist:
 [ ] No em-dashes anywhere
 [ ] No AI buzzwords
 [ ] No resume regurgitation (no sentence that could appear verbatim in the resume)
-[ ] Fit check done; every posting keyword used is supported by source data; no adjacent experience presented as direct
+[ ] Fit check done; every posting keyword used is supported by source data; no adjacent experience presented as direct; no gap, shortfall or undelivered work stated (gaps go in the fit check only)
+[ ] Paragraph 3 is a decision or tradeoff from source data, not a restated resume bullet
 [ ] Does not open with "I"
 [ ] No hollow opener ("I am writing to...", "I was excited to see...")
 [ ] Known contact? Letter OPENS with a genuine pleasantry/thanks before the hook
-[ ] No formal sign-off ("Sincerely," etc.)
+[ ] No formal sign-off ("Sincerely," etc.); warm close present ("Thanks for reading." by default)
 [ ] 4 paragraphs or fewer
 [ ] Each paragraph does exactly one job
 [ ] Sounds like a person, not a template
@@ -314,5 +317,5 @@ Fix any failures before writing the file.
 
 Tell the candidate:
 - DOCX path (from `render_doc`); it is not opened automatically
-- The core argument the letter is built on (hook, proof point, honest take)
+- The core argument the letter is built on (hook, proof point, decision or tradeoff)
 - Any significant choice made in the letter that the candidate should know about
