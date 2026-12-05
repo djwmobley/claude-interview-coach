@@ -23,6 +23,7 @@ import { JobSearchError } from '../core/errors.js';
 import { resolveOutputPath } from '../core/documents.js';
 import { writeApplicationScreenshot } from './screenshot.js';
 import { makeRenderControls } from '../browser/verify-render.js';
+import { dismissConsentOverlays } from './consent-dismiss.js';
 
 /**
  * @typedef {Object} ElementInfo
@@ -71,6 +72,8 @@ import { makeRenderControls } from '../browser/verify-render.js';
  *   `data-jobsearch-ctl="<nonce>:<idx>"` so a later clickSingle by that selector cannot drift to another element.
  *   `labels` are the raw name sources (text, aria-label, labelledby text, value, title) for the caller's refuse rule.
  * @property {(ms?: number) => Promise<void>} settle wait for networkidle, at most `ms` (default 5000); never throws
+ * @property {(o?: { budgetMs?: number, waitMs?: number }) => Promise<{ found: boolean, clicked: string|null, ms: number, error: string|null }>} dismissConsent
+ *   click a cookie or consent banner's accept button (src/apply/consent-dismiss.js); never throws, at most 3 clicks per capability
  * @property {AbortSignal} signal
  * @property {(block: boolean) => Promise<void>} setResourceBlock lift or restore resource-type blocking on this page's policy
  * @property {() => Promise<{ reloaded: boolean, reason?: string }>} reload reload once (GET-reached pages without a styled widget only)
@@ -340,6 +343,9 @@ export function makeApplyCapability(page, opts) {
     if (signal.aborted) throw new JobSearchError('INTERNAL', 'run aborted', { details: { application_id: applicationId } });
   };
 
+  /** Per-capability consent click counter: at most MAX_CONSENT_CLICKS per apply run. */
+  const consentCounter = { n: 0 };
+
   /** @type {ApplyCapability} */
   const cap = {
     signal,
@@ -449,6 +455,9 @@ export function makeApplyCapability(page, opts) {
       } catch {
         /* a page that never goes idle is read as it stands */
       }
+    },
+    async dismissConsent(o = {}) {
+      return dismissConsentOverlays(page, { budgetMs: o.budgetMs, waitMs: o.waitMs, signal, counter: consentCounter, settle: (ms) => cap.settle(ms) });
     },
     async clickSingle(selector, o = {}) {
       checkAbort();

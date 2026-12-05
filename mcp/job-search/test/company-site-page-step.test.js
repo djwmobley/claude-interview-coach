@@ -19,12 +19,14 @@ const ctl = (name, extraLabels = []) => ({ role: 'button', name, host: '', label
 
 /**
  * A scripted site: pages by key; clicking control idx on a page moves to `next[idx]`.
- * @param {Record<string, { url?: string, text?: string, title?: string, headings?: string[], buttons?: string[], forms?: any[], controls?: any[], next?: Record<number, string> }>} pages
+ * @param {Record<string, { url?: string, text?: string, title?: string, headings?: string[], buttons?: string[], forms?: any[], controls?: any[], next?: Record<number, string>, consentNext?: string }>} pages
  */
 function fakeSite(pages, start = 'a') {
   let cur = start;
   /** @type {string[]} */
   const clicks = [];
+  /** @type {string[]} */
+  const consentClicks = [];
   const pg = () => pages[cur];
   const cap = {
     signal: new AbortController().signal,
@@ -54,9 +56,16 @@ function fakeSite(pages, start = 'a') {
       return { clicked: true, count: 1 };
     },
     async settle() {},
+    async dismissConsent() {
+      const nxt = pg().consentNext;
+      if (!nxt) return { found: false, clicked: null, ms: 0, error: null };
+      consentClicks.push(cur);
+      cur = nxt;
+      return { found: true, clicked: 'accept all cookies', ms: 1, error: null };
+    },
     async screenshot() { return { relPath: 'x', absPath: 'x' }; },
   };
-  return { cap, clicks, now: () => cur };
+  return { cap, clicks, consentClicks, now: () => cur };
 }
 
 /** @param {Record<string, any>} [extra] */
@@ -394,5 +403,45 @@ describe('page step: any non-abort error parks', () => {
     assert.equal(r.outcome, 'needs_human');
     assert.equal(r.pendingQuestion.assisted_reason, 'settle_failed');
     assert.equal(r.pendingQuestion.page_steps.length, 1);
+  });
+});
+
+describe('consent overlay: dismissed before the page is read', () => {
+  test('a page whose only controls are cookie buttons: dismissed, Apply is listed and clicked, result ok', async () => {
+    const site = fakeSite({
+      a: { controls: [ctl('Accept All Cookies'), ctl('Cookies Settings')], consentNext: 'b' },
+      b: { controls: [ctl('Home'), ctl('Apply Now')], next: { 1: 'c' } },
+      c: { forms: [FORM_REAL] },
+    });
+    /** @type {any[]} */
+    const logs = [];
+    const c = stub([{ class: 'job_page_with_apply', idx: 1, reason: 'Apply Now starts it' }]);
+    const r = await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ classifyPage: c.fn, log: (/** @type {any} */ f) => logs.push(f) }));
+    assert.equal(r.outcome, 'ok');
+    assert.deepEqual(site.consentClicks, ['a']);
+    assert.deepEqual(site.clicks, ['Apply Now']);
+    assert.deepEqual(c.inputs[0].controls.map((/** @type {any} */ x) => x.name), ['Home', 'Apply Now']);
+    const e = logs.find((l) => l.evt === 'consent_dismiss' && l.found);
+    assert.deepEqual([e.at, e.clicked, e.error], ['company_site_read', 'accept all cookies', null]);
+  });
+
+  test('a capability without dismissConsent is logged and skipped, never thrown', async () => {
+    const site = fakeSite({ a: { forms: [FORM_REAL] } });
+    delete /** @type {any} */ (site.cap).dismissConsent;
+    /** @type {any[]} */
+    const logs = [];
+    const r = await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ log: (/** @type {any} */ f) => logs.push(f) }));
+    assert.equal(r.outcome, 'ok');
+    assert.ok(logs.some((l) => l.evt === 'consent_dismiss' && l.error === 'dismissConsent missing'));
+  });
+
+  test('a dismissConsent that throws is logged and the existing park rules decide', async () => {
+    const site = fakeSite({ a: { forms: [FORM_REAL] } });
+    /** @type {any} */ (site.cap).dismissConsent = async () => { throw new Error('boom'); };
+    /** @type {any[]} */
+    const logs = [];
+    const r = await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ log: (/** @type {any} */ f) => logs.push(f) }));
+    assert.equal(r.outcome, 'ok');
+    assert.ok(logs.some((l) => l.evt === 'consent_dismiss' && l.error === 'boom'));
   });
 });

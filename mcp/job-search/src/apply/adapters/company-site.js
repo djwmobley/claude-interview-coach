@@ -18,6 +18,7 @@
 import { gateApplyUrl } from '../apply-target.js';
 import { normalizeTargetKey } from '../../core/ready-link.js';
 import { detectCaptcha, captchaPark } from '../captcha.js';
+import { runConsentDismiss } from '../consent-dismiss.js';
 import { COMPANY_SITE_FORM_SELECTOR } from '../assisted/profiles/company-site.js';
 import { MAX_PAGE_STEPS, refuseControl, scriptedClosedAgrees } from '../company-site-page.js';
 import { PAGE_TEXT_LIMIT, validatePageClass } from '../page-classifier.js';
@@ -119,7 +120,11 @@ function park(ctx, kind, label, extra = {}) {
  */
 async function landingChecks(cap, ctx) {
   /** Read the landed page; a verification wall pops and waits through the shared coordinator (one retry). */
-  const read = async () => /** @type {any} */ (await cap.pageState());
+  const read = async () => {
+    // A consent overlay never decides the outcome: dismiss it before every read (never throws, always logs).
+    await runConsentDismiss(cap, { at: 'company_site_read', log: ctx.log, waitMs: 0 });
+    return /** @type {any} */ (await cap.pageState());
+  };
   let state = await read();
   const captchaHit = await detectCaptcha(cap, { sleep: ctx.sleep });
   if (captchaHit) {
