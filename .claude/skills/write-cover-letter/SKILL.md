@@ -46,18 +46,12 @@ These override all judgment calls.
   The letter should say things the resume cannot, perspective, reasoning,
   genuine interest, how the candidate thinks. If a sentence could appear in a
   resume, cut it.
-- **No weakness admissions of any kind.** This includes:
-  - "Currently expanding my knowledge of..."
-  - "Looking to broaden my exposure to..."
-  - "Haven't worked in [industry] but..."
-  - Any framing that implies the candidate is sheltered, limited, or looking
-    to fill a gap in their background
-  - Any sentence that begins by acknowledging a narrow history and pivoting
-    to "but I'm ready to learn"
-  - Framing years in one industry as a liability ("I've been focused on X,
-    but I'm looking for more variety")
-  - **The candidate's breadth of domain is not a topic for discussion in a
-    cover letter. Never raise it.**
+- **Claim integrity over keyword coverage.** Use a posting keyword only when
+  the source data supports it. When claim integrity and keyword coverage
+  conflict, claim integrity wins. Never present adjacent experience as direct.
+  Where a gap matters to the role, state the real position plainly: what the
+  candidate owned and what differs. Do not apologize, hedge, or pivot to "but
+  I'm ready to learn".
 - **No hollow openers.** Do not start with:
   - "I am writing to express my interest in..."
   - "I was excited to see this opportunity..."
@@ -192,6 +186,11 @@ stated nice-to-haves. Do not summarise, reproduce the full text.
 
 ### Step 3: Identify the Letter's Core Argument
 
+First, run a fit check. List the posting's core requirements and mark each
+one against the source data: direct (the candidate owned it), adjacent
+(related; name what differs) or missing. Flag any missing core requirement to
+the candidate before drafting. Never present adjacent experience as direct.
+
 Before writing, decide:
 
 1. **The hook**: what specific thing in this posting justifies a letter?
@@ -252,12 +251,11 @@ Pre-Output Checklist:
 [ ] No em-dashes anywhere
 [ ] No AI buzzwords
 [ ] No resume regurgitation (no sentence that could appear verbatim in the resume)
-[ ] No weakness admissions of any kind
+[ ] Fit check done; every posting keyword used is supported by source data; no adjacent experience presented as direct
 [ ] Does not open with "I"
 [ ] No hollow opener ("I am writing to...", "I was excited to see...")
 [ ] Known contact? Letter OPENS with a genuine pleasantry/thanks before the hook
 [ ] No formal sign-off ("Sincerely," etc.)
-[ ] No language implying the candidate is sheltered, limited, or seeking new exposure
 [ ] 4 paragraphs or fewer
 [ ] Each paragraph does exactly one job
 [ ] Sounds like a person, not a template
