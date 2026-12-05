@@ -202,3 +202,134 @@ describe('discovery (G2, B8)', () => {
     assert.equal(some.stats.discovery.outcome, 'partial_budget');
   });
 });
+
+describe('classifyMessageOutcome: duplicates (repeated job is not a partial parse)', () => {
+  test('listings + duplicates against markers; duplicates defaults to 0 and is validated like the other counts', () => {
+    assert.equal(classifyMessageOutcome({ listings: 1, duplicates: 1, markers: 2, incomplete: 0 }), 'ok');
+    assert.equal(classifyMessageOutcome({ listings: 1, markers: 2, incomplete: 0 }), 'partial', 'no duplicates given: counts as 0');
+    assert.equal(classifyMessageOutcome({ listings: 1, duplicates: 1, markers: 3, incomplete: 0 }), 'partial');
+    assert.equal(classifyMessageOutcome({ listings: 1, duplicates: 1, markers: 2, incomplete: 1 }), 'partial', 'incomplete still wins');
+    assert.equal(classifyMessageOutcome({ listings: 0, duplicates: 0, markers: 2, incomplete: 0 }), 'parse_empty');
+    assert.equal(classifyMessageOutcome({ listings: 1, duplicates: -1, markers: 1, incomplete: 0 }), 'parse_error');
+    assert.equal(classifyMessageOutcome({ listings: 1, duplicates: Number.NaN, markers: 1, incomplete: 0 }), 'parse_error');
+  });
+});
+
+describe('gmail.search: list truncation is reported (G1, G9, G10, G11)', () => {
+  const FROM = 'jobalerts-noreply@linkedin.com';
+  /** @param {string} id @param {string} jobId */
+  const mail = (id, jobId) => textMsg(id, FROM, ['--------------', 'Chief Technology Officer', 'Acme', 'Austin, TX', `View job: https://www.linkedin.com/comm/jobs/view/${jobId}/?x=1`].join('\n'));
+
+  /**
+   * Paged fake Gmail. pages[i] is the i-th list page for the registered-sender query: { ids, next }.
+   * listStatus maps a 1-based list call number to a non-200 status; getStatus maps a message id to one.
+   * @param {{ pages: Array<{ ids: string[], next?: string }>, maxPages: number, budgetReserves?: number, listStatus?: Record<number, number>, getStatus?: Record<string, number> }} o
+   */
+  function paged(o) {
+    /** @type {Record<string, any>} */
+    const msgs = {};
+    let n = 0;
+    for (const p of o.pages) for (const id of p.ids) msgs[id] = mail(id, String(1000000 + n++));
+    let listCalls = 0;
+    let reserves = 0;
+    const ctx = /** @type {any} */ ({
+      signal: new AbortController().signal, now: NOW, windowStart: null, maxPages: o.maxPages,
+      async fetchJson(/** @type {string} */ url) {
+        if (url.startsWith(LIST)) {
+          const sp = new URL(url).searchParams;
+          if ((sp.get('q') ?? '').includes('-from:')) return { status: 200, url, json: { messages: [] } };
+          listCalls++;
+          const status = o.listStatus?.[listCalls];
+          if (status) return { status, url, json: null };
+          const page = o.pages[sp.get('pageToken') ? Number(String(sp.get('pageToken')).slice(1)) - 1 : 0];
+          return { status: 200, url, json: { messages: page.ids.map((id) => ({ id })), ...(page.next ? { nextPageToken: page.next } : {}) } };
+        }
+        const id = url.slice(GET.length).split('?')[0];
+        const status = o.getStatus?.[id];
+        if (status) return { status, url, json: null };
+        return msgs[id] ? { status: 200, url, json: msgs[id] } : { status: 404, url, json: null };
+      },
+      async reservePage() {
+        reserves++;
+        if (o.budgetReserves !== undefined && reserves > o.budgetReserves) throw new JobSearchError('BUDGET_EXHAUSTED', 'daily page budget exhausted for gmail');
+      },
+      async reserveDetail() {},
+      capFor: async () => null,
+      config: { ...testConfig(), mailIntake: undefined, alertSenders: SENDERS.senders, alertIntake: { discovery: { ...SENDERS.discovery, enabled: false }, health: SENDERS.health } },
+      env: { GOOGLE_TOKEN_FILE: 'zz-test-token-file.json' },
+      interactive: false,
+      log() {},
+    });
+    return ctx;
+  }
+
+  /** Run through the real scheduler, so stopQuery arrives exactly as in production. */
+  async function viaScheduler(/** @type {any} */ ctx, /** @type {number} */ schedulerMaxPages = ctx.maxPages) {
+    const { runSearch } = await import('../src/core/scheduler.js');
+    /** @type {any[]} */
+    const statsEvents = [];
+    /** @type {any} */
+    let thrown = null;
+    try {
+      await runSearch(gmail, PROFILE, ctx, {
+        async onListing() {}, async onWarning() {}, async onSourceStats(/** @type {any} */ ev) { statsEvents.push(ev.stats); },
+      }, { maxPages: schedulerMaxPages, windowStart: null, staleLimit: Number.POSITIVE_INFINITY });
+    } catch (err) {
+      thrown = err;
+    }
+    return { statsEvents, thrown };
+  }
+
+  test('page cap reached while a nextPageToken remains: flagged with emails read and pages', async () => {
+    const ctx = paged({ maxPages: 2, pages: [{ ids: ['p1a', 'p1b'], next: 't2' }, { ids: ['p2a'], next: 't3' }, { ids: ['p3a'] }] });
+    const { stats } = await drain(ctx);
+    assert.deepEqual(stats.list_truncated, { emails_read: 3, pages: 2, reason: 'page_cap' });
+  });
+
+  test('the last page read exactly at the cap returns no nextPageToken: no flag', async () => {
+    const ctx = paged({ maxPages: 2, pages: [{ ids: ['p1a'], next: 't2' }, { ids: ['p2a'] }] });
+    const { stats } = await drain(ctx);
+    assert.equal(stats.list_truncated, undefined);
+  });
+
+  test('G9: the scheduler stopQuery at the cap page still flags page_cap; a stopQuery on an earlier page does not', async () => {
+    const atCap = await viaScheduler(paged({ maxPages: 2, pages: [{ ids: ['p1a'], next: 't2' }, { ids: ['p2a'], next: 't3' }, { ids: ['p3a'] }] }));
+    assert.equal(atCap.thrown, null);
+    assert.equal(atCap.statsEvents.length, 1);
+    assert.equal(atCap.statsEvents[0].list_truncated.reason, 'page_cap');
+    assert.equal(atCap.statsEvents[0].list_truncated.pages, 2);
+    // Scheduler limit below the adapter's own cap: the scheduler stops the query on page 1 (< ctx.maxPages).
+    const early = await viaScheduler(paged({ maxPages: 2, pages: [{ ids: ['p1a'], next: 't2' }, { ids: ['p2a'] }] }), 1);
+    assert.equal(early.statsEvents[0].list_truncated, undefined, 'early stopQuery is not flagged');
+  });
+
+  test('G1: a budget refusal mid-loop flags budget and the stats still reach the scheduler before the error (G11)', async () => {
+    // reserve 1 = page 1 list, 2 = its message, 3 = page 2 list (refused)
+    const { statsEvents, thrown } = await viaScheduler(paged({ maxPages: 3, budgetReserves: 2, pages: [{ ids: ['p1a'], next: 't2' }, { ids: ['p2a'] }] }));
+    assert.equal(statsEvents.length, 1, 'source_stats yielded from finally is delivered to onSourceStats');
+    assert.deepEqual(statsEvents[0].list_truncated, { emails_read: 1, pages: 1, reason: 'budget' });
+    assert.ok(thrown instanceof JobSearchError && thrown.code === 'BUDGET_EXHAUSTED', 'the original error is rethrown after the stats');
+  });
+
+  test('G1: a non-200 list response flags list_error and the run still ends with stats', async () => {
+    const { stats } = await drain(paged({ maxPages: 3, listStatus: { 2: 500 }, pages: [{ ids: ['p1a'], next: 't2' }, { ids: ['p2a'] }] }));
+    assert.deepEqual(stats.list_truncated, { emails_read: 1, pages: 1, reason: 'list_error' });
+    assert.ok(stats.by_sender[FROM], 'discovery and the final stats still ran');
+  });
+
+  test('G10: a 401 on a list page and a 401 on a message both flag list_error and emit stats marked aborted', async () => {
+    const onList = await drain(paged({ maxPages: 3, listStatus: { 2: 401 }, pages: [{ ids: ['p1a'], next: 't2' }, { ids: ['p2a'] }] }));
+    assert.deepEqual(onList.stats.list_truncated, { emails_read: 1, pages: 1, reason: 'list_error' });
+    assert.equal(onList.stats.aborted, true);
+    const onGet = await drain(paged({ maxPages: 3, getStatus: { p1b: 401 }, pages: [{ ids: ['p1a', 'p1b', 'p1c'], next: 't2' }] }));
+    assert.deepEqual(onGet.stats.list_truncated, { emails_read: 1, pages: 1, reason: 'list_error' });
+    assert.equal(onGet.stats.aborted, true);
+    assert.ok(onGet.warnings.some((w) => w.code === 'AUTH_UNAVAILABLE'));
+  });
+
+  test('a clean run to the end carries no flag', async () => {
+    const { stats } = await drain(paged({ maxPages: 3, pages: [{ ids: ['p1a'] }] }));
+    assert.equal(stats.list_truncated, undefined);
+    assert.equal(stats.aborted, undefined);
+  });
+});

@@ -612,7 +612,9 @@ const GMAIL_COUNTERS = Object.freeze(['emails', 'ok', 'partial', 'parse_empty', 
  * Sum stats.gmail over the report's runs. Null when no run carries stats.gmail (gmail skipped, or an auth
  * failure stopped it before the end; the auth line covers that case).
  * @param {any[]} runs
- * @returns {{ bySender: Record<string, any>, unhandled: Record<string, number>, discovery: string|null, details: any|null }|null}
+ * `truncated` is the OR of every run's stats.gmail.list_truncated: emails read and pages summed, reasons listed
+ * (null when no run was truncated).
+ * @returns {{ bySender: Record<string, any>, unhandled: Record<string, number>, discovery: string|null, details: any|null, truncated: { emails_read: number, pages: number, reasons: string[] }|null }|null}
  */
 export function aggregateGmailStats(runs) {
   /** @type {Record<string, any>} */
@@ -622,10 +624,20 @@ export function aggregateGmailStats(runs) {
   let discovery = null;
   let details = null;
   let any = false;
+  /** @type {{ emails_read: number, pages: number, reasons: string[] }|null} */
+  let truncated = null;
   for (const r of runs ?? []) {
     const g = r && r.stats ? r.stats.gmail : null;
     if (!g || typeof g !== 'object') continue;
     any = true;
+    const lt = g.list_truncated;
+    if (lt && typeof lt === 'object') {
+      const t = truncated ?? (truncated = { emails_read: 0, pages: 0, reasons: [] });
+      t.emails_read += Number(lt.emails_read ?? 0) || 0;
+      t.pages += Number(lt.pages ?? 0) || 0;
+      const reason = String(lt.reason ?? 'unknown');
+      if (!t.reasons.includes(reason)) t.reasons.push(reason);
+    }
     for (const [addr, s] of Object.entries(g.by_sender ?? {})) {
       const t = bySender[addr] ?? (bySender[addr] = { parser: s.parser ?? null, parser_version: s.parser_version ?? null });
       for (const k of GMAIL_COUNTERS) t[k] = (t[k] ?? 0) + Number(s[k] ?? 0);
@@ -635,7 +647,7 @@ export function aggregateGmailStats(runs) {
     const d = r.stats.gmail_detail;
     if (d && typeof d === 'object') details = d;
   }
-  return any ? { bySender, unhandled, discovery, details } : null;
+  return any ? { bySender, unhandled, discovery, details, truncated } : null;
 }
 
 /**
@@ -661,9 +673,12 @@ export function linkedinThrottleLines(runs) {
  * @param {number} [minEmails]
  */
 export function gmailHealthLines(g, minEmails = 1) {
-  /** @type {{ broken: string[], soft: string[] }} */
-  const out = { broken: [], soft: [] };
+  /** @type {{ broken: string[], soft: string[], truncated: string[] }} */
+  const out = { broken: [], soft: [], truncated: [] };
   if (!g) return out;
+  // Headline: the list read stopped early, so alert emails in the window were never read. Its own list, so the
+  // [PARSER BROKEN] prefix (which keys on `broken`) is unaffected.
+  if (g.truncated) out.truncated.push(`GMAIL TRUNCATED: read ${g.truncated.emails_read} emails in ${g.truncated.pages} pages; older alert emails in the window were not read`);
   for (const [addr, s] of Object.entries(g.bySender).sort(([a], [b]) => a.localeCompare(b))) {
     if ((s.emails ?? 0) >= minEmails && ((s.parse_empty ?? 0) > 0 || (s.parse_error ?? 0) > 0)) {
       out.broken.push(`PARSER BROKEN: ${addr} ${s.emails} email${s.emails === 1 ? '' : 's'}, ${s.listings} listings (parse_empty ${s.parse_empty}, parse_error ${s.parse_error})`);
@@ -940,7 +955,9 @@ export function buildReportSubject(data, extra = {}) {
   else if (data.noScan) prefixes.push('[NO SCAN]');
   else if (data.worstStatus !== 'ok') prefixes.push(`[SCAN ${String(data.worstStatus).toUpperCase()}]`);
   // Gmail intake addendum B7: the hard case only (a registered sender parsed empty or threw).
-  if (gmailHealthLines(aggregateGmailStats(data.runs), /** @type {any} */ (data).parserBrokenMinEmails ?? 1).broken.length) prefixes.push('[PARSER BROKEN]');
+  const subjectGmailHealth = gmailHealthLines(aggregateGmailStats(data.runs), /** @type {any} */ (data).parserBrokenMinEmails ?? 1);
+  if (subjectGmailHealth.broken.length) prefixes.push('[PARSER BROKEN]');
+  if (subjectGmailHealth.truncated.length) prefixes.push('[GMAIL TRUNCATED]');
   // Target finder (plan 17.5): closed flags only.
   if (/** @type {any} */ (data).noTargetsRun) prefixes.push('[NO TARGETS RUN]');
   else if (/** @type {any} */ (data).targetsAttention) prefixes.push('[TARGETS PARTIAL]');
@@ -1280,6 +1297,7 @@ export function renderReportText(data, registry, googleAuthState, dashboardHealt
   const gmailAgg = aggregateGmailStats(data.runs);
   const gmailHealth = gmailHealthLines(gmailAgg, /** @type {any} */ (data).parserBrokenMinEmails ?? 1);
   if (gmailHealth.broken.length) lines.push(...gmailHealth.broken, '');
+  if (gmailHealth.truncated.length) lines.push(...gmailHealth.truncated, '');
   const liThrottle = linkedinThrottleLines(data.runs);
   if (liThrottle.length) lines.push(...liThrottle, '');
   if (googleAuthState !== undefined) {
@@ -1378,7 +1396,7 @@ export function renderReportHtml(data, registry, googleAuthState, dashboardHealt
   } else if (data.noScan) parts.push('<p><strong>NO SCAN</strong>: no scan run has completed since the last report, on a day one was expected.</p>');
   const gmailAgg = aggregateGmailStats(data.runs);
   const gmailHealth = gmailHealthLines(gmailAgg, /** @type {any} */ (data).parserBrokenMinEmails ?? 1);
-  for (const l of gmailHealth.broken) parts.push(`<p><strong>${esc(l)}</strong></p>`);
+  for (const l of [...gmailHealth.broken, ...gmailHealth.truncated]) parts.push(`<p><strong>${esc(l)}</strong></p>`);
   for (const l of linkedinThrottleLines(data.runs)) parts.push(`<p><strong>${esc(l)}</strong></p>`);
   if (googleAuthState !== undefined) parts.push(`<p>${esc(googleAuthLineText(googleAuthState))}</p>`);
   const dashboardLineHtml = dashboardHealthLineText(dashboardHealthState ?? null);
@@ -1453,6 +1471,7 @@ export function renderReportMarkdown(data, registry, googleAuthState, dashboardH
   const gmailAgg = aggregateGmailStats(data.runs);
   const gmailHealth = gmailHealthLines(gmailAgg, /** @type {any} */ (data).parserBrokenMinEmails ?? 1);
   if (gmailHealth.broken.length) lines.push(...gmailHealth.broken.map((l) => `**${l}**`), '');
+  if (gmailHealth.truncated.length) lines.push(...gmailHealth.truncated.map((l) => `**${l}**`), '');
   const liThrottleMd = linkedinThrottleLines(data.runs);
   if (liThrottleMd.length) lines.push(...liThrottleMd.map((l) => `**${l}**`), '');
   if (googleAuthState !== undefined) {

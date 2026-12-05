@@ -1732,7 +1732,8 @@ async function executeRun(p) {
           async onSourceStats(ev) {
             /** @type {any} */ (stats)[s.name] = ev.stats;
             // A Gmail pass that reached its end proves the read grant works.
-            if (s.name === 'gmail') {
+            // An aborted pass (401 or a thrown exit) also reports its stats, but it did not reach the end.
+            if (s.name === 'gmail' && !ev.stats?.aborted) {
               // ...unless the intake pass itself hit an auth refusal (401/403): that is Gmail read BROKEN, with the reason.
               const intakeOutcome = String(ev.stats?.mail_intake?.outcome ?? 'ok');
               const authFailed = /^auth_\d+$/.test(intakeOutcome) || /^list_http_(401|403)$/.test(intakeOutcome);

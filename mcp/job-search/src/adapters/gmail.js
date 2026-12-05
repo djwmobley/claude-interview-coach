@@ -198,118 +198,158 @@ export const gmail = defineAdapter({
 
     /** @type {string|null} */
     let pageToken = null;
-    for (let pageIndex = 1; pageIndex <= ctx.maxPages; pageIndex++) {
-      await ctx.reservePage();
-      const listUrl = new URL(GMAIL_MESSAGES_URL);
-      listUrl.searchParams.set('q', q);
-      listUrl.searchParams.set('maxResults', String(LIST_PAGE_SIZE));
-      if (pageToken) listUrl.searchParams.set('pageToken', pageToken);
-      const listRes = await ctx.fetchJson(listUrl.toString(), { headers: authHeader });
-      if (listRes.status === 401) {
-        yield { kind: 'warning', code: 'AUTH_UNAVAILABLE', message: 'gmail: 401 on messages.list; stopping the source for this run' };
-        return;
-      }
-      if (listRes.status !== 200 || !listRes.json) {
-        yield { kind: 'warning', code: 'BAD_RESPONSE', message: `gmail: messages.list HTTP ${listRes.status}`, query: q };
-        yield { kind: 'batch', query: q, pageIndex, parsed: 0, status: listRes.status };
-        break;
-      }
-      const listJson = /** @type {any} */ (listRes.json);
-      const ids = Array.isArray(listJson.messages) ? listJson.messages.map((/** @type {any} */ m) => String(m.id)) : [];
-      let parsed = 0;
-      let stop = false;
-      for (const id of ids) {
-        if (seenIds.has(id)) continue;
-        seenIds.add(id);
+    // Truncation bookkeeping (no alert email is skipped without notice). `exitReason` is set by every early
+    // exit of the page loop; `emailsRead` counts messages fetched (HTTP 200), `pagesRead` list pages read.
+    /** @type {'page_cap'|'budget'|'list_error'|null} */
+    let exitReason = null;
+    let emailsRead = 0;
+    let pagesRead = 0;
+    let lastPageIndex = 0;
+    let loopFinished = false;
+    const flagTruncated = () => {
+      if (exitReason) stats.list_truncated = { emails_read: emailsRead, pages: pagesRead, reason: exitReason };
+    };
+    try {
+      for (let pageIndex = 1; pageIndex <= ctx.maxPages; pageIndex++) {
+        lastPageIndex = pageIndex;
         await ctx.reservePage();
-        const getUrl = `${GMAIL_MESSAGES_URL}/${id}?format=full`;
-        const getRes = await ctx.fetchJson(getUrl, { headers: authHeader });
-        if (getRes.status === 401) {
-          yield { kind: 'warning', code: 'AUTH_UNAVAILABLE', message: 'gmail: 401 on messages.get; stopping the source for this run' };
+        const listUrl = new URL(GMAIL_MESSAGES_URL);
+        listUrl.searchParams.set('q', q);
+        listUrl.searchParams.set('maxResults', String(LIST_PAGE_SIZE));
+        if (pageToken) listUrl.searchParams.set('pageToken', pageToken);
+        const listRes = await ctx.fetchJson(listUrl.toString(), { headers: authHeader });
+        if (listRes.status === 401) {
+          exitReason = 'list_error';
+          stats.aborted = true;
+          yield { kind: 'warning', code: 'AUTH_UNAVAILABLE', message: 'gmail: 401 on messages.list; stopping the source for this run' };
           return;
         }
-        // Per-message classification (Gmail intake addendum, total; first match wins).
-        if (getRes.status !== 200 || !getRes.json) {
-          stats.messages.fetch_error++;
-          yield { kind: 'warning', code: 'BAD_RESPONSE', message: `gmail message ${id}: messages.get HTTP ${getRes.status}`, query: q };
-          continue;
+        if (listRes.status !== 200 || !listRes.json) {
+          exitReason = 'list_error';
+          yield { kind: 'warning', code: 'BAD_RESPONSE', message: `gmail: messages.list HTTP ${listRes.status}`, query: q };
+          yield { kind: 'batch', query: q, pageIndex, parsed: 0, status: listRes.status };
+          break;
         }
-        const msg = /** @type {any} */ (getRes.json);
-        const fromHeader = headerValue(msg.payload, 'From');
-        const address = extractSenderAddress(fromHeader);
-        const senderCfg = address ? senderMap.get(address) : null;
-        if (!senderCfg) {
-          stats.messages.unhandled_sender++;
-          const key = address ?? '(unparseable)';
-          stats.unhandled_senders[key] = (stats.unhandled_senders[key] ?? 0) + 1;
-          yield { kind: 'warning', code: 'UNKNOWN_SENDER', message: `gmail message ${id}: From "${fromHeader ?? ''}" is not a configured sender`, query: q };
-          continue;
-        }
-        registeredIds.add(id);
-        const b = bucket(senderCfg.address, senderCfg);
-        b.emails++;
-        /** @type {{ text: string|null, html: string|null }} */
-        const parts = { text: null, html: null };
-        collectBodyParts(msg.payload, parts);
-        if (!parts.text && !parts.html) {
-          b.no_body++;
-          yield { kind: 'warning', code: 'NO_BODY_PART', message: `gmail message ${id} (${senderCfg.address}): no text/plain or text/html part`, query: q };
-          continue;
-        }
-        const wantsHtml = PARSER_INPUT[senderCfg.parser] === 'html';
-        const body = wantsHtml ? (parts.html ?? '') : (parts.text ?? (parts.html ? htmlToText(parts.html) : ''));
-        const msgDate = internalDateOf(msg);
-        /** @type {import('./gmail-parsers.js').ParseResult} */
-        let parsedMsg;
-        try {
-          parsedMsg = PARSER_SPECS[senderCfg.parser].analyze(body, msgDate, { html: parts.html, sender: senderCfg });
-          if (!parsedMsg || !Array.isArray(parsedMsg.listings)) throw new Error('parser returned no listings array');
-        } catch (err) {
-          b.parse_error++;
-          yield { kind: 'warning', code: 'PARSE_ERROR', message: `gmail message ${id} (${senderCfg.address}): parser threw: ${errFields(err).err_message}`, query: q };
-          continue;
-        }
-        const listingsForMsg = parsedMsg.listings;
-        b.markers += parsedMsg.markers;
-        b.incomplete += parsedMsg.incomplete;
-        b.listings += listingsForMsg.length;
-        for (const [k, n] of Object.entries(parsedMsg.dropped ?? {})) b.dropped[k] = (b.dropped[k] ?? 0) + n;
-        const outcome = classifyMessageOutcome({ listings: listingsForMsg.length, markers: parsedMsg.markers, incomplete: parsedMsg.incomplete });
-        b[outcome]++;
-        if (outcome === 'parse_error') {
-          yield { kind: 'warning', code: 'PARSE_ERROR', message: `gmail message ${id} (${senderCfg.address}): unclassified parse result`, query: q };
-          continue;
-        }
-        if (outcome === 'no_job_markers') continue;
-        if (outcome === 'parse_empty') {
-          yield { kind: 'warning', code: 'PARSE_EMPTY', message: `gmail message ${id} (${senderCfg.address}): parser found zero listings in ${parsedMsg.markers} job marker${parsedMsg.markers === 1 ? '' : 's'}`, query: q };
-          continue;
-        }
-        if (outcome === 'partial') {
-          yield { kind: 'warning', code: 'PARSE_PARTIAL', message: `gmail message ${id} (${senderCfg.address}): ${listingsForMsg.length} listings from ${parsedMsg.markers} job markers (${parsedMsg.incomplete} incomplete)`, query: q };
-        }
-        let matched = 0;
-        for (const l of listingsForMsg) {
-          const keep = keepTitle(l.title, profile);
-          if (!keep) continue;
-          if (keep === 'classifier') b.matched_by_classifier++;
-          matched++;
-          b.matched++;
-          parsed++;
-          const d = yield { kind: 'listing', query: q, pageIndex, listing: l };
-          if (d && d.stopQuery) {
-            stop = true;
-            break;
+        pagesRead++;
+        const listJson = /** @type {any} */ (listRes.json);
+        const ids = Array.isArray(listJson.messages) ? listJson.messages.map((/** @type {any} */ m) => String(m.id)) : [];
+        let parsed = 0;
+        let stop = false;
+        for (const id of ids) {
+          if (seenIds.has(id)) continue;
+          seenIds.add(id);
+          await ctx.reservePage();
+          const getUrl = `${GMAIL_MESSAGES_URL}/${id}?format=full`;
+          const getRes = await ctx.fetchJson(getUrl, { headers: authHeader });
+          if (getRes.status === 401) {
+            exitReason = 'list_error';
+            stats.aborted = true;
+            yield { kind: 'warning', code: 'AUTH_UNAVAILABLE', message: 'gmail: 401 on messages.get; stopping the source for this run' };
+            return;
           }
+          // Per-message classification (Gmail intake addendum, total; first match wins).
+          if (getRes.status !== 200 || !getRes.json) {
+            stats.messages.fetch_error++;
+            yield { kind: 'warning', code: 'BAD_RESPONSE', message: `gmail message ${id}: messages.get HTTP ${getRes.status}`, query: q };
+            continue;
+          }
+          emailsRead++;
+          const msg = /** @type {any} */ (getRes.json);
+          const fromHeader = headerValue(msg.payload, 'From');
+          const address = extractSenderAddress(fromHeader);
+          const senderCfg = address ? senderMap.get(address) : null;
+          if (!senderCfg) {
+            stats.messages.unhandled_sender++;
+            const key = address ?? '(unparseable)';
+            stats.unhandled_senders[key] = (stats.unhandled_senders[key] ?? 0) + 1;
+            yield { kind: 'warning', code: 'UNKNOWN_SENDER', message: `gmail message ${id}: From "${fromHeader ?? ''}" is not a configured sender`, query: q };
+            continue;
+          }
+          registeredIds.add(id);
+          const b = bucket(senderCfg.address, senderCfg);
+          b.emails++;
+          /** @type {{ text: string|null, html: string|null }} */
+          const parts = { text: null, html: null };
+          collectBodyParts(msg.payload, parts);
+          if (!parts.text && !parts.html) {
+            b.no_body++;
+            yield { kind: 'warning', code: 'NO_BODY_PART', message: `gmail message ${id} (${senderCfg.address}): no text/plain or text/html part`, query: q };
+            continue;
+          }
+          const wantsHtml = PARSER_INPUT[senderCfg.parser] === 'html';
+          const body = wantsHtml ? (parts.html ?? '') : (parts.text ?? (parts.html ? htmlToText(parts.html) : ''));
+          const msgDate = internalDateOf(msg);
+          /** @type {import('./gmail-parsers.js').ParseResult} */
+          let parsedMsg;
+          try {
+            parsedMsg = PARSER_SPECS[senderCfg.parser].analyze(body, msgDate, { html: parts.html, sender: senderCfg });
+            if (!parsedMsg || !Array.isArray(parsedMsg.listings)) throw new Error('parser returned no listings array');
+          } catch (err) {
+            b.parse_error++;
+            yield { kind: 'warning', code: 'PARSE_ERROR', message: `gmail message ${id} (${senderCfg.address}): parser threw: ${errFields(err).err_message}`, query: q };
+            continue;
+          }
+          const listingsForMsg = parsedMsg.listings;
+          b.markers += parsedMsg.markers;
+          b.incomplete += parsedMsg.incomplete;
+          b.listings += listingsForMsg.length;
+          for (const [k, n] of Object.entries(parsedMsg.dropped ?? {})) b.dropped[k] = (b.dropped[k] ?? 0) + n;
+          const outcome = classifyMessageOutcome({ listings: listingsForMsg.length, duplicates: parsedMsg.dropped?.duplicate ?? 0, markers: parsedMsg.markers, incomplete: parsedMsg.incomplete });
+          b[outcome]++;
+          if (outcome === 'parse_error') {
+            yield { kind: 'warning', code: 'PARSE_ERROR', message: `gmail message ${id} (${senderCfg.address}): unclassified parse result`, query: q };
+            continue;
+          }
+          if (outcome === 'no_job_markers') continue;
+          if (outcome === 'parse_empty') {
+            yield { kind: 'warning', code: 'PARSE_EMPTY', message: `gmail message ${id} (${senderCfg.address}): parser found zero listings in ${parsedMsg.markers} job marker${parsedMsg.markers === 1 ? '' : 's'}`, query: q };
+            continue;
+          }
+          if (outcome === 'partial') {
+            yield { kind: 'warning', code: 'PARSE_PARTIAL', message: `gmail message ${id} (${senderCfg.address}): ${listingsForMsg.length} listings from ${parsedMsg.markers} job markers (${parsedMsg.incomplete} incomplete)`, query: q };
+          }
+          let matched = 0;
+          for (const l of listingsForMsg) {
+            const keep = keepTitle(l.title, profile);
+            if (!keep) continue;
+            if (keep === 'classifier') b.matched_by_classifier++;
+            matched++;
+            b.matched++;
+            parsed++;
+            const d = yield { kind: 'listing', query: q, pageIndex, listing: l };
+            if (d && d.stopQuery) {
+              stop = true;
+              break;
+            }
+          }
+          ctx.log({ evt: 'gmail_message', sender: senderCfg.address, parsed: listingsForMsg.length, matched });
+          if (stop) break;
         }
-        ctx.log({ evt: 'gmail_message', sender: senderCfg.address, parsed: listingsForMsg.length, matched });
-        if (stop) break;
+        ctx.log({ evt: 'gmail_page', page_index: pageIndex, messages: ids.length, matched: parsed });
+        const d = yield { kind: 'batch', query: q, pageIndex, parsed, status: listRes.status };
+        pageToken = typeof listJson.nextPageToken === 'string' ? listJson.nextPageToken : null;
+        if (stop || (d && d.stopQuery) || !pageToken) break;
       }
-      ctx.log({ evt: 'gmail_page', page_index: pageIndex, messages: ids.length, matched: parsed });
-      const d = yield { kind: 'batch', query: q, pageIndex, parsed, status: listRes.status };
-      pageToken = typeof listJson.nextPageToken === 'string' ? listJson.nextPageToken : null;
-      if (stop || (d && d.stopQuery) || !pageToken) break;
+      loopFinished = true;
+    } catch (err) {
+      // A thrown exit (BUDGET_EXHAUSTED from reservePage, anything else) is flagged and rethrown; a
+      // cancellation is not a truncation and is left alone.
+      if (/** @type {any} */ (err)?.code !== 'CANCELLED') exitReason = /** @type {any} */ (err)?.code === 'BUDGET_EXHAUSTED' ? 'budget' : 'list_error';
+      if (exitReason) stats.aborted = true;
+      throw err;
+    } finally {
+      // Every early exit (401 return, thrown error) still reports what was read: the scheduler receives this
+      // source_stats event, then the generator resumes and returns or rethrows. A normal finish (or a
+      // scheduler gen.return() at a yield point, exitReason null) falls through to the end-of-search emit below.
+      if (!loopFinished && exitReason) {
+        flagTruncated();
+        yield { kind: 'source_stats', stats };
+      }
     }
+    // Page cap: the page index reached ctx.maxPages with a nextPageToken still pending, however the loop was
+    // left (including the scheduler's stopQuery on that very page). An earlier stopQuery is not a truncation.
+    if (!exitReason && pageToken && lastPageIndex === ctx.maxPages) exitReason = 'page_cap';
+    flagTruncated();
 
     // Unhandled-sender discovery (Gmail intake addendum G2, B8): metadata only, nothing parsed or stored.
     stats.discovery = await runDiscovery({
@@ -365,15 +405,18 @@ export function keepTitle(title, profile) {
 /**
  * Per-message outcome after a parse (Gmail intake addendum, rows 6-9 of the per-message table; rows 1-5
  * are decided before the parse). Total: anything not shaped like counts is parse_error.
- * @param {{ listings: number, markers: number, incomplete: number }} c
+ * `duplicates` (default 0) counts markers that repeat a job the parser already listed in the same email;
+ * they are accounted for, so listings + duplicates is compared with the marker count.
+ * @param {{ listings: number, markers: number, incomplete: number, duplicates?: number }} c
  * @returns {'no_job_markers'|'parse_empty'|'partial'|'ok'|'parse_error'}
  */
 export function classifyMessageOutcome(c) {
   const ok = (/** @type {unknown} */ n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
-  if (!ok(c.listings) || !ok(c.markers) || !ok(c.incomplete)) return 'parse_error';
+  const duplicates = c.duplicates === undefined ? 0 : c.duplicates;
+  if (!ok(c.listings) || !ok(c.markers) || !ok(c.incomplete) || !ok(duplicates)) return 'parse_error';
   if (c.listings === 0 && c.markers === 0) return 'no_job_markers';
   if (c.listings === 0) return 'parse_empty';
-  if (c.incomplete > 0 || c.listings < c.markers) return 'partial';
+  if (c.incomplete > 0 || c.listings + duplicates < c.markers) return 'partial';
   return 'ok';
 }
 
