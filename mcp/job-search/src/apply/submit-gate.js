@@ -18,8 +18,10 @@
 import { classifyStep, verifyResumeCards, isSubmitMarked, normalizeName } from './assisted/guard.js';
 import { WORKDAY_RULES } from './assisted/profiles/workday.js';
 
-/** ATS types that can ever submit unattended. LinkedIn and Indeed are never here (unchanged behavior). */
-export const UNATTENDED_ATS = Object.freeze(['greenhouse', 'lever', 'smartrecruiters', 'icims', 'dayforce', 'workday', 'company_site']);
+/** ATS types that can ever submit unattended. Indeed is never here; LinkedIn Easy Apply (morning run only) is. */
+export const UNATTENDED_ATS = Object.freeze(['greenhouse', 'lever', 'smartrecruiters', 'icims', 'dayforce', 'workday', 'company_site',
+  'linkedin',
+]);
 
 /** ATS types the morning driver may fill but whose Submit is never clicked by any scripted step (Damian submits). */
 export const NEVER_SUBMIT_ATS = Object.freeze(['company_site']);

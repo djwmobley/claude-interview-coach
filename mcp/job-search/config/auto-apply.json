@@ -39,7 +39,8 @@
       "smartrecruiters": true,
       "icims": true,
       "dayforce": true,
-      "workday": true
+      "workday": true,
+      "linkedin": true
     },
     "dailySubmitCap": 15
   },

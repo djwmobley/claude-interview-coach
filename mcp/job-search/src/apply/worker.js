@@ -542,6 +542,8 @@ export async function runApplyWorker(applicationId, deps = {}) {
           client, app, config, env, outputRoot, lookup: deps.lookup, log,
           easyApply: {
             ...easyApplyDeps,
+            loadFreshConfig: easyApplyDeps.loadFreshConfig ?? loadFreshConfig,
+            clickTimeExclusionCheck: easyApplyDeps.clickTimeExclusionCheck ?? runClickTimeExclusion,
             runner: easyApplyDeps.runner ?? createEasyApplyRunner({
               env, logDir: env.JOBSEARCH_LOG_DIR, repoRoot: repoRoot(), spawn: nodeSpawn,
               timeoutMs: Math.max(60000, (easyApplyConfig(config).runTimeoutMinutes - 2) * 60000),

@@ -28,9 +28,9 @@
  * file, so no later reconcile can close it.
  */
 import { breakerStatus, tripBreaker, lastAttemptAt, hasEasyApplyInFlight, reserveEasyApplyAttempt, refundEasyApplyAttempt, issueLease, getLease, closeLease, demoteAbandonedTabs } from '../core/easy-apply-state.js';
-import { recordApplicationEvent, recordSubmitRequestSent, hasSubmitRequestSentEver, submitUnconfirmedQuestion } from '../core/applications.js';
+import { recordApplicationEvent, recordSubmitRequestSent, hasSubmitRequestSentEver, submitMarkersToday, submitUnconfirmedQuestion } from '../core/applications.js';
 import { normalizeName } from './assisted/guard.js';
-import { SUBMIT_ERROR_KIND } from './submit-gate.js';
+import { SUBMIT_ERROR_KIND, classifyPreSubmit, unattendedSubmitConfig } from './submit-gate.js';
 import { buildRegistry, guardUrl } from '../core/urlguard.js';
 import { checkStartGate, EASY_APPLY_DEFAULTS } from './easy-apply-policy.js';
 import { createEasyApplyDriver } from './easy-apply-driver.js';
@@ -49,6 +49,8 @@ import { LINKEDIN_PROFILE } from './assisted/profiles/linkedin.js';
  * @property {{ source?: string, dailyPages: number, dailyDetails: number }} [linkedinCaps]
  * @property {(ms: number) => Promise<void>} [sleep]
  * @property {{ pollMs?: number, maxPolls?: number, settleMs?: number }} [submitTiming] post-click confirmation cadence (test seam)
+ * @property {() => any} [loadFreshConfig] the config read AT CLICK TIME for the unattended-submit kill switch and cap
+ * @property {(client: import('pg').ClientBase, app: any) => Promise<{ branch: string, reason?: string }>} [clickTimeExclusionCheck] the click-time exclusion verdict
  */
 
 /**
@@ -108,7 +110,7 @@ const SUBMIT_SETTLE_MS = 3000;
  * Applied badge, after a settle. Before the click it re-reads the page: step 'review', no alert, exactly
  * one "Submit application" button. The permanent submit marker is written before the click, so a click is
  * never repeated for one application. Every other result parks needs_human; nothing is retried.
- * @param {{ client: import('pg').ClientBase, app: any, driver: any, targetId: string, cfg: any, now: () => Date, sleep: (ms: number) => Promise<void>, log: (f: any) => void, timing?: { pollMs?: number, maxPolls?: number, settleMs?: number }, park: (kind: string, label: string, extra?: Record<string, unknown>) => any }} p
+ * @param {{ client: import('pg').ClientBase, app: any, driver: any, targetId: string, cfg: any, now: () => Date, sleep: (ms: number) => Promise<void>, log: (f: any) => void, timing?: { pollMs?: number, maxPolls?: number, settleMs?: number }, loadFreshConfig?: () => any, exclusionCheck?: (client: import('pg').ClientBase, app: any) => Promise<{ branch: string, reason?: string }>, park: (kind: string, label: string, extra?: Record<string, unknown>) => any }} p
  * @returns {Promise<{ outcome: 'submitted', confirmationRef: null } | { outcome: 'needs_human', pendingQuestion: any, keepTab: boolean }>}
  */
 async function submitAtReview(p) {
@@ -126,6 +128,39 @@ async function submitAtReview(p) {
     if (snap.step?.kind !== 'review' || (Array.isArray(snap.alerts) && snap.alerts.length > 0) || submits.length !== 1) {
       log({ evt: 'easy_apply_submit_not_ready', application_id: app.id, step: snap.step?.kind ?? null, submit_controls: submits.length });
       return { ...p.park('easy_apply_stopped', `The Review screen did not match the expected shape right before Submit (step ${String(snap.step?.kind)}). Nothing was submitted. Retry, or apply by hand.`), keepTab: false };
+    }
+    // The same kill switch, ATS switch, exclusion and daily cap every unattended submit honors, read fresh
+    // right before the marker and the click. Any park result parks without clicking and without a marker.
+    /** @type {any} */
+    let usc = null;
+    try {
+      usc = unattendedSubmitConfig(p.loadFreshConfig ? p.loadFreshConfig() : null);
+    } catch {
+      usc = null;
+    }
+    /** @type {{ branch: string, reason?: string }} */
+    let exclusion;
+    try {
+      exclusion = p.exclusionCheck ? await p.exclusionCheck(client, app) : { branch: 'check_failed', reason: 'no click-time exclusion check supplied' };
+    } catch (err) {
+      exclusion = { branch: 'check_failed', reason: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) };
+    }
+    const verdict = classifyPreSubmit(!usc ? null : {
+      ats: 'linkedin',
+      // LinkedIn is not in the global atsAllow list on purpose (it is not a form-submit ATS); its own switch is ats.linkedin.
+      config: { ...usc, atsAllow: [...usc.atsAllow, 'linkedin'] },
+      markerEver: await hasSubmitRequestSentEver(client, app.id),
+      exclusion,
+      // Easy Apply uses LinkedIn's stored resume and the model session's verified finish and Review-shape check above.
+      resume: { expected: 'linkedin_stored', actual: 'linkedin_stored' },
+      resumeContent: { ok: true },
+      review: { ok: true },
+      audit: { ok: true, problems: [] },
+      count: { used: await submitMarkersToday(client, p.now()), cap: usc.dailySubmitCap },
+    });
+    if (verdict.action === 'park') {
+      log({ evt: 'submit_gate_park', application_id: app.id, ats: 'linkedin_easy', reason: verdict.reason, soft: verdict.soft, detail: verdict.detail ? verdict.detail.slice(0, 300) : null });
+      return { ...p.park('easy_apply_stopped', `${verdict.label} Nothing was submitted.${verdict.detail ? ` (${verdict.detail.slice(0, 200)})` : ''}`), keepTab: false };
     }
     // The permanent marker commits before the click: a crash after this line never leads to a second click.
     await recordSubmitRequestSent(client, app.id);
@@ -267,7 +302,7 @@ export async function runAssistedEasyApply(p) {
     if (row.stop_reason === 'finished' && fr.ok === true && morning) {
       // The scripted Submit. Its parks keep the tab only when a click may have happened (evidence).
       const make = ea.createDriver ?? ((c, t) => createEasyApplyDriver({ cdp: c, targetId: t }));
-      const sub = await submitAtReview({ client, app, driver: make(cdp, targetId), targetId, cfg, now, sleep, log, timing: ea.submitTiming, park });
+      const sub = await submitAtReview({ client, app, driver: make(cdp, targetId), targetId, cfg, now, sleep, log, timing: ea.submitTiming, loadFreshConfig: ea.loadFreshConfig, exclusionCheck: ea.clickTimeExclusionCheck, park });
       if (sub.outcome === 'submitted') return sub;
       keepTab = sub.keepTab;
       return { outcome: sub.outcome, pendingQuestion: sub.pendingQuestion };

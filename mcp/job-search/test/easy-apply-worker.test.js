@@ -127,6 +127,7 @@ function harness(o = {}) {
         linkedinCaps: { source: 'zz-easyworker-linkedin', dailyPages: 1000, dailyDetails: 1000 }, sleep: async () => {},
         ...(extra.easyApply ?? {}),
       },
+      clickTimeExclusionCheck: async () => ({ branch: 'eligible' }),
       ...extra.top,
     }),
   };
@@ -243,6 +244,29 @@ describe('assisted Easy Apply: morning trigger clicks Submit itself (owner decis
     assert.equal(r.status, 'needs_human');
     assert.equal((await getApplication(c, id)).pending_question.kind, 'submit_unconfirmed');
     assert.ok((await listApplicationEvents(c, id)).some((e) => e.note === 'submit_request_sent'));
+  });
+  test('unattended-submit kill switch off -> parked, no click, no marker', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, onRun: FINISHED() });
+    const off = () => { const cfg = loadConfig({ fresh: true }); return { ...cfg, autoApply: { ...cfg.autoApply, unattendedSubmit: { ...cfg.autoApply.unattendedSubmit, enabled: false } } }; };
+    const r = await runApplyWorker(id, h.deps({ easyApply: MORNING, top: { loadFreshConfig: off } }));
+    assert.equal(r.status, 'needs_human');
+    assert.equal((await getApplication(c, id)).state, 'needs_human');
+    assert.ok(!h.calls.some((x) => x[0] === 'submitReview'));
+    assert.ok(!(await listApplicationEvents(c, id)).some((e) => e.note === 'submit_request_sent'));
+  });
+  test('daily submit cap exhausted -> parked, no click, no marker', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, onRun: FINISHED() });
+    const cap0 = () => { const cfg = loadConfig({ fresh: true }); return { ...cfg, autoApply: { ...cfg.autoApply, unattendedSubmit: { ...cfg.autoApply.unattendedSubmit, dailySubmitCap: 1 } } }; };
+    // Fill the cap with another application's marker today.
+    const other = await seedApproved();
+    await c.query(`INSERT INTO ic_job_submit_markers (application_id, ats_type, day) SELECT id, ats_type, (now() AT TIME ZONE 'UTC')::date FROM ic_job_applications WHERE id = $1`, [other]);
+    const r = await runApplyWorker(id, h.deps({ easyApply: { ...MORNING, now: () => new Date() }, top: { loadFreshConfig: cap0 } }));
+    assert.equal(r.status, 'needs_human');
+    assert.ok(!h.calls.some((x) => x[0] === 'submitReview'));
+    assert.ok(!(await listApplicationEvents(c, id)).some((e) => e.note === 'submit_request_sent'));
+    await c.query('DELETE FROM ic_job_submit_markers WHERE application_id = $1', [other]);
   });
   test('uncertain_last_step never submits for the morning trigger and never reaches awaiting_submit', async () => {
     const id = await seedApproved();

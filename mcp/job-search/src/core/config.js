@@ -542,7 +542,7 @@ export const autoApplySchema = z.object({
   // Unattended submit (spec item 6, v2 C1): read FRESH from disk at click time by
   // src/apply/submit-gate.js. `enabled: false` is the kill switch for every ATS at once; `ats` turns each
   // ATS on individually (a missing key is off); dailySubmitCap counts submit markers (clicks), not
-  // approvals. LinkedIn and Indeed are never listed: they never submit unattended. The default is OFF, so
+  // approvals. Indeed is never listed; LinkedIn Easy Apply is listed for the morning run's scripted Submit only. The default is OFF, so
   // a config file without this block never submits unattended.
   unattendedSubmit: z.object({
     enabled: z.boolean().default(false),
@@ -553,6 +553,7 @@ export const autoApplySchema = z.object({
       icims: z.boolean().default(false),
       dayforce: z.boolean().default(false),
       workday: z.boolean().default(false),
+      linkedin: z.boolean().default(false),
     }).strict().default({}),
     dailySubmitCap: z.number().int().min(1).max(25).default(5),
   }).strict().default({}),
