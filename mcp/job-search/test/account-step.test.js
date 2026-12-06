@@ -154,7 +154,7 @@ describe('accountStep: profile form', () => {
   const PROFILE = (/** @type {any} */ o = {}) => snapOf({
     text: 'First name Last name Phone number I have read and agree to the Consent and Privacy Policy',
     headings: ['Almost there'], controls: [{ text: 'Create account' }, { text: 'Continue with Google' }],
-    fields: [fld({ name: 'firstName', id: 'fn', label: 'First name' }), fld({ name: 'lastName', id: 'ln', label: 'Last name' }), fld({ type: 'tel', name: 'phoneNumber', id: 'ph', label: 'Phone number', required: false }), fld({ type: 'checkbox', name: 'consent', id: 'cb', label: 'Consent and Privacy Policy' })],
+    fields: [fld({ name: 'firstName', id: 'fn', label: 'First name' }), fld({ name: 'lastName', id: 'ln', label: 'Last name' }), fld({ type: 'tel', name: 'phoneNumber', id: 'ph', label: 'Phone number', required: false }), fld({ type: 'checkbox', name: 'consent', id: 'cb', label: 'By checking this box, I have read and agree to the Consent and Privacy Policy*' })],
     ...o,
   });
   test('fills name and phone, ticks the one consent box, clicks Create account once, then continues', async () => {
@@ -221,6 +221,23 @@ describe('accountStep: profile form', () => {
   });
   test('defect 1: terms, privacy and policy boxes are ticked', async () => {
     for (const label of ['I accept the terms of use', 'I agree to the Terms and Conditions', 'I have read the privacy notice', 'I agree to the Acme policy']) {
+      const box = fld({ type: 'checkbox', name: 'c', id: 'cb', label });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' }, label);
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1, label);
+    }
+  });
+  test('consent needs an agreement verb governing a document word; marketing wording that names a policy parks', async () => {
+    const parks = ['Privacy: send me job matches', 'Yes, share my details with employers (see Privacy Policy)', 'Keep me posted on the Terms of new roles',
+      'I agree to receive emails about job opportunities', 'I consent to be contacted about other roles', 'I agree to receive communications from Acme', 'Opt in to job recommendations: I accept'];
+    for (const label of parks) {
+      const box = fld({ type: 'checkbox', name: 'm', id: 'm1', label, required: false });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      await run(s, makeCtx());
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0, label);
+    }
+    const ticks = ['By checking this box, I have read and agree to the Consent and Privacy Policy*', 'I accept the Terms of Use', 'I acknowledge the Privacy Policy'];
+    for (const label of ticks) {
       const box = fld({ type: 'checkbox', name: 'c', id: 'cb', label });
       const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
       assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' }, label);

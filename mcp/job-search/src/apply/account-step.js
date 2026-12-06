@@ -61,10 +61,11 @@ const fieldTextOf = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => Str
  * @param {any} f
  */
 const checkboxTextOf = (f) => fieldTextOf(f).normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim();
-// CONSENT_BOX_RE (the only pattern that ticks) needs a named terms, privacy or policy document. MARKETING_BOX_RE wins over it.
-// Both run on checkboxTextOf (NFKC, whitespace collapsed, lowercased). Any other agree or consent wording parks.
-const CONSENT_BOX_RE = /\b(?:terms(?: of (?:use|service))?|terms and conditions|privacy|policy)\b/i;
-const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news/i;
+// CONSENT_BOX_RE (the only pattern that ticks) needs an agreement verb that governs a terms, privacy or policy document
+// in the same clause (no . ; : ! ? , or bracket between them, at most 80 characters apart). MARKETING_BOX_RE wins over it.
+// Both run on checkboxTextOf (NFKC, whitespace collapsed, lowercased). Anything else parks as account_profile_incomplete.
+const CONSENT_BOX_RE = /\b(?:agree|accept|acknowledge|have read|read and understood)\b[^.;:!?,()[\]]{0,80}?\b(?:terms(?: of (?:use|service))?|terms and conditions|privacy|policy)\b/i;
+const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news|\bsend\b|\bshare\b|\bsharing\b|posted|\bmatch|keep me|stay in touch|hear from|\bjobs? (?:alerts?|matches)\b/i;
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
