@@ -245,6 +245,12 @@ describe('accountStep: profile form', () => {
       assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1, label);
     }
   });
+  test('a consent box whose scope runs on past the document parks', async () => {
+    const box = fld({ type: 'checkbox', name: 'c', id: 'cb', label: 'I agree to the terms and privacy policy for making my resume searchable by employers', required: false });
+    const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    await run(s, makeCtx());
+    assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0);
+  });
   test('talent-pool and notification opt-ins that also say agree are left unticked', async () => {
     const labels = ['I accept the terms and would like to be notified of similar roles', 'I agree to be added to the talent community per the privacy policy',
       'I agree to the privacy policy and to be considered for future openings'];
@@ -645,5 +651,88 @@ describe('accountStep: password safety (A11, B9)', () => {
     assert.equal(reason(r), 'account_code_not_found');
     assert.equal(r.pendingQuestion.username, undefined);
     assert.equal(JSON.stringify(r).includes(EMAIL), false);
+  });
+});
+
+describe('accountStep: first read of a page still rendering', () => {
+  const HYDRATING = () => snapOf({ passwordCount: 0, controls: [{ text: 'Sign in' }], headings: ['Welcome, come on in!'] });
+  /** A scripted page whose accountFormState() returns the given snapshots in turn, then the last one for good. @param {any[]} snaps */
+  const rendering = (snaps) => {
+    const s = site({ login: { snap: snaps[0], on: { 'sign in': 'app' } }, app: { snap: APP() } }, 'login');
+    let n = 0;
+    s.cap.accountFormState = async () => (s.now() === 'login' ? snaps[Math.min(n++, snaps.length - 1)] : APP());
+    return s;
+  };
+  test('a sign-in form unclear on the first read, whole on the second, is signed in with the stored credential', async () => {
+    const s = rendering([HYDRATING(), SIGN_IN()]);
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    const r = await run(s, c);
+    assert.deepEqual(r, { outcome: 'continue' });
+    assert.ok(s.fills.some((f) => f.value === STORED_PW));
+    assert.ok(c.sleeps.length >= 1);
+  });
+  test('a form that stays unclear parks account_form_unclear after the re-reads, with nothing filled', async () => {
+    const s = rendering([HYDRATING()]);
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_form_unclear');
+    assert.equal(s.fills.filter((f) => f.value !== '').length, 0);
+    assert.equal(s.clicks.length, 0);
+  });
+});
+
+describe('accountStep: park evidence', () => {
+  const evOf = (/** @type {any} */ r) => r.pendingQuestion.evidence;
+  test('a park carries an evidence object with shapes only, and no value, password or query string', async () => {
+    const FIELD_VALUE = 'typed-secret-value-9';
+    const snap = snapOf({ passwordCount: 1, controls: [{ text: 'Sign in' }, { text: 'x'.repeat(80) }], fields: [emailField({ value: FIELD_VALUE, label: 'L'.repeat(100) })] });
+    const s = site({ login: { url: `https://${HOST}/login/step?token=SECRETTOKEN&e=${EMAIL}`, snap, error: true } }, 'login');
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_sign_in_rejected');
+    const ev = evOf(r);
+    assert.equal(ev.step, 'park');
+    assert.equal(ev.reason, 'account_sign_in_rejected');
+    assert.equal(ev.source, 'login_wall');
+    assert.equal(ev.host, HOST);
+    assert.equal(ev.path, '/login/step');
+    assert.equal(ev.formCount, 1);
+    assert.equal(ev.passwordCount, 1);
+    assert.equal(ev.fields[0].type, 'email');
+    assert.equal(ev.fields[0].label.length, 60);
+    assert.equal(ev.controls.every((/** @type {string} */ t) => t.length <= 40), true);
+    assert.ok(ev.attempt >= 1);
+    for (const h of [JSON.stringify(ev), JSON.stringify(c.logs)]) {
+      for (const bad of [STORED_PW, GEN_PW, FIELD_VALUE, 'SECRETTOKEN', '?token', EMAIL]) assert.equal(h.includes(bad), false, `leaked ${bad}`);
+    }
+    assert.ok(c.logs.some((l) => l.evt === 'account_step' && l.outcome === 'evidence' && l.step === 'park'));
+    assert.ok(c.logs.some((l) => l.evt === 'account_step' && l.outcome === 'evidence' && l.step === 'classify'));
+  });
+  const pathEv = async (/** @type {string} */ p, /** @type {any} */ snap) => {
+    const s = site({ login: { url: `https://${HOST}${p}`, snap: snap || snapOf({ passwordCount: 1, controls: [{ text: 'Sign in' }] }), error: true } }, 'login');
+    return evOf(await run(s, makeCtx({ stored: { username: EMAIL, password: STORED_PW } })));
+  };
+  test('a token-like path segment is redacted, ordinary segments are kept', async () => {
+    assert.equal((await pathEv('/u/reset/abcDEF1234567890xyz')).path, '/u/reset/<redacted>');
+    assert.equal((await pathEv('/JobBoard/3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e/login')).path, '/JobBoard/<redacted>/login');
+    assert.equal((await pathEv('/verify/482913')).path, '/verify/<redacted>');
+    assert.equal((await pathEv('/u/login')).path, '/u/login');
+    assert.equal((await pathEv('/reset/Ab3dE9xK')).path, '/reset/<redacted>');
+    assert.equal((await pathEv('/signup/JobBoard')).path, '/signup/JobBoard');
+  });
+  test('labels and control names lose emails and long digit runs', async () => {
+    const snap = snapOf({ passwordCount: 1, controls: [{ text: 'Send code to me@x.com' }], fields: [emailField({ label: 'Email: me@x.com code 123456' })] });
+    const ev = await pathEv('/login', snap);
+    assert.equal(ev.fields[0].label, 'Email: <email> code <digits>');
+    assert.equal(ev.controls[0], 'Send code to <email>');
+    const sp = await pathEv('/login', snapOf({ passwordCount: 1, controls: [{ text: 'Sign in' }], fields: [emailField({ label: 'Code 123-456-789' })] }));
+    assert.equal(sp.fields[0].label, 'Code <digits>');
+  });
+  test('an unclear form parks with the number of reads in the evidence', async () => {
+    const s = site({ login: { snap: snapOf({ passwordCount: 0, controls: [{ text: 'Sign in' }], headings: ['Welcome'] }) } }, 'login');
+    const r = await run(s, makeCtx({ stored: { username: EMAIL, password: STORED_PW } }));
+    assert.equal(reason(r), 'account_form_unclear');
+    assert.equal(evOf(r).classification, 'unclear');
+    assert.equal(evOf(r).attempt, 5);
   });
 });

@@ -39,6 +39,9 @@ const POLLS = 6;
 const POLL_GAP_MS = 15000;
 const OBSERVE_POLLS = 4;
 const OBSERVE_GAP_MS = 1000;
+/** Extra reads of the first account form when it reads unclear (a page still rendering), and the gap between them. */
+const FIRST_READ_RETRIES = 4;
+const FIRST_READ_GAP_MS = 750;
 const MAX_STEPS = 8;
 
 const EXISTS_RE = /\b(?:account|user|e-?mail|address)\b[^.]{0,50}\b(?:already (?:exists?|registered|in use|taken|associated|been (?:registered|taken|used))|is taken)\b/i;
@@ -68,17 +71,60 @@ const CONSENT_BOX_RE = /\b(?:agree|accept|acknowledge|have read|read and underst
 const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news|\bsend\b|\bshare\b|\bsharing\b|posted|\bmatch|keep me|stay in touch|hear from|notif|\btalent\b|\bsimilar\b|\bfuture\b|considered for|added to|\bjobs? (?:alerts?|matches)\b/i;
 // Pure-consent tail (failure is the default): after the CONSENT_BOX_RE match, the rest of the label must be only
 // punctuation, "(required)", a continuation of the document name ("and conditions", "of use", "policy", "notice"...) or an
-// organization/scope tail ("of|for|from" plus at most 6 plain words). Any other text (a second commitment) parks the box.
+// organization/scope tail ("of" plus 1 to 6 plain words, or "for this application|role|position|job|opportunity"). Any other text (a second commitment) parks the box.
 const TAIL_PUNCT = String.raw`[\s.,;:*!]*`;
 const TAIL_DOC = String.raw`(?:policy|policies|notice|statement|and conditions|and use|of use|of service|and (?:the )?(?:privacy|cookie|data protection)(?: and (?:privacy|cookie))? (?:policy|notice|statement)|and (?:privacy|cookie)|and terms(?: of (?:use|service)| and conditions)?)`;
 const TAIL_WORD = String.raw`(?!(?:and|or|to|join|sign|add|send|keep|let|allow|consent|agree|want|would|wish|contact|share|be|receive|hear|get)\b)[\p{L}\p{N}.'-]+`;
-const TAIL_SCOPE = String.raw`(?:of|for|from)(?:\s+${TAIL_WORD}){1,6}`;
+const TAIL_SCOPE = String.raw`(?:of(?:\s+${TAIL_WORD}){1,6}|for this (?:application|role|position|job|opportunity))`;
 const PURE_TAIL_RE = new RegExp(String.raw`^(?:${TAIL_PUNCT}(?:${TAIL_DOC}|${TAIL_SCOPE}|\(required\)))*${TAIL_PUNCT}$`, 'iu');
 /** True when a label that matches CONSENT_BOX_RE has only an allowed tail after the match. @param {string} t */
 const isPureConsent = (t) => {
   const m = CONSENT_BOX_RE.exec(t);
   return m !== null && PURE_TAIL_RE.test(t.slice(m.index + m[0].length));
 };
+
+/** @param {unknown} v @param {number} n */
+const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+// Evidence redaction. A path segment that looks like a token (16+ of [A-Za-z0-9_-], 6+ consecutive digits, a hex/UUID
+// string, or 8+ characters mixing letters and digits) becomes <redacted>; labels and control names lose email addresses (<email>) and digit runs of 6+ digits total, separators allowed (<digits>).
+const TOKEN_SEG_RE = /^(?:[A-Za-z0-9_-]{16,}|.*\d{6,}.*|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{8,}|(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_-]{8,})$/;
+/** @param {unknown} p */
+const redactPath = (p) => String(p ?? '').split('/').map((seg) => (TOKEN_SEG_RE.test(seg) ? '<redacted>' : seg)).join('/');
+/** @param {unknown} s */
+const redactText = (s) => String(s ?? '').replace(/[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+/g, '<email>').replace(/\d(?:[\s.-]?\d){5,}/g, '<digits>');
+
+/**
+ * Evidence of what the account step saw: shapes only. Field summaries carry type, autocomplete, a label clipped to 60
+ * characters and required; control names are clipped to 40. Never a field value, typed text, credential or query string.
+ * @param {any} snap
+ */
+function summarizeSnap(snap) {
+  const forms = snap && Array.isArray(snap.forms) ? snap.forms : [];
+  /** @type {Array<{ type: string, autocomplete: string, label: string, required: boolean }>} */
+  const fields = [];
+  /** @type {string[]} */
+  const controls = [];
+  let passwordCount = 0;
+  for (const f of forms) {
+    passwordCount += Number(f?.passwordCount) || 0;
+    for (const fl of Array.isArray(f?.fields) ? f.fields : []) {
+      if (fields.length < 20) fields.push({ type: clip(fl?.type, 20), autocomplete: clip(fl?.autocomplete, 30), label: clip(redactText(fl?.label), 60), required: fl?.required === true });
+    }
+    for (const c of Array.isArray(f?.controls) ? f.controls : []) {
+      if (controls.length < 12) controls.push(clip(redactText(c?.text), 40));
+    }
+  }
+  return { formCount: forms.length, passwordCount, fields, controls };
+}
+
+/**
+ * @param {{ source: string, attempt: number, cls: string|null, snap: any, host: string, path: string }} trace
+ * @param {string} step @param {Record<string, unknown>} [extra]
+ */
+function evidenceOf(trace, step, extra = {}) {
+  return { step, classification: trace.cls, source: trace.source, attempt: trace.attempt, host: trace.host, path: clip(redactPath(trace.path), 80), ...summarizeSnap(trace.snap), ...extra };
+}
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
@@ -142,6 +188,19 @@ async function clearPasswords(cap) {
  * @returns {Promise<null | { outcome: 'continue' } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 export async function accountStep(cap, ctx, opts) {
+  const trace = { source: String(opts?.source ?? ''), attempt: 0, cls: /** @type {string|null} */ (null), snap: /** @type {any} */ (null), host: '', path: '', emit: /** @type {(step: string, extra?: Record<string, unknown>) => void} */ (() => {}) };
+  const r = await accountStepInner(cap, ctx, opts, trace);
+  // Every park carries its evidence in the pending question (persisted with the park) and in the run log.
+  if (r && r.outcome === 'needs_human' && r.pendingQuestion && typeof r.pendingQuestion === 'object') {
+    const ev = evidenceOf(trace, 'park', { reason: String(r.pendingQuestion.assisted_reason ?? '') });
+    r.pendingQuestion.evidence = ev;
+    if (typeof ctx?.log === 'function') ctx.log({ evt: 'account_step', outcome: 'evidence', ...ev });
+  }
+  return r;
+}
+
+/** @param {any} cap @param {any} ctx @param {any} opts @param {any} trace */
+async function accountStepInner(cap, ctx, opts, trace) {
   const email = typeof ctx?.profile?.email === 'string' ? ctx.profile.email.trim() : '';
   if (!email.includes('@') || typeof ctx.credentialsFor !== 'function' || typeof ctx.gmailCodeFor !== 'function') return null;
   if (opts.source === 'apply_form_no_file' && opts.gate !== true) return null;
@@ -151,13 +210,14 @@ export async function accountStep(cap, ctx, opts) {
   }
   /** @param {Record<string, unknown>} f */
   const log = (f) => { if (typeof ctx.log === 'function') ctx.log({ evt: 'account_step', ...f }); };
+  trace.emit = (step, extra = {}) => log({ outcome: 'evidence', ...evidenceOf(trace, step, extra) });
   const now = typeof ctx.nowMs === 'function' ? ctx.nowMs : Date.now;
   const sleep = typeof ctx.sleep === 'function' ? ctx.sleep : (/** @type {number} */ ms) => new Promise((r) => { setTimeout(r, ms); });
 
   const state = await cap.pageState();
   let formHost = '';
   let formPath = '';
-  try { const u = new URL(String(state.url)); formHost = u.hostname.toLowerCase(); formPath = u.pathname; } catch { formHost = ''; }
+  try { const u = new URL(String(state.url)); formHost = u.hostname.toLowerCase(); formPath = u.pathname; trace.host = formHost; trace.path = formPath; } catch { formHost = ''; }
   if (!formHost) return park(ctx, 'account_form_unclear', 'The page address could not be read; the account form was not touched. Apply by hand.');
   if (typeof opts.skipHost === 'function' && opts.skipHost(formHost)) return null;
 
@@ -181,17 +241,19 @@ export async function accountStep(cap, ctx, opts) {
   acct.used = true;
   log({ outcome: 'enter', source: opts.source, saved_credential: credential !== null });
   try {
-    return await drive({ cap, ctx, opts, email, formHost, formPath, creds, credential, log, now, sleep });
+    return await drive({ cap, ctx, opts, email, formHost, formPath, creds, credential, log, now, sleep, trace });
   } finally {
     await clearPasswords(cap);
   }
 }
 
 /**
- * @param {{ cap: any, ctx: any, opts: any, email: string, formHost: string, formPath: string, creds: any, credential: {username: string, password: string}|null, log: (f: Record<string, unknown>) => void, now: () => number, sleep: (ms: number) => Promise<void> }} d
+ * @param {{ cap: any, ctx: any, opts: any, email: string, formHost: string, formPath: string, creds: any, credential: {username: string, password: string}|null, log: (f: Record<string, unknown>) => void, now: () => number, sleep: (ms: number) => Promise<void>, trace: any }} d
  */
 async function drive(d) {
-  const { cap, ctx, creds, formHost, log, now, sleep } = d;
+  const { cap, ctx, creds, formHost, log, now, sleep, trace } = d;
+  /** Record one classification: it becomes the trace a later park reports, and is logged. @param {string} step @param {any} snap @param {string} cls */
+  const note = (step, snap, cls) => { trace.snap = snap; trace.cls = cls; trace.emit(step); };
   let credential = d.credential;
   let didIdentifier = false;
   let didSignIn = false;
@@ -264,7 +326,9 @@ async function drive(d) {
     const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${hits[0].idx}"]`, {});
     if (!r || !r.clicked) return park(ctx, 'account_toggle_missing', 'The sign-in or create-account control could not be clicked; nothing was filled. Apply by hand.');
     if (typeof cap.settle === 'function') await cap.settle(5000);
-    const again = classifyAccountForm(await read(), { source: 'login_wall', profile: true });
+    const againSnap = await read();
+    const again = classifyAccountForm(againSnap, { source: 'login_wall', profile: true });
+    note('toggle', againSnap, again);
     if (again !== want) return park(ctx, 'account_toggle_missing', 'The page did not switch to the expected form; nothing was filled. Apply by hand.');
     return null;
   };
@@ -279,6 +343,7 @@ async function drive(d) {
     const form = formOf(snap);
     const c = /** @type {{ username: string, password: string }} */ (credential);
     log({ action: 'sign_in' });
+    trace.emit('sign_in');
     await safeFill(cap, fieldSelector(emailOf(form)), c.username, 'email');
     await safeFill(cap, pwAt(0), c.password, 'password');
     didSignIn = true;
@@ -303,6 +368,7 @@ async function drive(d) {
     }
     credential = { username: d.email, password };
     log({ action: 'create' });
+    trace.emit('create');
     await safeFill(cap, fieldSelector(em), d.email, 'email');
     await safeFill(cap, pwAt(0), password, 'password');
     if ((Number(form.passwordCount) || 0) >= 2) await safeFill(cap, pwAt(1), password, 'password');
@@ -349,6 +415,7 @@ async function drive(d) {
     if (!uniqueMatch(texts, PROFILE_SUBMIT_RE)) return incomplete('no single submit control');
 
     log({ action: 'profile' });
+    trace.emit('profile');
     await safeFill(cap, fieldSelector(first), parts[0], 'first name');
     await safeFill(cap, fieldSelector(last), parts.slice(1).join(' '), 'last name');
     if (phone && phoneVal) await safeFill(cap, fieldSelector(phone), phoneVal, 'phone');
@@ -408,16 +475,29 @@ async function drive(d) {
     let snap;
     let cls;
     if (last === null) {
-      snap = await read();
-      cls = classifyAccountForm(snap, source === 'apply_form_no_file'
+      const classifyFirst = (/** @type {any} */ sn) => classifyAccountForm(sn, source === 'apply_form_no_file'
         ? { source, profile: false, formId: String(d.opts.formId ?? ''), path: formPath }
         : source === 'revealed_no_form'
           ? { source, profile: false, gated: d.opts.gate === true, formId: String(d.opts.formId ?? ''), path: formPath }
           : { source: source ?? 'login_wall', profile: source === null });
+      snap = await read();
+      cls = classifyFirst(snap);
+      trace.attempt = 1;
+      // A sign-in page that is still rendering (the password field or a second control not yet shown) reads as unclear.
+      // Re-read a few times, read-only, before treating the form as unreadable; a stable unclear form still parks.
+      for (let i = 0; cls === 'unclear' && i < FIRST_READ_RETRIES; i += 1) {
+        await sleep(FIRST_READ_GAP_MS);
+        snap = await read();
+        cls = classifyFirst(snap);
+        trace.attempt = i + 2;
+      }
+      note('classify', snap, cls);
     } else {
       const o = await observe(last);
       snap = o.snap;
       cls = o.cls;
+      trace.attempt += 1;
+      note('classify', snap, cls);
       if (o.exists && last === 'create') {
         // Never delete: anti-enumeration wording can appear even when the site created the account.
         log({ outcome: 'account_exists', credential_kept: true });

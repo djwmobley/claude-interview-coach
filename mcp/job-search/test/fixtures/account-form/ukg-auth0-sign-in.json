@@ -1,0 +1,37 @@
+{
+  "note": "accountFormState() snapshot of a UKG/Auth0 Universal Login sign-in page (host signin-us.ukg.net, path /u/login), captured read-only. No values, no secrets.",
+  "snap": {
+    "formCount": 1,
+    "forms": [
+      {
+        "action": "",
+        "text": "Email address * Password * Create or reset your password Sign in",
+        "headings": ["Welcome, come on in!"],
+        "controls": [{ "text": "Show password" }, { "text": "Sign in" }],
+        "fields": [
+          {
+            "type": "text",
+            "autocomplete": "email",
+            "name": "username",
+            "id": "username",
+            "label": "Email address * Email address *",
+            "placeholder": "",
+            "maxlength": null,
+            "inputmode": "email",
+            "required": true
+          }
+        ],
+        "passwordCount": 1,
+        "newPasswordCount": 0
+      }
+    ],
+    "hasFileInput": false
+  },
+  "controls": [
+    { "idx": 0, "role": "switch", "name": "Show password", "host": "", "labels": ["Show password", "Show password"] },
+    { "idx": 1, "role": "link", "name": "Create or reset your password", "host": "signin-us.ukg.net", "labels": ["Create or reset your password"] },
+    { "idx": 2, "role": "button", "name": "Sign in", "host": "", "labels": ["Sign in", "default"] },
+    { "idx": 3, "role": "link", "name": "Sign up", "host": "signin-us.ukg.net", "labels": ["Sign up"] },
+    { "idx": 4, "role": "button", "name": "Continue with Google", "host": "", "labels": ["Continue with Google"] }
+  ]
+}

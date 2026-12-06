@@ -5,6 +5,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { classifyAccountForm } from '../src/apply/account-form.js';
 import { makeApplyCapability } from '../src/apply/apply-capability.js';
 
@@ -296,5 +297,24 @@ describe('classifyAccountForm: apply_form_no_file source', () => {
     assert.equal(classifyAccountForm(snap([form()]), { source: 'apply_form_no_file', formId: 'job-alert-apply' }), 'unclear');
     assert.equal(classifyAccountForm(snap([form()]), { source: 'apply_form_no_file', path: '/talent-community/apply' }), 'unclear');
     assert.equal(classifyAccountForm(snap([form()]), { source: 'apply_form_no_file', formId: 'mp-job-apply', path: '/job-apply/1' }), 'identifier');
+  });
+});
+
+describe('classifyAccountForm: UKG/Auth0 sign-in page (captured snapshot)', () => {
+  const real = JSON.parse(readFileSync(new URL('./fixtures/account-form/ukg-auth0-sign-in.json', import.meta.url), 'utf8'));
+  test('the captured sign-in page reads as sign_in from every account source', () => {
+    for (const source of ['login_wall', 'account_wall', 'revealed_no_form']) assert.equal(classifyAccountForm(real.snap, { source }), 'sign_in', source);
+    assert.equal(classifyAccountForm(real.snap, { source: null, profile: true }), 'sign_in');
+  });
+  test('a Continue with Google, Sign up or recovery control inside the form does not change the class', () => {
+    const f = { ...real.snap.forms[0], controls: [...real.snap.forms[0].controls, { text: 'Continue with Google' }, { text: 'Sign up' }, { text: 'Create or reset your password' }] };
+    assert.equal(classifyAccountForm(snap([f]), { source: 'login_wall' }), 'sign_in');
+  });
+  test('the same page before its password field renders is unclear, never sign_in (passes only once the field is shown)', () => {
+    const f = { ...real.snap.forms[0], passwordCount: 0 };
+    assert.equal(classifyAccountForm(snap([f]), { source: 'login_wall' }), 'unclear');
+  });
+  test('a second visible form beside the sign-in form stays unclear', () => {
+    assert.equal(classifyAccountForm(snap([real.snap.forms[0], form({ fields: [text({ name: 'q', label: 'Search' })] })]), { source: 'login_wall' }), 'unclear');
   });
 });
