@@ -60,7 +60,7 @@ describe('finding 2: pre-advance recheck folds read-back', () => {
     assert.equal(COMPANY_SITE_PROFILE.readbackFold, true);
     assert.equal(foldReadback('HOUSTON '), foldReadback('houston'));
     const src = read('src/tools/assisted_apply.js');
-    const i = src.indexOf('const rb = await sess.driver.readField(e.ref)');
+    const i = src.indexOf('const rb = await sess.driver.readField(cur.ref)');
     assert.ok(i > 0);
     assert.match(src.slice(i, i + 400), /readbackFold === true\s*\? foldReadback\(/);
   });
