@@ -394,6 +394,85 @@ describe('listControls: obscured controls are dropped', () => {
   });
 });
 
+describe('listControls: non-standard clickable elements', () => {
+  // A fake DOM shaped like the probed UKG page: <react-ko-es6-bridge> wraps <ukg-button>Apply now</ukg-button>,
+  // neither is a/button/role. A second custom element lives inside an open shadow root.
+  const mkEl = (/** @type {string} */ localName, /** @type {string} */ text, /** @type {Record<string,string>} */ attrs = {}, /** @type {any} */ extra = {}) => {
+    const a = new Map(Object.entries(attrs));
+    /** @type {any} */
+    const el = {
+      localName, tagName: localName.toUpperCase(), parentNode: null, innerText: text, textContent: text, href: '', shadowRoot: null,
+      getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top: 0 }),
+      closest: () => null, scrollIntoView() {}, contains(/** @type {any} */ n) { return n === el || (el.kids ?? []).some((/** @type {any} */ k) => k === n || k.contains(n)); },
+      getAttribute: (/** @type {string} */ k) => a.get(k) ?? null,
+      setAttribute: (/** @type {string} */ k, /** @type {string} */ v) => a.set(k, v),
+      removeAttribute: (/** @type {string} */ k) => a.delete(k),
+      kids: [],
+      ...extra,
+    };
+    return el;
+  };
+  const run = async (/** @type {any[]} */ topLevel, /** @type {(sel: string) => any[]} */ stdOf) => {
+    const { LIST_CONTROLS_FN } = await import('../src/apply/apply-capability.js');
+    const g = /** @type {any} */ (globalThis);
+    const saved = { document: g.document, getComputedStyle: g.getComputedStyle };
+    g.getComputedStyle = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
+    g.document = {
+      querySelectorAll: (/** @type {string} */ s) => (s === '[data-jobsearch-ctl]' ? [] : s === '*' ? topLevel : stdOf(s)),
+      getElementById: () => null,
+      elementFromPoint: () => null,
+    };
+    // the topmost element at the center is whatever the test says: always the control itself
+    let current = null;
+    for (const el of topLevel) { const sa = el.scrollIntoView; el.scrollIntoView = () => { current = el; sa(); }; }
+    g.document.elementFromPoint = () => current;
+    try {
+      return LIST_CONTROLS_FN(/** @type {any} */ (null), { nonce: 'n', max: 80 });
+    } finally {
+      g.document = saved.document;
+      g.getComputedStyle = saved.getComputedStyle;
+    }
+  };
+
+  test('a hyphenated custom element with a label is listed; its wrapper is not', async () => {
+    const btn = mkEl('ukg-button', 'Apply now', { 'data-automation': 'apply-now-button' });
+    const bridge = mkEl('react-ko-es6-bridge', 'Apply now', {}, { kids: [btn] });
+    const eeoc = mkEl('a', 'Know Your Rights', { href: 'https://eeoc.example/' });
+    const out = await run([bridge, btn, eeoc], (s) => (s.startsWith('a[href]') ? [eeoc] : []));
+    assert.deepEqual(out.map((/** @type {any} */ c) => c.name).sort(), ['Apply now', 'Know Your Rights']);
+    assert.equal(btn.getAttribute('data-jobsearch-ctl') !== null, true);
+    assert.equal(bridge.getAttribute('data-jobsearch-ctl'), null);
+  });
+
+  test('role=link without an href, onclick and tabindex elements are listed', async () => {
+    const roleLink = mkEl('div', 'Apply via role', { role: 'link' });
+    const onclick = mkEl('span', 'Apply via onclick', { onclick: 'go()' });
+    const tabbable = mkEl('div', 'Apply via tabindex', { tabindex: '0' });
+    const plain = mkEl('div', 'Just text');
+    const out = await run([roleLink, onclick, tabbable, plain], (s) => (s.startsWith('a[href]') ? [roleLink] : []));
+    assert.deepEqual(out.map((/** @type {any} */ c) => c.name).sort(), ['Apply via onclick', 'Apply via role', 'Apply via tabindex']);
+  });
+
+  test('a custom element inside an open shadow root is listed; a long-text custom element (a region) is not', async () => {
+    const inner = mkEl('apply-cta', 'Apply');
+    const host = mkEl('page-shell', 'x'.repeat(300), {}, { shadowRoot: { querySelectorAll: (/** @type {string} */ s) => (s === '*' ? [inner] : []) } });
+    inner.parentNode = { host, parentNode: null };
+    // the host is the topmost hit at the inner element's center (document.elementFromPoint retargets to the host)
+    const { LIST_CONTROLS_FN } = await import('../src/apply/apply-capability.js');
+    const g = /** @type {any} */ (globalThis);
+    const saved = { document: g.document, getComputedStyle: g.getComputedStyle };
+    g.getComputedStyle = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
+    g.document = { querySelectorAll: (/** @type {string} */ s) => (s === '*' ? [host] : []), getElementById: () => null, elementFromPoint: () => host };
+    try {
+      const out = LIST_CONTROLS_FN(/** @type {any} */ (null), { nonce: 'n', max: 80 });
+      assert.deepEqual(out.map((/** @type {any} */ c) => c.name), ['Apply']);
+    } finally {
+      g.document = saved.document;
+      g.getComputedStyle = saved.getComputedStyle;
+    }
+  });
+});
+
 describe('page step: any non-abort error parks', () => {
   test('a settle that throws parks needs_human with settle_failed and the trail instead of failing', async () => {
     const site = fakeSite({ a: { controls: [ctl('Home'), ctl('Apply Now')], next: { 1: 'b' } }, b: { forms: [FORM_REAL] } });
