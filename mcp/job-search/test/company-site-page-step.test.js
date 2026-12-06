@@ -445,3 +445,41 @@ describe('consent overlay: dismissed before the page is read', () => {
     assert.ok(logs.some((l) => l.evt === 'consent_dismiss' && l.error === 'boom'));
   });
 });
+
+describe('page step: CV chooser', () => {
+  const pages = () => ({
+    a: { controls: [ctl('Apply with CV'), ctl('Apply With LinkedIn')], next: { 0: 'b' } },
+    b: { url: 'https://careers.acme.example/jobs/123/apply', forms: [FORM_REAL] },
+  });
+  /** @param {any} site @param {{ chooser: boolean }} o */
+  const wrap = (site, o) => {
+    const orig = site.cap.clickSingle;
+    /** @type {any[]} */
+    const opts = [];
+    site.cap.clickSingle = async (/** @type {string} */ sel, /** @type {any} */ op) => {
+      opts.push(op);
+      const r = await orig(sel, op);
+      return o.chooser && r.clicked ? { ...r, fileChooser: true, fileSet: true } : r;
+    };
+    return opts;
+  };
+
+  test('the one Apply with CV button is clicked with the chooser armed and the resume path; LinkedIn is not', async () => {
+    const site = fakeSite(pages());
+    const opts = wrap(site, { chooser: true });
+    const r = await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ resumePathFor: async () => 'resumes/cv.docx' }));
+    assert.equal(r.outcome, 'ok');
+    assert.deepEqual(site.clicks, ['Apply with CV']);
+    assert.equal(opts[0].fileChooserRelPath, 'resumes/cv.docx');
+    assert.ok(opts[0].fileChooserMs > 0);
+  });
+
+  test('no file picker fires: parks cv_chooser_no_picker, one click only', async () => {
+    const site = fakeSite(pages());
+    wrap(site, { chooser: false });
+    const r = /** @type {any} */ (await companySite.prepare(/** @type {any} */ (site.cap), makeCtx({ resumePathFor: async () => 'resumes/cv.docx' })));
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(r.pendingQuestion.assisted_reason, 'cv_chooser_no_picker');
+    assert.deepEqual(site.clicks, ['Apply with CV']);
+  });
+});

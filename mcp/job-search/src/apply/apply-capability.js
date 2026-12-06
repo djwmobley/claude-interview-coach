@@ -67,7 +67,7 @@ import { dismissConsentOverlays } from './consent-dismiss.js';
  * @property {() => Promise<{ formCount: number, hasFileInput: boolean, forms: any[] }>} accountFormState READ-ONLY snapshot
  *   for classifyAccountForm (src/apply/account-form.js): one entry per visible form, with its visible non-password
  *   fields' markers, visible controls and headings. Password inputs are only COUNTED; their value is never read.
- * @property {(selector: string, opts?: { names?: readonly string[]|null, fileChooserMs?: number }) => Promise<{ clicked: boolean, count: number, fileChooser?: boolean }>} clickSingle
+ * @property {(selector: string, opts?: { names?: readonly string[]|null, fileChooserMs?: number, fileChooserRelPath?: string|null }) => Promise<{ clicked: boolean, count: number, fileChooser?: boolean, fileSet?: boolean }>} clickSingle
  *   clicks ONLY when exactly one visible, enabled element matches `selector` (and, when `names` is given,
  *   has a normalized accessible name in that set); otherwise clicks nothing and reports the count.
  * @property {() => Promise<{ nonce: string, controls: Array<{ idx: number, role: string, name: string, host: string, labels: string[] }> }>} listControls
@@ -560,10 +560,19 @@ export function makeApplyCapability(page, opts) {
       checkAbort();
       // A file chooser the click opens is caught by the listener (never throws); without it the click is unchanged.
       const chooser = typeof o.fileChooserMs === 'number' && o.fileChooserMs > 0
-        ? page.waitForEvent('filechooser', { timeout: o.fileChooserMs }).then(() => true, () => false)
+        ? page.waitForEvent('filechooser', { timeout: o.fileChooserMs }).then((fc) => fc, () => null)
         : null;
       await page.click(`[data-jobsearch-click="${nonce}"]`);
-      if (chooser && (await chooser)) return { clicked: true, count: 1, fileChooser: true };
+      const fc = chooser ? await chooser : null;
+      if (fc) {
+        // fileChooserRelPath: satisfy the chooser with that output file (resolved like upload()); a bad path leaves it unset.
+        let fileSet = false;
+        if (typeof o.fileChooserRelPath === 'string' && o.fileChooserRelPath) {
+          const resolved = resolveOutputPath(outputRoot, o.fileChooserRelPath);
+          if (resolved.ok) { await fc.setFiles(resolved.absPath); fileSet = true; }
+        }
+        return { clicked: true, count: 1, fileChooser: true, ...(fileSet ? { fileSet } : {}) };
+      }
       return { clicked: true, count: 1 };
     },
   };
