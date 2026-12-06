@@ -66,20 +66,14 @@ describe('wall classification (total)', () => {
 });
 
 describe('route decision (page.route handler policy)', () => {
-  test('GET allowed, images/fonts/media/stylesheets blocked', () => {
-    assert.equal(routeDecision({ method: 'GET', resourceType: 'document', url: 'https://www.indeed.com/jobs' }).allow, true);
-    assert.equal(routeDecision({ method: 'GET', resourceType: 'image', url: 'https://www.indeed.com/x.png' }).allow, false);
-    assert.equal(routeDecision({ method: 'GET', resourceType: 'font', url: 'https://www.indeed.com/x.woff' }).allow, false);
-  });
-  test('non-GET denied except the path-scoped POST exceptions', () => {
-    assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'https://www.linkedin.com/voyager/api/graphql' }).allow, true);
-    assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'https://www.linkedin.com/voyager/api/voyagerJobsDashJobSearch' }).allow, true);
-    assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'https://www.linkedin.com/voyager/api/messaging/conversations' }).allow, false);
-    assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'https://www.indeed.com/apply' }).allow, false);
-    assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/careers/jobs' }).allow, true);
-    assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'https://evil.example/voyager/api/graphql' }).allow, false);
-    assert.equal(routeDecision({ method: 'PUT', resourceType: 'xhr', url: 'https://www.linkedin.com/voyager/api/graphql' }).allow, false);
-    assert.equal(routeDecision({ method: 'DELETE', resourceType: 'xhr', url: 'https://www.indeed.com/x' }).allow, false);
+  test('scan mode loads every resource type and method; only non-public hosts are refused', () => {
+    for (const resourceType of ['document', 'image', 'font', 'media', 'stylesheet', 'script']) {
+      assert.equal(routeDecision({ method: 'GET', resourceType, url: 'https://www.indeed.com/x' }).allow, true, resourceType);
+    }
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      assert.equal(routeDecision({ method, resourceType: 'xhr', url: 'https://www.indeed.com/apply' }).allow, true, method);
+    }
+    assert.equal(routeDecision({ method: 'POST', resourceType: 'xhr', url: 'http://127.0.0.1:7311/x' }).allow, false);
   });
 });
 

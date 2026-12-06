@@ -20,7 +20,6 @@ import { PAGE_MARKER } from './session.js';
  * @typedef {Object} Capability
  * @property {(url: string) => Promise<{ status: number|null, url: string, cfMitigated: string|null }>} goto
  * @property {() => Promise<{ status: number|null, url: string, cfMitigated: string|null }>} [reload] reload the current page once (LinkedIn hydration retry); no page budget
- * @property {(block: boolean) => Promise<void>} setResourceBlock lift (false) or restore (true) scan resource-type blocking on this page's live policy; throws when the capability was built without policyFor
  * @property {() => Promise<string>} readHtml
  * @property {() => Promise<void>} [bringToFront] bring the page to the front of the scan Chrome window
  * @property {(name: string, arg?: unknown) => Promise<unknown>} readJson
@@ -116,17 +115,6 @@ export function makeCapability(page, opts) {
       if (onPage) await onPage();
       const res = await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
       return landed(res);
-    },
-    /**
-     * Lift or restore resource-type blocking on this page's own policy (read live by session.js's route
-     * handler). Every capability has it; one built without policyFor cannot honor it, so it throws rather
-     * than silently leaving the wall unstyled.
-     * @param {boolean} block
-     */
-    async setResourceBlock(block) {
-      const policy = opts.policyFor ? opts.policyFor(page) : undefined;
-      if (!policy) throw new JobSearchError('INTERNAL', 'setResourceBlock: no page policy available', { details: { source } });
-      policy.allowResources = !block;
     },
     /** Bring this capability's page to the front of the scan Chrome window (interactive detail verification). */
     async bringToFront() {

@@ -49,10 +49,10 @@ test('route: company_site still refuses private, loopback and IP-literal hosts o
   }
 });
 
-test('route: workday unchanged (cross-host POST still denied, tenant POST allowed)', () => {
-  assert.equal(routeDecision({ method: 'POST', resourceType: 'fetch', url: 'https://api.other-vendor.com/submit' }, wd).allow, false);
+test('route: workday pages load cross-host POST and loopback is still refused', () => {
+  assert.equal(routeDecision({ method: 'POST', resourceType: 'fetch', url: 'https://api.other-vendor.com/submit' }, wd).allow, true);
   assert.equal(routeDecision({ method: 'POST', resourceType: 'fetch', url: 'https://acme.wd1.myworkdayjobs.com/submit' }, wd).allow, true);
-  assert.equal(routeDecision({ method: 'GET', resourceType: 'document', url: 'http://127.0.0.1/x' }, wd).allow, true, 'non-company_site GET rule unchanged');
+  assert.equal(routeDecision({ method: 'GET', resourceType: 'document', url: 'http://127.0.0.1/x' }, wd).allow, false, 'non-public host refused in every mode');
 });
 
 test('company_site host resolving to a private address is still refused', async () => {

@@ -9,32 +9,21 @@
  *     never browser.close(), never context.route(): the profile belongs to
  *     the operator, this process only borrows it.
  *   - attachPage() is the only page factory. It installs page.route that
- *     denies every non-GET request except the path-scoped POST exceptions,
- *     blocks images/fonts/media, hooks popups so they are tracked, and
- *     records the page for closing in `finally`.
+ *     loads every request the page makes (every resource type and method,
+ *     like a normal Chrome tab) and refuses only requests to non-public
+ *     hosts (localhost, IP literal, forbidden suffix), hooks popups so they
+ *     are tracked, and records the page for closing in `finally`.
  *   - Page-count reconciliation at the start of the next run closes
  *     leftovers a killed process left behind (pages whose URL carries our
  *     marker fragment).
  *   - An AbortSignal is threaded through; the run timeout aborts it.
  *
- * Apply pipeline slice 5 (amended spec, per-page route policy): `pages` is a
- * Map<Page, PagePolicy>, not a Set. `attachPage({mode:'scan'})` (the default,
- * unchanged) keeps the abort-all-non-GET policy above; `attachPage({mode:
- * 'apply', tenantHost, atsHosts, uploadHosts})` allows POST/PUT/PATCH only to
- * the tenant host, the ATS's own registered domain set (src/apply/ats-
- * detect.js's hostsForAts), the adapter's declared upload targets (S3/CDN
- * presigned upload hosts -- the amended spec's "upload allow-class"), and the
- * reCAPTCHA verification host (allowlisted so a live challenge's own POST
- * back to Google is never itself the thing that silently breaks a
- * legitimate apply flow; detection/never-solve stays in wall.js). A
- * popup/new page opened from a tracked page INHERITS the opener's policy --
- * a scan-opened popup stays locked down, an apply-opened popup keeps the
- * apply scope -- resolved via the real Playwright `page.opener()` async
- * method (this file's own `pages` Map is the lookup table); an untracked or
- * unresolvable opener defaults to the safe 'scan' policy, never 'apply'.
- * Every apply-mode denial is logged (`apply_route_denied`) and counted on
- * the page's own policy object (`blockedCount`), so a worker/adapter can
- * report how many requests its own run blocked.
+ * `pages` is a Map<Page, PagePolicy>. A popup/new page opened from a tracked page
+ * INHERITS the opener's policy, resolved via the real Playwright `page.opener()`
+ * async method (this file's own `pages` Map is the lookup table); an untracked
+ * or unresolvable opener defaults to the 'scan' policy. Every apply-mode denial
+ * is logged (`apply_route_denied`) and counted on the page's own policy object
+ * (`blockedCount`).
  *
  * KNOWN LIMITATION (documented per the amended spec, not fixed by this
  * slice): `page.route` operates on HTTP(S) request/response traffic only --
@@ -67,121 +56,52 @@ import { getEnv } from '../core/config.js';
 import { JobSearchError } from '../core/errors.js';
 import { assertRealBrowserAllowed } from '../core/test-guard.js';
 import { log } from '../core/logger.js';
-import { POST_ALLOWED, hostMatches, hostNameProblem } from '../core/urlguard.js';
+import { hostNameProblem } from '../core/urlguard.js';
 import { connectDedicated } from '../core/db.js';
 import { listAwaitingTargets, demoteAbandonedTabs } from '../core/easy-apply-tabs.js';
-
-const BLOCKED_RESOURCE_TYPES = new Set(['image', 'font', 'media', 'stylesheet']);
-
-/**
- * reCAPTCHA verification hosts allowlisted for apply-mode POST (amended spec: "Allowlist recaptcha hosts
- * (www.google.com/recaptcha, www.gstatic.com, recaptcha.net) in apply mode"). Path-scoped for
- * www.google.com/recaptcha.net (only the `/recaptcha/` verification endpoint, never the whole host --
- * google.com serves far more than recaptcha); gstatic is asset-only (script/style GET, already allowed by
- * the universal GET rule below) and is listed here only so a future non-GET gstatic call is not silently
- * refused without a deliberate code review of this list.
- * @param {string} host lowercase
- * @param {string} pathname
- */
-function isRecaptchaAllowed(host, pathname) {
-  if ((host === 'www.google.com' || host.endsWith('.google.com')) && pathname.startsWith('/recaptcha/')) return true;
-  if (host === 'recaptcha.net' || host.endsWith('.recaptcha.net')) return true;
-  if (host === 'www.gstatic.com' || host.endsWith('.gstatic.com')) return true;
-  return false;
-}
 
 /**
  * @typedef {Object} PagePolicy
  * @property {'scan'|'apply'} mode
- * @property {string} [tenantHost] lowercase; required for mode 'apply'
- * @property {string[]} [atsHosts] additional hosts (the ATS's own registered domain set) allowed for
- *   non-GET, mode 'apply' only
- * @property {string[]} [uploadHosts] adapter-declared upload target hosts (S3/CDN presigned upload
- *   hosts), mode 'apply' only -- the amended spec's "upload allow-class"
- * @property {boolean} [anyHost] apply mode only (company_site): no host scoping; POST/PUT/PATCH go to any public host. Localhost, IP-literal and forbidden-suffix hosts stay denied on every method.
- * @property {boolean} [allowResources] scan mode only: true while the owner-facing verify flow has lifted resource-type blocking (read live by the route handler)
- * @property {number} blockedCount mutated in place by the route handler; apply mode only (scan mode's
- *   denials are the normal, expected, high-volume case and are not separately counted here)
+ * @property {string} [tenantHost] lowercase; required for mode 'apply' (identifies the application's host, not a request scope)
+ * @property {number} blockedCount mutated in place by the route handler (non-public host denials only)
  */
 
 /**
  * Build and validate a PagePolicy from attachPage's options. Total over `mode`: anything other than the
- * literal string 'apply' is 'scan' (the safe default), never a thrown error for an unrecognized mode --
- * but 'apply' with a missing/blank tenantHost DOES throw, since an apply page with no scope at all would
- * silently deny every non-GET request it makes, which looks identical to "working" until the adapter's
- * own submit step fails for a reason nothing surfaces clearly.
- * @param {{ mode?: string, tenantHost?: string, atsHosts?: string[], uploadHosts?: string[], anyHost?: boolean }} o
+ * literal string 'apply' is 'scan' (the safe default). 'apply' with a missing/blank tenantHost throws.
+ * @param {{ mode?: string, tenantHost?: string }} o
  * @returns {PagePolicy}
  */
 function buildPolicy(o) {
-  if (o.mode !== 'apply') return { mode: 'scan', blockedCount: 0, allowResources: false };
+  if (o.mode !== 'apply') return { mode: 'scan', blockedCount: 0 };
   const tenantHost = typeof o.tenantHost === 'string' ? o.tenantHost.trim().toLowerCase() : '';
   if (!tenantHost) throw new JobSearchError('VALIDATION', 'attachPage({mode:"apply"}) requires a non-empty tenantHost');
-  const atsHosts = Array.isArray(o.atsHosts) ? o.atsHosts.filter((h) => typeof h === 'string' && h).map((h) => h.toLowerCase()) : [];
-  const uploadHosts = Array.isArray(o.uploadHosts) ? o.uploadHosts.filter((h) => typeof h === 'string' && h).map((h) => h.toLowerCase()) : [];
-  return { mode: 'apply', tenantHost, atsHosts, uploadHosts, blockedCount: 0, ...(o.anyHost === true ? { anyHost: true } : {}) };
+  return { mode: 'apply', tenantHost, blockedCount: 0 };
 }
 
 /**
- * Decide whether a request may proceed. Pure, exported for tests: total
- * classification over (method, resourceType, url, policy).
+ * Decide whether a request may proceed. Pure, exported for tests. A page loads every request it makes, of
+ * every resource type and method, exactly like a normal Chrome tab. The one refusal is a request to a
+ * non-public host (localhost, IP literal, forbidden suffix), on every method, in both modes.
  * @param {{ method: string, resourceType: string, url: string }} req
- * @param {PagePolicy} [policy] defaults to the scan policy (backward compatible with slice-4 callers)
+ * @param {PagePolicy} [_policy] accepted for call-site compatibility; the decision does not depend on it
  * @returns {{ allow: boolean, reason: string }}
  */
-export function routeDecision(req, policy = { mode: 'scan', blockedCount: 0 }) {
-  const method = String(req.method || 'GET').toUpperCase();
-  // Apply pages are read and acted on by the owner and the form filler: never resource-blocked. Scan pages
-  // are blocked unless the owner-facing verify flow lifted it (policy.allowResources, read live).
-  if (policy.mode !== 'apply' && !policy.allowResources && BLOCKED_RESOURCE_TYPES.has(String(req.resourceType))) return { allow: false, reason: 'resource_blocked' };
-  if (policy.mode === 'apply' && policy.anyHost) {
-    // company_site: no host scoping. Only non-public host classes stay refused, on every method.
-    /** @type {URL|null} */
-    let au = null;
-    try { au = new URL(req.url); } catch { au = null; }
-    if (au && (au.protocol === 'https:' || au.protocol === 'http:')) {
-      // Total classification, deny by default: strip every trailing dot, then any hostNameProblem is a denial.
-      if (hostNameProblem(au.hostname.toLowerCase().replace(/\.+$/, ''))) return { allow: false, reason: 'non_public_host' };
-    }
+export function routeDecision(req, _policy = { mode: 'scan', blockedCount: 0 }) {
+  /** @type {URL|null} */
+  let u = null;
+  try { u = new URL(req.url); } catch { u = null; }
+  if (u && (u.protocol === 'https:' || u.protocol === 'http:')) {
+    // Total classification, deny by default: strip every trailing dot, then any hostNameProblem is a denial.
+    if (hostNameProblem(u.hostname.toLowerCase().replace(/\.+$/, ''))) return { allow: false, reason: 'non_public_host' };
   }
-  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return { allow: true, reason: 'read' };
-
-  if (policy.mode === 'apply') {
-    if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH') return { allow: false, reason: 'method_denied' };
-    let u;
-    try {
-      u = new URL(req.url);
-    } catch {
-      return { allow: false, reason: 'bad_url' };
-    }
-    const host = u.hostname.toLowerCase();
-    if (policy.anyHost) return { allow: true, reason: 'any_public_host' };
-    if (isRecaptchaAllowed(host, u.pathname)) return { allow: true, reason: 'recaptcha_allowed' };
-    const scoped = [policy.tenantHost, ...(policy.atsHosts ?? []), ...(policy.uploadHosts ?? [])].filter(Boolean);
-    if (scoped.some((h) => hostMatches(host, /** @type {string} */ (h)))) return { allow: true, reason: 'apply_scope' };
-    return { allow: false, reason: 'apply_scope_denied' };
-  }
-
-  // scan mode (unchanged from pre-slice-5 behavior)
-  if (method !== 'POST') return { allow: false, reason: 'method_denied' };
-  let u;
-  try {
-    u = new URL(req.url);
-  } catch {
-    return { allow: false, reason: 'bad_url' };
-  }
-  const host = u.hostname.toLowerCase();
-  for (const p of POST_ALLOWED) {
-    const hostOk = (p.source === 'linkedin' && (host === 'linkedin.com' || host.endsWith('.linkedin.com')))
-      || (p.source === 'workday' && host.endsWith('.myworkdayjobs.com'));
-    if (hostOk && p.pattern.test(u.pathname)) return { allow: true, reason: 'post_exception' };
-  }
-  return { allow: false, reason: 'post_denied' };
+  return { allow: true, reason: 'allowed' };
 }
 
 /**
  * @typedef {Object} Session
- * @property {(opts?: { mode?: string, tenantHost?: string, atsHosts?: string[], uploadHosts?: string[], anyHost?: boolean, signal?: AbortSignal }) => Promise<import('playwright-core').Page>} attachPage
+ * @property {(opts?: { mode?: string, tenantHost?: string, signal?: AbortSignal }) => Promise<import('playwright-core').Page>} attachPage
  * @property {() => Promise<number>} reconcile close leftover pages from a prior run (URL-fragment marker); returns count closed
  * @property {(markerFile: string) => Promise<void>} writeTargetMarker overwrite markerFile with this run's tracked pages' CDP target ids
  * @property {(markerFile: string) => Promise<{ attempted: number, closed: number }>} reconcileTargets close every target id recorded in markerFile from a prior run, by CDP target id (apply pipeline slice 5: SPA-navigation-safe, unlike the URL-fragment reconcile above)
