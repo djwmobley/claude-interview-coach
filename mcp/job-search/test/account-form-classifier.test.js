@@ -313,8 +313,8 @@ describe('classifyAccountForm: UKG/Auth0 sign-in page (captured snapshot)', () =
     assert.equal(classifyAccountForm(snap([f]), { source: 'login_wall' }), 'sign_in');
   });
   test('THIRD_PARTY_RE is verb-agnostic and never matches a plain control', () => {
-    for (const t of ['Create account with Google', 'Create account using Microsoft', 'Next with SSO', 'Join with LinkedIn', 'Get started with Okta', 'Sign in with your Apple account', 'Google']) assert.equal(THIRD_PARTY_RE.test(t), true, t);
-    for (const t of ['Create account', 'Next', 'Submit with a resume', 'Continue']) assert.equal(THIRD_PARTY_RE.test(t), false, t);
+    for (const t of ['Create account with Google', 'Create account using Microsoft', 'Next with SSO', 'Join with LinkedIn', 'Get started with Okta', 'Sign in with your Apple account', 'Google', 'Create account via Google', 'Sign up through Google', 'Continue to Google', 'Google sign up', 'Google sign-in', 'Sign in with Gmail', 'Continue with X', 'Sign in with Workday', 'SSO']) assert.equal(THIRD_PARTY_RE.test(t), true, t);
+    for (const t of ['Create account', 'Next', 'Submit with a resume', 'Continue', 'Submit', 'Sign in', 'Step 1 of X', 'Continue to X', 'Next: Workday details']) assert.equal(THIRD_PARTY_RE.test(t), false, t);
   });
   test('the same page before its password field renders is unclear, never sign_in (passes only once the field is shown)', () => {
     const f = { ...real.snap.forms[0], passwordCount: 0 };

@@ -27,10 +27,17 @@ const EMAIL_RE = /e-?mail/i;
 const IDENTIFIER_SOURCES = new Set(['login_wall', 'account_wall', 'apply_form_no_file']);
 
 /** A third-party sign-in control ("Continue with Google", "Sign in with Microsoft"): never counted, never clicked. */
-// Third-party sign-in phrasing, verb-agnostic: "with|using [your] <provider> [account]" after any verb, or a control that is only a provider name. A bare
-// "with" ("Submit with a resume") is a real control and never matches.
-const PROVIDERS = 'google|linkedin|microsoft|apple|facebook|indeed|github|amazon|okta|yahoo|twitter|x|workday|sso';
-export const THIRD_PARTY_RE = new RegExp(`\\b(?:with|using)\\s+(?:your\\s+)?(?:${PROVIDERS})\\b(?:\\s+account)?|^\\s*(?:${PROVIDERS})\\s*$`, 'i');
+// Total classification, failure as default: any control whose text contains a provider word as a whole word is third-party, whatever words surround it
+// ("Create account via Google", "Google sign-in"). A false exclusion only parks the run, the safe direction.
+// Strong names are filtered anywhere as whole words. Weak names (x, workday, sso) are
+// ordinary words in employer flows ("Step 1 of X", "Next: Workday details"), so they are
+// filtered only in a "with/using/via/through (your) <weak> (account)" phrase or when alone.
+const STRONG_PROVIDERS = 'google|gmail|microsoft|outlook|linkedin|apple|facebook|okta|yahoo|github|amazon|indeed|twitter';
+const WEAK_PROVIDERS = 'x|workday|sso';
+export const THIRD_PARTY_RE = new RegExp(
+  `\\b(?:${STRONG_PROVIDERS})\\b|\\b(?:with|using|via|through)\\s+(?:your\\s+)?(?:${WEAK_PROVIDERS})(?:\\s+account)?\\b|^\\s*(?:${WEAK_PROVIDERS})\\s*$`,
+  'i',
+);
 const SIGN_IN_MARK_RE = /sign in|log in|login|reset|forgot|recover/i;
 export const FIRST_NAME_RE = /first[\s_-]*name|given[\s_-]*name|fname/i;
 export const LAST_NAME_RE = /last[\s_-]*name|family[\s_-]*name|surname|lname/i;
