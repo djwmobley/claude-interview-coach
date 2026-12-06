@@ -51,7 +51,7 @@ function base64urlDecode(s) {
  * @param {any} part
  * @param {{ text: string|null, html: string|null }} out
  */
-function collectBodyParts(part, out) {
+export function collectBodyParts(part, out) {
   if (!part) return;
   if (part.mimeType === 'text/plain' && !out.text && part.body && typeof part.body.data === 'string') {
     out.text = base64urlDecode(part.body.data);
@@ -99,7 +99,7 @@ const GREENHOUSE_CODE_LINE_RE = /^#\s*([A-Za-z0-9]{6,12})\s*$/m;
 const GREENHOUSE_CODE_SLACK_MS = 2000;
 
 /** @param {any} msg @param {string} name */
-function headerValue(msg, name) {
+export function headerValue(msg, name) {
   const hs = msg && msg.payload && Array.isArray(msg.payload.headers) ? msg.payload.headers : [];
   const h = hs.find((/** @type {any} */ x) => x && String(x.name).toLowerCase() === name);
   return h ? String(h.value ?? '') : '';
@@ -109,7 +109,7 @@ function headerValue(msg, name) {
  * Sender ADDRESS only: the angle-bracket address when present, else the whole trimmed header; lowercased.
  * @param {string} from
  */
-function senderAddress(from) {
+export function senderAddress(from) {
   const m = /<([^<>]+)>/.exec(from);
   return (m ? m[1] : from).trim().toLowerCase();
 }
