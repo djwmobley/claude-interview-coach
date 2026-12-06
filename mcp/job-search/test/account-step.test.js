@@ -166,12 +166,39 @@ describe('accountStep: profile form', () => {
     assert.equal(s.clicks.some((x) => /google/.test(x)), false);
     assert.ok(order.indexOf('box') < order.indexOf('click:create account'), JSON.stringify(order));
   });
-  test('more than one unchecked checkbox parks without filling or clicking', async () => {
-    const s = site({ prof: { snap: PROFILE(), boxes: [{ tagName: 'input' }, { tagName: 'input' }] } }, 'prof');
+  const withBoxes = (/** @type {any[]} */ extra) => PROFILE({ fields: [
+    fld({ name: 'firstName', id: 'fn', label: 'First name' }), fld({ name: 'lastName', id: 'ln', label: 'Last name' }),
+    fld({ type: 'tel', name: 'phoneNumber', id: 'ph', label: 'Phone number', required: false }), ...extra] });
+  const consentBox = fld({ type: 'checkbox', name: 'consent', id: 'cb', label: 'I agree to the Terms and Privacy Policy' });
+  const newsBox = fld({ type: 'checkbox', name: 'news', id: 'nl', label: 'Subscribe to our newsletter', required: false });
+  test('a consent box is ticked by its own selector', async () => {
+    const s = site({ prof: { snap: withBoxes([consentBox]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' });
+    assert.deepEqual(s.clicks.filter((x) => x.startsWith('box:')), ['box:[id="cb"]:not(:checked)']);
+  });
+  test('a newsletter-only box is left unticked and the form continues', async () => {
+    const s = site({ prof: { snap: withBoxes([newsBox]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' });
+    assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0);
+  });
+  test('a consent box plus a newsletter box: only the consent box is ticked', async () => {
+    const s = site({ prof: { snap: withBoxes([newsBox, consentBox]), boxes: [{ tagName: 'input' }, { tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' });
+    assert.deepEqual(s.clicks.filter((x) => x.startsWith('box:')), ['box:[id="cb"]:not(:checked)']);
+  });
+  test('an unlabeled box parks without filling or clicking', async () => {
+    const blank = fld({ type: 'checkbox', name: 'x1', id: '', label: '', required: false });
+    const s = site({ prof: { snap: withBoxes([blank]), boxes: [{ tagName: 'input' }] } }, 'prof');
     const r = await run(s, makeCtx());
     assert.equal(reason(r), 'account_profile_incomplete');
     assert.equal(s.fills.filter((f) => f.value !== '').length, 0);
     assert.equal(s.clicks.length, 0);
+  });
+  test('a marketing box that also says agree is not ticked', async () => {
+    const both = fld({ type: 'checkbox', name: 'm', id: 'm1', label: 'I agree to receive marketing offers', required: false });
+    const s = site({ prof: { snap: withBoxes([both]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    await run(s, makeCtx());
+    assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0);
   });
   test('still on the profile form after the click parks with the visible error text', async () => {
     const s = site({ prof: { snap: PROFILE(), boxes: [{ tagName: 'input' }], error: true } }, 'prof');

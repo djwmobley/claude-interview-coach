@@ -55,6 +55,15 @@ const PROFILE_SUBMIT_RE = /^(?:create account|create|continue|next|submit|save|f
 /** Marker text of a snapshot field, the same shape the classifier reads. @param {any} f */
 const fieldTextOf = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => String(s ?? '')).join(' ');
 
+/**
+ * Checkbox text: label, name, id, lowercased (NFKC) with whitespace collapsed, matched case-insensitively.
+ * CONSENT_BOX_RE ticks; MARKETING_BOX_RE (checked first) never does, even when consent words are also present.
+ * @param {any} f
+ */
+const checkboxTextOf = (f) => fieldTextOf(f).normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim();
+const CONSENT_BOX_RE = /\b(?:agree|consent|privacy policy|terms|acknowledge|accept)/i;
+const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners/i;
+
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
 /** CSS attribute value escape. @param {string} v */
@@ -304,10 +313,21 @@ async function drive(d) {
     if (!first || !last || parts.length < 2) return incomplete('no first and last name in the profile');
     if (others.length > 0) return incomplete('it asks for another required field');
     if (phone && !phoneVal && phone.required === true) return incomplete('no phone in the profile');
-    // The consent box: exactly one unchecked checkbox is ticked; more than one is a choice this step does not make.
+    // Checkboxes: only a box whose own label is consent and not marketing is ticked; marketing boxes stay unticked
+    // (privacy-preserving default); a box that is neither parks, since consent cannot be told from a choice.
     const unchecked = await cap.waitFor('input[type="checkbox"]:not(:checked)', { all: true, optional: true, state: 'attached', timeoutMs: 300 });
     const boxes = Array.isArray(unchecked) ? unchecked.length : 0;
-    if (boxes > 1) return incomplete('more than one unchecked checkbox');
+    const toTick = /** @type {any[]} */ ([]);
+    if (boxes > 0) {
+      const cbs = fields.filter((/** @type {any} */ f) => f.type === 'checkbox');
+      if (cbs.length === 0) return incomplete('an unchecked checkbox is not identified');
+      for (const f of cbs) {
+        const t = checkboxTextOf(f);
+        if (MARKETING_BOX_RE.test(t)) continue;
+        if (!CONSENT_BOX_RE.test(t) || !(f.id || f.name)) return incomplete('a checkbox is not identified as consent or marketing');
+        toTick.push(f);
+      }
+    }
     const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '')).filter((/** @type {string} */ t) => !THIRD_PARTY_RE.test(t));
     if (!uniqueMatch(texts, PROFILE_SUBMIT_RE)) return incomplete('no single submit control');
 
@@ -315,8 +335,8 @@ async function drive(d) {
     await safeFill(cap, fieldSelector(first), parts[0], 'first name');
     await safeFill(cap, fieldSelector(last), parts.slice(1).join(' '), 'last name');
     if (phone && phoneVal) await safeFill(cap, fieldSelector(phone), phoneVal, 'phone');
-    if (boxes === 1) {
-      try { await cap.click('input[type="checkbox"]:not(:checked) >> nth=0'); } catch { return incomplete('the consent box could not be ticked'); }
+    for (const f of toTick) {
+      try { await cap.click(`${fieldSelector(f)}:not(:checked)`); } catch { return incomplete('the consent box could not be ticked'); }
     }
     if (await detectCaptcha(cap, { sleep: ctx.sleep })) return captchaPark(cap, ctx);
     await submit(form, PROFILE_SUBMIT_RE, fieldSelector(first));
