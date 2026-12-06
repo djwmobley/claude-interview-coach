@@ -542,6 +542,9 @@ function pageMain(req, G) {
       url: location.href, dialogPresent: Boolean(dialog), header: dialog ? headerOf(dialog) : '', headerTexts, step, submitVisible,
       progressValues: progressValues(dialog, headerTexts), buttons, fields, alerts: alerts(dialog), resumeCards: resumeCards(dialog), uploadedFiles, dialogText,
       stepKey: hash([headerTexts.join('|'), fields.map((f) => f.question).join('|'), buttonNames.join('|')].join('#')),
+      // PR-F: the page identity. No field text, no query string, no fragment: a field that appears or a label
+      // that changes never changes it.
+      pageKey: hash([headerTexts.join('|'), buttonNames.join('|'), `${location.origin}${location.pathname}`].join('#')),
     };
   }
   function setNativeValue(/** @type {HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement} */ el, /** @type {string} */ v) {

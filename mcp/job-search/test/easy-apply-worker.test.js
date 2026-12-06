@@ -90,7 +90,7 @@ function harness(o = {}) {
   const driver = {
     async attach() {}, async detach() { calls.push(['detach']); },
     async navigate(/** @type {string} */ u) { calls.push(['navigate', u]); return { readyState: 'complete', url: u }; },
-    async snapshot() { return { step: { kind: o.jobStep ?? 'no_dialog' }, dialogPresent: false, fields: [], buttons: [], alerts: [], resumeCards: [], progressValues: [], stepKey: 'job' }; },
+    async snapshot() { return { step: { kind: o.jobStep ?? 'no_dialog' }, dialogPresent: false, fields: [], buttons: [], alerts: [], resumeCards: [], progressValues: [], stepKey: 'job', pageKey: 'job' }; },
     async appliedBadge() { return { state: o.badge ?? 'not_applied', evidence: null }; },
     async openDialog() { calls.push(['openDialog']); return { clicked: o.opened !== false, reason: o.opened === false ? 'no_easy_apply_button' : null }; },
     async screenshot() { return Buffer.from('png'); },
