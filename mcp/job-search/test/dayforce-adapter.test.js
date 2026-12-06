@@ -70,6 +70,7 @@ function makeCtx(overrides = {}) {
 }
 
 const EL = { tagName: 'div', text: '' };
+const V3_TEXT = '<script src="https://www.google.com/recaptcha/api.js?render=6LcKEY"></script><script>grecaptcha.execute("6LcKEY", {action: "submit"});</script>';
 
 describe('dayforce adapter', () => {
   test('existing credential: signs in, fills the single-step form, uploads, hands Submit to ctx.submit -> submitted', async () => {
@@ -130,6 +131,14 @@ describe('dayforce adapter', () => {
     assert.equal(result.pendingQuestion.kind, 'captcha');
     assert.ok(result.pendingQuestion.screenshot);
     assert.equal(ctx._credCalls.length, 0, 'never even reads the credential before knowing there is no captcha wall');
+  });
+
+  test('a reCAPTCHA v3 script alone at the gate does not park for captcha', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: { tagName: 'div', text: V3_TEXT } } });
+    const ctx = makeCtx({ credential: { username: 'jordan@example.com', password: 'stored-pw' } });
+    const result = await dayforce.run(cap, ctx);
+    assert.notEqual(result.pendingQuestion?.kind, 'captcha');
+    assert.ok(ctx._credCalls.some((c) => c[0] === 'read'), 'sign-in proceeds past the gate');
   });
 
   test('auth gate never found -> needs_human (unrecognized_page), never attempts to fill anything', async () => {

@@ -20,7 +20,6 @@
  * ('unrecognized_page', 'credential', or 'question' as appropriate) instead of proceeding against a page it
  * does not actually recognize.
  */
-import { detectRecaptchaV3Script } from '../../browser/wall.js';
 import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
 import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
 
@@ -90,16 +89,14 @@ async function uploadDocumentsIfPresent(cap, ctx, uploaded, ledger) {
 }
 
 /**
- * Captcha check: a DOM probe plus the reCAPTCHA v3 script-loader heuristic, reusing a prior waitFor
- * result's captured text -- the exact single-probe pattern workday.js's checkCaptcha uses. Never solved,
- * only detected.
+ * Captcha check: the shared detectCaptcha DOM/frame probe. A reCAPTCHA v3 script alone is score-only and
+ * never presents a challenge, so it does not park. Never solved, only detected.
  * @param {import('../apply-capability.js').ApplyCapability} cap
  * @param {any} ctx
- * @param {any} probeResult a prior waitFor() result whose `.text` may carry inline script markup
  */
-async function checkCaptcha(cap, ctx, probeResult) {
+async function checkCaptcha(cap, ctx) {
   const captchaHit = await detectCaptcha(cap, { selector: SELECTORS.captcha, sleep: ctx.sleep });
-  if (captchaHit || (probeResult && typeof probeResult.text === 'string' && detectRecaptchaV3Script(probeResult.text))) {
+  if (captchaHit) {
     return captchaPark(cap, ctx);
   }
   return null;
@@ -155,7 +152,7 @@ export const dayforce = {
     if (!gate) {
       return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Could not find a Dayforce sign-in form on this page.', page_url: ctx.applyUrl } };
     }
-    const captchaAtGate = await checkCaptcha(cap, ctx, gate);
+    const captchaAtGate = await checkCaptcha(cap, ctx);
     if (captchaAtGate) return captchaAtGate;
 
     const authResult = await authenticate(cap, ctx);
@@ -170,7 +167,7 @@ export const dayforce = {
       if (!stepInfo) {
         return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Could not find the Dayforce application wizard on this page.', page_url: ctx.applyUrl } };
       }
-      const captchaHit = await checkCaptcha(cap, ctx, stepInfo);
+      const captchaHit = await checkCaptcha(cap, ctx);
       if (captchaHit) return captchaHit;
 
       // The ledger is per step: the click-time audit re-reads only what is on the Submit step's page (the

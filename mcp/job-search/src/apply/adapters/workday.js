@@ -22,7 +22,6 @@
  * cannot recognize what it sees parks in needs_human (kind 'unrecognized_page', 'credential',
  * 'email_verification', or 'captcha') instead of proceeding.
  */
-import { detectRecaptchaV3Script } from '../../browser/wall.js';
 import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
 
 // Entry into the apply flow. The apply URL is the job-description page (apply-target.js requires a /job/
@@ -85,14 +84,14 @@ export const VERIFY_POLL_ATTEMPTS = 4;
 export const VERIFY_POLL_DELAY_MS = 15000;
 
 /**
- * Captcha check: a DOM probe plus the reCAPTCHA v3 script-loader heuristic. Never solved, only detected.
+ * Captcha check: the shared detectCaptcha DOM/frame probe. A reCAPTCHA v3 script alone is score-only and
+ * never presents a challenge, so it does not park. Never solved, only detected.
  * @param {import('../apply-capability.js').ApplyCapability} cap
  * @param {any} ctx
- * @param {any} probeResult a prior waitFor() result whose `.text` may carry inline script markup
  */
-async function checkCaptcha(cap, ctx, probeResult) {
+async function checkCaptcha(cap, ctx) {
   const captchaHit = await detectCaptcha(cap, { selector: SELECTORS.captcha, sleep: ctx.sleep });
-  if (captchaHit || (probeResult && typeof probeResult.text === 'string' && detectRecaptchaV3Script(probeResult.text))) {
+  if (captchaHit) {
     return captchaPark(cap, ctx);
   }
   return null;
@@ -346,7 +345,7 @@ async function prepare(cap, ctx) {
 
   // A null gate is a guest wizard: this tenant asks for no account, so no credential is read or written.
   if (gate) {
-    const captchaAtGate = await checkCaptcha(cap, ctx, gate);
+    const captchaAtGate = await checkCaptcha(cap, ctx);
     if (captchaAtGate) return captchaAtGate;
 
     const authedAt = new Date();
@@ -363,7 +362,7 @@ async function prepare(cap, ctx) {
   if (!wizard) {
     return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'The Workday application wizard did not appear after sign-in.', page_url: ctx.applyUrl } };
   }
-  const captchaHit = await checkCaptcha(cap, ctx, wizard);
+  const captchaHit = await checkCaptcha(cap, ctx);
   if (captchaHit) return captchaHit;
   return { outcome: 'ok' };
 }

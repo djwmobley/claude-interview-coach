@@ -13,7 +13,6 @@
  * environment. The failure mode on a wrong selector is safe: a `waitFor({optional:true})` miss parks in
  * needs_human ('unrecognized_page') rather than guessing.
  */
-import { detectRecaptchaV3Script } from '../../browser/wall.js';
 import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
 import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
 
@@ -50,9 +49,7 @@ export const smartrecruiters = {
     }
 
     if (await detectCaptcha(cap, { selector: SELECTORS.captcha, sleep: ctx.sleep })) return captchaPark(cap, ctx);
-    if (typeof formInfo.text === 'string' && detectRecaptchaV3Script(formInfo.text)) {
-      return captchaPark(cap, ctx, 'A reCAPTCHA v3 script is present on this page; this is never solved automatically.');
-    }
+    // A reCAPTCHA v3 script alone is not a challenge (score-only, nothing is shown to a person), so it does not park.
 
     /** @type {any[]} the fill ledger the click-time audit re-reads */
     const ledger = [];

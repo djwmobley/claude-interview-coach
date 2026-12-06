@@ -20,7 +20,6 @@
  * cannot recognize what it sees parks in needs_human ('unrecognized_page', 'credential', or 'question' as
  * appropriate) instead of proceeding against a page it does not actually recognize.
  */
-import { detectRecaptchaV3Script } from '../../browser/wall.js';
 import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
 import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
 
@@ -30,7 +29,7 @@ const PRE_UPLOAD_SETTLE_MS = 1500;
 /** Selector contract this adapter targets. Grouped here (not inlined) so a future selector fix touches one place. */
 export const SELECTORS = Object.freeze({
   // A general page-loaded probe (NOT the auth gate) whose captured text is reused for the captcha check --
-  // exactly workday.js's checkCaptcha(cap, ctx, gate) single-probe pattern, run before the auth-gate check
+  // exactly workday.js's checkCaptcha(cap, ctx) single-probe pattern, run before the auth-gate check
   // even runs, so a captcha wall in front of a guest-reachable posting is caught either way.
   pageProbe: '[data-testid="icimsApplyPage"], .iCIMS_JobsTable, #icims_content_iframe, .icims-content, .iCIMS_MainWrapper',
   captcha: CAPTCHA_SELECTOR,
@@ -50,17 +49,15 @@ export const SELECTORS = Object.freeze({
 });
 
 /**
- * Captcha check: a DOM probe plus the reCAPTCHA v3 script-loader heuristic, reusing a prior waitFor
- * result's captured text -- the exact single-probe pattern workday.js's checkCaptcha uses. Never solved,
- * only detected.
+ * Captcha check: the shared detectCaptcha DOM/frame probe. A reCAPTCHA v3 script alone is score-only and
+ * never presents a challenge, so it does not park. Never solved, only detected.
  * @param {import('../apply-capability.js').ApplyCapability} cap
  * @param {any} ctx
- * @param {any} probeResult a prior waitFor() result whose `.text` may carry inline script markup
  * @param {number} [settleMs] wait before reading frames (a captcha frame can arrive after the page probe)
  */
-async function checkCaptcha(cap, ctx, probeResult, settleMs = 0) {
+async function checkCaptcha(cap, ctx, settleMs = 0) {
   const captchaHit = await detectCaptcha(cap, { selector: SELECTORS.captcha, settleMs, sleep: ctx.sleep });
-  if (captchaHit || (probeResult && typeof probeResult.text === 'string' && detectRecaptchaV3Script(probeResult.text))) {
+  if (captchaHit) {
     return captchaPark(cap, ctx);
   }
   return null;
@@ -95,7 +92,7 @@ async function fillProfileFieldsIfPresent(cap, ctx, ledger) {
 async function uploadDocumentsIfPresent(cap, ctx, ledger) {
   if (ctx.documents.resumePath || ctx.documents.coverletterPath) {
     // iCIMS injects its hCaptcha frame late; settle, then look again right before the upload.
-    const late = await checkCaptcha(cap, ctx, null, PRE_UPLOAD_SETTLE_MS);
+    const late = await checkCaptcha(cap, ctx, PRE_UPLOAD_SETTLE_MS);
     if (late) return { ok: false, pendingQuestion: late.pendingQuestion };
   }
   if (ctx.documents.resumePath) {
@@ -120,13 +117,13 @@ export const icims = {
    * @param {any} ctx
    */
   async run(cap, ctx) {
-    // (1) One gate probe, reused for both the captcha selector check and detectRecaptchaV3Script -- the
-    // workday.js checkCaptcha(cap, ctx, gate) single-probe pattern, run before the auth-gate check.
+    // (1) One gate probe, then the captcha check -- the
+    // workday.js checkCaptcha(cap, ctx) single-probe pattern, run before the auth-gate check.
     const gate = await cap.waitFor(SELECTORS.pageProbe, { optional: true, timeoutMs: 15000 });
     if (!gate) {
       return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Could not find the iCIMS apply page on this URL.', page_url: ctx.applyUrl } };
     }
-    const captchaHit = await checkCaptcha(cap, ctx, gate);
+    const captchaHit = await checkCaptcha(cap, ctx);
     if (captchaHit) return captchaHit;
 
     // (2) Mandatory-auth-panel probe. A dismissible "Sign In" header link never matches SELECTORS.authGate

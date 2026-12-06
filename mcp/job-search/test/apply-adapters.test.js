@@ -119,6 +119,15 @@ for (const [name, adapter, SEL] of [['greenhouse', greenhouse, GH_SEL], ['lever'
       assert.equal(ctx._submits.length, 0);
     });
 
+    test('a page with only a reCAPTCHA v3 script does not park for captcha', async () => {
+      const text = '<script src="https://www.google.com/recaptcha/api.js?render=6LcKEY"></script><script>grecaptcha.execute("6LcKEY", {action: "submit"});</script>';
+      const cap = makeFakeCap({ waitFor: { [SEL.formProbe]: { tagName: 'form', text } } });
+      const ctx = makeCtx();
+      const result = await adapter.run(cap, ctx);
+      assert.equal(result.outcome, 'submitted');
+      assert.equal(ctx._submits.length, 1);
+    });
+
     test('an unmatched REQUIRED custom question parks with a screenshot + pendingQuestion, never guesses', async () => {
       const cap = makeFakeCap({
         waitFor: {
@@ -267,3 +276,21 @@ for (const [name, adapter, SEL] of [['greenhouse', greenhouse, GH_SEL], ['lever'
     });
   });
 }
+
+describe('post-submit captcha challenge and spam or verification errors still park (existing post-click handling)', () => {
+  // The adapters hand the click to ctx.submit (runGuardedSubmit, src/apply/unattended-submit.js). After the click
+  // it polls pageState and classifies with confirmationSignal / classifyConfirmation (src/apply/submit-gate.js):
+  // a visible error element (spam, verification) gives needs_human submit_error; a challenge frame with no thanks
+  // text or URL gives no confirmation signal, so needs_human submit_unconfirmed. Greenhouse also passes
+  // makeSecurityCodeHook as onPostClick. This pins the classification those branches rely on.
+  test('an error element after the click is an error verdict; a challenge with no thanks signal is never confirmed', async () => {
+    const { confirmationSignal, classifyConfirmation } = await import('../src/apply/submit-gate.js');
+    const baseline = { text: 'Apply for this job', url: 'https://boards.greenhouse.io/acme/jobs/1' };
+    const spam = { text: 'Apply for this job', url: baseline.url, errors: ['Your application looks like spam. Please verify you are human.'] };
+    assert.equal(confirmationSignal('greenhouse', baseline, spam), 'error');
+    assert.equal(classifyConfirmation({ ats: 'greenhouse', baseline, after: spam, settled: spam }), 'error');
+    const challenge = { text: 'Apply for this job', url: baseline.url, frames: [{ url: 'https://www.google.com/recaptcha/api2/bframe?k=K', text: '', width: 400, height: 580, visible: true }] };
+    assert.equal(confirmationSignal('greenhouse', baseline, challenge), 'none');
+    assert.equal(classifyConfirmation({ ats: 'greenhouse', baseline, after: challenge, settled: challenge }), 'unconfirmed');
+  });
+});
