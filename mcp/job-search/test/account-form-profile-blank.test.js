@@ -6,7 +6,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyAccountForm } from '../src/apply/account-form.js';
+import { classifyAccountForm, THIRD_PARTY_RE } from '../src/apply/account-form.js';
 import { waitForContent, isBlankPage } from '../src/apply/adapters/company-site.js';
 
 const field = (/** @type {any} */ o = {}) => ({ type: 'text', autocomplete: '', name: '', id: '', label: '', placeholder: '', maxlength: null, inputmode: '', required: false, ...o });
@@ -31,6 +31,15 @@ describe('Auth0-style sign-up beside a third-party button', () => {
   test('sign in with Google beside it does not stop the sign-in form', () => {
     const f = base({ fields: [emailField()], passwordCount: 1, controls: [{ text: 'Sign in' }, { text: 'Continue with Google' }] });
     assert.equal(classifyAccountForm(snap(f), { source: 'login_wall' }), 'sign_in');
+  });
+});
+
+describe('THIRD_PARTY_RE', () => {
+  test('matches sign-in phrasing and bare provider names', () => {
+    for (const t of ['Continue with Google', 'Sign in with Microsoft', 'Log in with LinkedIn', 'Sign up with Apple', 'Apply with Indeed', 'Continue with SSO', 'Google', 'LinkedIn']) assert.equal(THIRD_PARTY_RE.test(t), true, t);
+  });
+  test('a bare "with" is a real control', () => {
+    for (const t of ['Submit with resume', 'Continue with application', 'Create account', 'Next', 'Apply with a referral']) assert.equal(THIRD_PARTY_RE.test(t), false, t);
   });
 });
 

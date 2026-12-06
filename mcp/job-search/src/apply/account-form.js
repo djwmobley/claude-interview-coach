@@ -27,10 +27,13 @@ const EMAIL_RE = /e-?mail/i;
 const IDENTIFIER_SOURCES = new Set(['login_wall', 'account_wall', 'apply_form_no_file']);
 
 /** A third-party sign-in control ("Continue with Google", "Sign in with Microsoft"): never counted, never clicked. */
-export const THIRD_PARTY_RE = /\bwith\b|google|linkedin|microsoft|apple|facebook|github|sso/i;
+// Third-party sign-in phrasing only: "<verb> with <provider>", or a control that is only a provider name. A bare
+// "with" ("Submit with a resume") is a real control and never matches.
+const PROVIDERS = 'google|linkedin|microsoft|apple|facebook|indeed|github|amazon|sso';
+export const THIRD_PARTY_RE = new RegExp(`\\b(?:sign[\\s-]?in|log[\\s-]?in|continue|sign[\\s-]?up|register|apply)\\s+with\\s+(?:${PROVIDERS})\\b|^\\s*(?:${PROVIDERS})\\s*$`, 'i');
 const SIGN_IN_MARK_RE = /sign in|log in|login|reset|forgot|recover/i;
-const FIRST_NAME_RE = /first[\s_-]*name|given[\s_-]*name|fname/i;
-const LAST_NAME_RE = /last[\s_-]*name|family[\s_-]*name|surname|lname/i;
+export const FIRST_NAME_RE = /first[\s_-]*name|given[\s_-]*name|fname/i;
+export const LAST_NAME_RE = /last[\s_-]*name|family[\s_-]*name|surname|lname/i;
 const PROFILE_FIELD_RE = /name|phone|mobile|tel\b|telephone/i;
 const CONSENT_RE = /consent|privacy|agree|terms/i;
 
@@ -81,7 +84,7 @@ export function classifyAccountForm(snap, opts = {}) {
     // form, not a credential form: the account step hands it back to the page loop (it never fills or submits it).
     if (emails === 0 && passwords === 0 && newPasswords === 0 && !s.hasFileInput && fields.length >= 2
       && fields.some((x) => FIRST_NAME_RE.test(fieldText(x))) && fields.some((x) => LAST_NAME_RE.test(fieldText(x)))
-      && fields.every((x) => x.type === 'tel' || PROFILE_FIELD_RE.test(fieldText(x)))
+      && fields.every((x) => x.type === 'tel' || x.type === 'checkbox' || PROFILE_FIELD_RE.test(fieldText(x)))
       && CONSENT_RE.test(String(f.text ?? ''))
       && !controls.some((t) => SIGN_IN_MARK_RE.test(t))) return 'profile';
 

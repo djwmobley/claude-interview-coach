@@ -81,11 +81,14 @@ function site(pages, start, o = {}) {
     async press(sel, key) { clicks.push(`press:${key}`); go(pages[cur].on?.__enter); },
     /** @param {string} sel @param {any} opts */
     async waitFor(sel, opts = {}) {
+      if (sel.includes('checkbox')) return pages[cur].boxes ?? [];
       if (sel === 'input[type="password"]' && opts.all) return Array.from({ length: pages[cur].snap.forms[0]?.passwordCount ?? 0 }, () => ({ tagName: 'input' }));
       if (/error|alert/i.test(sel)) return pages[cur].error ? { tagName: 'div', text: 'Something went wrong' } : null;
       return null;
     },
     async settle() {},
+    /** @param {string} sel */
+    async click(sel) { clicks.push(`box:${sel}`); order.push('box'); },
     async screenshot() { shots.push(pwFilled()); return { relPath: 'x', absPath: 'x' }; },
   };
   return { cap, clicks, fills, shots, now: () => cur, pwFilled, values: () => values };
@@ -111,7 +114,7 @@ function makeCtx(o = {}) {
   const ctx = {
     applyUrl: 'https://careers.acme-hr.com/jobs/1',
     tenantHost: 'jobs.other-tenant.example',
-    profile: { email: o.email === undefined ? EMAIL : o.email },
+    profile: { email: o.email === undefined ? EMAIL : o.email, fullName: 'Pat Q Example', phone: '5551230000' },
     listing: { title: 'Director', company: 'Acme' },
     sleep: async (/** @type {number} */ ms) => { sleeps.push(ms); },
     log: (/** @type {any} */ e) => logs.push(e),
@@ -143,6 +146,41 @@ function mail(o = {}) {
 
 const run = (/** @type {any} */ s, /** @type {any} */ c, /** @type {any} */ extra = {}) => accountStep(s.cap, c.ctx, { source: 'login_wall', acct: { used: false }, ...extra });
 const reason = (/** @type {any} */ r) => r?.pendingQuestion?.assisted_reason;
+
+describe('accountStep: profile form', () => {
+  const fld = (/** @type {any} */ o) => ({ type: 'text', autocomplete: '', name: '', id: '', label: '', placeholder: '', maxlength: null, inputmode: '', required: true, ...o });
+  const PROFILE = (/** @type {any} */ o = {}) => snapOf({
+    text: 'First name Last name Phone number I have read and agree to the Consent and Privacy Policy',
+    headings: ['Almost there'], controls: [{ text: 'Create account' }, { text: 'Continue with Google' }],
+    fields: [fld({ name: 'firstName', id: 'fn', label: 'First name' }), fld({ name: 'lastName', id: 'ln', label: 'Last name' }), fld({ type: 'tel', name: 'phoneNumber', id: 'ph', label: 'Phone number', required: false }), fld({ type: 'checkbox', name: 'consent', id: 'cb', label: 'Consent' })],
+    ...o,
+  });
+  test('fills name and phone, ticks the one consent box, clicks Create account once, then continues', async () => {
+    const order = /** @type {string[]} */ ([]);
+    const s = site({ prof: { snap: PROFILE(), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof', { order });
+    const c = makeCtx({ order });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.deepEqual(s.fills.filter((f) => f.value !== '').map((f) => f.value), ['Pat', 'Q Example', '5551230000']);
+    assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1);
+    assert.equal(s.clicks.filter((x) => x === 'create account').length, 1);
+    assert.equal(s.clicks.some((x) => /google/.test(x)), false);
+    assert.ok(order.indexOf('box') < order.indexOf('click:create account'), JSON.stringify(order));
+  });
+  test('more than one unchecked checkbox parks without filling or clicking', async () => {
+    const s = site({ prof: { snap: PROFILE(), boxes: [{ tagName: 'input' }, { tagName: 'input' }] } }, 'prof');
+    const r = await run(s, makeCtx());
+    assert.equal(reason(r), 'account_profile_incomplete');
+    assert.equal(s.fills.filter((f) => f.value !== '').length, 0);
+    assert.equal(s.clicks.length, 0);
+  });
+  test('still on the profile form after the click parks with the visible error text', async () => {
+    const s = site({ prof: { snap: PROFILE(), boxes: [{ tagName: 'input' }], error: true } }, 'prof');
+    const r = await run(s, makeCtx());
+    assert.equal(reason(r), 'account_profile_rejected');
+    assert.match(r.pendingQuestion.label, /Something went wrong/);
+    assert.equal(s.clicks.filter((x) => x === 'create account').length, 1);
+  });
+});
 
 describe('accountStep: create', () => {
   test('the password is saved before it is filled; both password inputs and the email are filled; the page then moves on', async () => {

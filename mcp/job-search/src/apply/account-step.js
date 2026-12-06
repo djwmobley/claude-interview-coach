@@ -25,7 +25,8 @@
  *   - one account attempt per run: a second entry parks account_loop.
  * A captcha is never solved here: the landing checks detect and park it before this step is reached.
  */
-import { classifyAccountForm, isEmail, isCodeField, THIRD_PARTY_RE } from './account-form.js';
+import { classifyAccountForm, isEmail, isCodeField, THIRD_PARTY_RE, FIRST_NAME_RE, LAST_NAME_RE } from './account-form.js';
+import { detectCaptcha, captchaPark } from './captcha.js';
 import { pickCodeMessage } from './account-code.js';
 import { isGmailAuthReason } from './gmail-verify.js';
 
@@ -50,6 +51,9 @@ const SIGN_IN_SUBMIT_RE = /^(?:sign in|log in|login|continue|next)\b/i;
 const CREATE_SUBMIT_RE = /\b(?:create|register|sign up|join|continue|next)\b/i;
 const CODE_SUBMIT_RE = /\b(?:verify|continue|confirm|next|sign in|log in)\b/i;
 const NEXT_RE = /^(?:next|continue)\b[^a-z0-9]*$/i;
+const PROFILE_SUBMIT_RE = /^(?:create account|create|continue|next|submit|save|finish|done)\b/i;
+/** Marker text of a snapshot field, the same shape the classifier reads. @param {any} f */
+const fieldTextOf = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => String(s ?? '')).join(' ');
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
@@ -282,6 +286,50 @@ async function drive(d) {
     return null;
   };
 
+  /**
+   * The follow-on profile form: first name, last name, phone from the profile, the one consent box, then the one
+   * submit control. A captcha parks before the click (never clicked). Still on the form afterward: park with its error text.
+   * @returns {Promise<any>} a park, or { outcome: 'continue' } once the page moved on
+   */
+  const doProfile = async (/** @type {any} */ snap) => {
+    const form = formOf(snap);
+    const fields = Array.isArray(form.fields) ? form.fields : [];
+    const incomplete = (/** @type {string} */ why) => park(ctx, 'account_profile_incomplete', `The profile form could not be completed (${why}); nothing was submitted. Apply by hand.`);
+    const first = fields.find((/** @type {any} */ f) => FIRST_NAME_RE.test(fieldTextOf(f)));
+    const last = fields.find((/** @type {any} */ f) => LAST_NAME_RE.test(fieldTextOf(f)));
+    const phone = fields.find((/** @type {any} */ f) => f.type === 'tel' || /phone|mobile|telephone/i.test(fieldTextOf(f)));
+    const parts = String(ctx.profile?.fullName ?? '').trim().split(/\s+/).filter(Boolean);
+    const phoneVal = String(ctx.profile?.phone ?? '').trim();
+    const others = fields.filter((/** @type {any} */ f) => f !== first && f !== last && f !== phone && f.type !== 'checkbox' && f.required === true);
+    if (!first || !last || parts.length < 2) return incomplete('no first and last name in the profile');
+    if (others.length > 0) return incomplete('it asks for another required field');
+    if (phone && !phoneVal && phone.required === true) return incomplete('no phone in the profile');
+    // The consent box: exactly one unchecked checkbox is ticked; more than one is a choice this step does not make.
+    const unchecked = await cap.waitFor('input[type="checkbox"]:not(:checked)', { all: true, optional: true, state: 'attached', timeoutMs: 300 });
+    const boxes = Array.isArray(unchecked) ? unchecked.length : 0;
+    if (boxes > 1) return incomplete('more than one unchecked checkbox');
+    const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '')).filter((/** @type {string} */ t) => !THIRD_PARTY_RE.test(t));
+    if (!uniqueMatch(texts, PROFILE_SUBMIT_RE)) return incomplete('no single submit control');
+
+    log({ action: 'profile' });
+    await safeFill(cap, fieldSelector(first), parts[0], 'first name');
+    await safeFill(cap, fieldSelector(last), parts.slice(1).join(' '), 'last name');
+    if (phone && phoneVal) await safeFill(cap, fieldSelector(phone), phoneVal, 'phone');
+    if (boxes === 1) {
+      try { await cap.click('input[type="checkbox"]:not(:checked) >> nth=0'); } catch { return incomplete('the consent box could not be ticked'); }
+    }
+    if (await detectCaptcha(cap, { sleep: ctx.sleep })) return captchaPark(cap, ctx);
+    await submit(form, PROFILE_SUBMIT_RE, fieldSelector(first));
+    const o = await observe('profile');
+    if (o.cls === 'profile') {
+      let shown = '';
+      try { const e = await cap.waitFor(ERROR_SEL, { optional: true, state: 'visible', timeoutMs: 300 }); shown = String(e?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200); } catch { shown = ''; }
+      log({ outcome: 'profile_rejected' });
+      return park(ctx, 'account_profile_rejected', `The profile form is still showing after Create account${shown ? `: ${shown}` : ''}. Apply by hand.`);
+    }
+    return { outcome: /** @type {const} */ ('continue') };
+  };
+
   /** Poll Gmail for the code, type it once, submit. @returns {Promise<any>} a park, or null once typed and submitted */
   const doCode = async (/** @type {any} */ snap) => {
     if (triggerMs === null) return unclear();
@@ -351,11 +399,10 @@ async function drive(d) {
     }
     source = null;
 
-    // A follow-on profile form (name, phone, consent) is an application form, not a credential form: nothing is
-    // typed or clicked here; the page loop re-reads it and fills or parks it.
+    // A follow-on profile form (name, phone, one consent box): filled from the profile, submitted, re-read.
     if (cls === 'profile') {
       log({ outcome: 'profile_form' });
-      return { outcome: /** @type {const} */ ('continue') };
+      return doProfile(snap);
     }
 
     if (cls === 'identifier') {
