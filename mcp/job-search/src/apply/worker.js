@@ -509,8 +509,10 @@ export async function runApplyWorker(applicationId, deps = {}) {
           }),
         }),
         // Unattended submit (spec item 2): the scripted post-finish step. The model never reaches it.
-        // company_site NEVER receives a submit step (explicit, not config-dependent): Damian clicks Submit.
-        submitStep: app.ats_type === 'workday' ? (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered }) : undefined,
+        // company_site gets the same scripted step (owner ruling 2026-12-06); every click still goes through runGuardedSubmit.
+        submitStep: app.ats_type === 'workday' ? (m) => workdaySubmitStep({ client, app, ledger: m.ledger, prefilledUnledgered: m.prefilledUnledgered })
+          : app.ats_type === 'company_site' ? (m) => companySiteSubmitStep({ client, app, ledger: m.ledger })
+          : undefined,
         // The scripted prelude has already used part of the worker's budget; the model gets what is left.
         runner: workdayDeps.runner ?? createAssistedRunner({
           profile: assistedProfile, env, logDir: env.JOBSEARCH_LOG_DIR, repoRoot: repoRoot(), spawn: nodeSpawn,
@@ -842,6 +844,42 @@ export async function runApplyWorker(applicationId, deps = {}) {
     });
     if (r.outcome === 'needs_human' && r.gate && r.gate.soft) {
       log({ evt: 'workday_submit_soft_park', application_id: s.app.id, reason: r.gate.reason });
+      return null;
+    }
+    return r;
+  }
+
+  /**
+   * company_site unattended submit: the scripted step after the model's VERIFIED finish, on the same tab. Same
+   * shape as workdaySubmitStep: the config is read FRESH (unreadable returns null, so the assisted
+   * awaiting_submit hand-off stays), and runGuardedSubmit's company_site mode owns the whole decision (captcha
+   * probe, structure check, ledger audit, marker, click, sent-text confirmation). A SOFT gate park (kill
+   * switch, ATS off, cap) returns null, so Damian can still submit by hand; a HARD park is a needs_human
+   * outcome. No model label ever decides the click.
+   * @param {{ client: import('pg').Client, app: any, ledger: any[] }} s
+   */
+  async function companySiteSubmitStep(s) {
+    /** @type {any} */
+    let fresh;
+    try {
+      fresh = loadFreshConfig();
+    } catch (err) {
+      log({ evt: 'company_site_submit_config_unreadable', application_id: s.app.id, ...errFields(err) });
+      return null;
+    }
+    if (!preludeCap) {
+      return { outcome: /** @type {const} */ ('needs_human'), clicked: false, pendingQuestion: { kind: SUBMIT_GATE_KIND, label: 'The careers-site tab was not available to the submit step; nothing was submitted.', page_url: s.app.apply_url ?? null } };
+    }
+    const documents = await loadLinkedDocuments(s.client, s.app);
+    const r = await runGuardedSubmit({
+      client: s.client, app: s.app, cap: preludeCap, mode: 'company_site', ledger: s.ledger,
+      loadConfig: () => fresh, exclusionCheck: runClickTimeExclusion,
+      resumeHash: () => hashLinkedFile(outputRoot, documents.resumePath),
+      resumeContent: () => checkLinkedResume(outputRoot, documents.resumePath),
+      sleep, log, ...submitTiming,
+    });
+    if (r.outcome === 'needs_human' && r.gate && r.gate.soft) {
+      log({ evt: 'company_site_submit_soft_park', application_id: s.app.id, reason: r.gate.reason });
       return null;
     }
     return r;

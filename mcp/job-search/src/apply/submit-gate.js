@@ -17,6 +17,7 @@
  */
 import { classifyStep, verifyResumeCards, isSubmitMarked, normalizeName } from './assisted/guard.js';
 import { WORKDAY_RULES } from './assisted/profiles/workday.js';
+import { COMPANY_SITE_SCOPE_SELECTOR } from './assisted/profiles/company-site.js';
 
 /** ATS types that can ever submit unattended. Indeed is never here; LinkedIn Easy Apply (morning run only) is. */
 export const UNATTENDED_ATS = Object.freeze(['greenhouse', 'lever', 'smartrecruiters', 'icims', 'dayforce', 'workday', 'company_site',
@@ -420,6 +421,94 @@ export function reviewWorkday(snap, o) {
   return { ok: true, reason: null };
 }
 
+/** Accessible names (normalized) of an employer careers site's final Submit control: a fixed set, never a model label. */
+export const COMPANY_SITE_SUBMIT_NAMES = Object.freeze(['submit', 'submit application', 'send application']);
+
+/** Names that mean the form has another step: a visible one parks (the Submit is not the last control). */
+const COMPANY_SITE_ADVANCE_NAMES = Object.freeze(['next', 'next step', 'continue', 'save and continue', 'save & continue']);
+
+/** The company_site click target: any button-like control, narrowed by COMPANY_SITE_SUBMIT_NAMES (clickSingle clicks only a unique match). */
+export const COMPANY_SITE_SUBMIT_TARGET = Object.freeze({ selector: 'button, input[type="submit"], [role="button"]', names: COMPANY_SITE_SUBMIT_NAMES });
+
+/** pageState request for a company_site form (no per-field probes: the audit reads the visible fields). */
+export const COMPANY_SITE_STATE_REQUEST = Object.freeze({ scopeSelector: COMPANY_SITE_SCOPE_SELECTOR, probes: Object.freeze([]) });
+
+/**
+ * A careers-site form's structure check, run on the snapshot taken immediately before the click: exactly
+ * ONE visible submit-named control and it is enabled; no visible Next or Continue; no unchecked consent
+ * box; no signature field. Total: anything unreadable parks.
+ * @param {any} snap
+ * @returns {{ ok: boolean, reason: string|null }}
+ */
+export function reviewCompanySite(snap) {
+  if (!snap || typeof snap !== 'object' || !Array.isArray(snap.buttons) || !Array.isArray(snap.fields)) return { ok: false, reason: 'snapshot_unreadable' };
+  const visibleButtons = snap.buttons.filter((/** @type {any} */ b) => b && b.visible === true);
+  const named = visibleButtons.filter((/** @type {any} */ b) => COMPANY_SITE_SUBMIT_NAMES.includes(normalizeName(b.name)));
+  const usable = named.filter((/** @type {any} */ b) => b.enabled === true);
+  if (named.length !== 1 || usable.length !== 1) return { ok: false, reason: `submit_controls_${named.length}_${usable.length}` };
+  if (visibleButtons.some((/** @type {any} */ b) => COMPANY_SITE_ADVANCE_NAMES.includes(normalizeName(b.name)))) return { ok: false, reason: 'not_final_step' };
+  for (const f of snap.fields) {
+    if (!f || f.visible !== true) continue;
+    if (f.type === 'checkbox' && f.checked !== true && CONSENT_LABEL_RE.test(String(f.label ?? ''))) return { ok: false, reason: 'consent_unchecked' };
+    if (SIGNATURE_RE.test(`${f.label ?? ''} ${f.name ?? ''} ${f.automationId ?? ''}`)) return { ok: false, reason: 'signature_field' };
+  }
+  return { ok: true, reason: null };
+}
+
+/**
+ * Audit for a careers-site form on the assisted ledger ({ question, value, kind, source, bank_key }).
+ * auditReview cannot be used as-is: it looks for each ledger value in the scope's TEXT, and a form's typed
+ * values are input values, not text. Same rules, read from the fields instead: every ledger source is
+ * allowed for its label, no placeholder value, every non-checkbox ledger value is shown by a visible field,
+ * every visible filled text-like field is a ledger value (no unledgered or prefilled value), no validation
+ * error, and the editable-field audit (required empty, consent, signature) holds. Total.
+ * @param {any} snap
+ * @param {any[]} ledger
+ * @returns {{ ok: boolean, problems: string[] }}
+ */
+export function auditCompanySite(snap, ledger) {
+  /** @type {string[]} */
+  const problems = [];
+  if (!snap || typeof snap !== 'object' || !Array.isArray(snap.fields) || !Array.isArray(snap.errors)) return { ok: false, problems: ['snapshot_unreadable'] };
+  if (snap.errors.length > 0) problems.push('validation_error_visible');
+  if (!Array.isArray(ledger)) return { ok: false, problems: [...problems, 'ledger_missing'] };
+  const digits = (/** @type {string} */ v) => v.replace(/\D/g, '');
+  /** @type {SnapField[]} */
+  const visible = snap.fields.filter((/** @type {any} */ f) => f && f.visible === true && f.disabled !== true);
+  /** @type {Set<string>} */
+  const shown = new Set();
+  for (const f of visible) for (const v of [f.value, f.selectedText, f.fileName]) if (typeof v === 'string' && v !== '') shown.add(collapse(v));
+  const shownDigits = [...shown].map(digits).filter((d) => d.length >= 7);
+  /** @type {Set<string>} */
+  const ledgerValues = new Set();
+  for (const e of ledger) {
+    const label = typeof e?.question === 'string' && e.question ? e.question : String(e?.bank_key ?? 'field');
+    if (!sourceAllowed(e, label)) problems.push(`source_not_allowed:${label}`);
+    if (e?.kind === 'checkbox') continue;
+    if (isPlaceholder(e?.value, label)) { problems.push(`placeholder_value:${label}`); continue; }
+    const v = collapse(e.value);
+    ledgerValues.add(v);
+    const found = shown.has(v) || (digits(v).length >= 7 && shownDigits.some((d) => d.includes(digits(v))));
+    if (!found) problems.push(`field_missing_value:${label}`);
+  }
+  const ledgerDigits = [...ledgerValues].map(digits).filter((d) => d.length >= 7);
+  const editable = auditForm({ ...snap, scopeFound: true, errors: [], probes: {} }, []);
+  for (const p of editable.problems) {
+    // auditForm has no probes here, so it flags every filled required field as unledgered; the value check below replaces that.
+    if (p.startsWith('required_unledgered:') || p.startsWith('unledgered_value:')) continue;
+    problems.push(p);
+  }
+  for (const f of visible) {
+    if (f.type === 'checkbox' || f.type === 'radio' || f.type === 'file' || f.type === 'hidden') continue;
+    const raw = f.tag === 'select' ? f.selectedText : f.value;
+    if (typeof raw !== 'string' || raw === '' || isPlaceholder(raw, f.label)) continue;
+    const v = collapse(raw);
+    const ok = ledgerValues.has(v) || (digits(v).length >= 7 && ledgerDigits.some((d) => d.includes(digits(v)) || digits(v).includes(d)));
+    if (!ok) problems.push(`unledgered_value:${f.label || f.name || `field ${f.idx}`}`);
+  }
+  return { ok: problems.length === 0, problems };
+}
+
 /**
  * "Application sent" text per ATS (C6). Deliberately narrower than "thank you": a page that merely thanks
  * the visitor for their interest is not a confirmation. Workday reuses the assisted profile's own rule.
@@ -427,6 +516,9 @@ export function reviewWorkday(snap, o) {
 export const SENT_TEXT = Object.freeze({
   default: /\bthank you for (?:applying|your application|submitting your application)\b|\b(?:your )?application (?:has been |was )?(?:received|submitted|complete(?:d)?)\b|\bwe(?:'ve| have) received your application\b|\bsuccessfully submitted\b/i,
   workday: new RegExp(WORKDAY_RULES.sent.source, WORKDAY_RULES.sent.flags),
+  // company_site: the default rule WITHOUT the bare "complete(d)" alternative. An arbitrary careers site
+  // often shows an "Application complete" step header or progress label before anything is sent.
+  company_site: /\bthank you for (?:applying|your application|submitting your application)\b|\b(?:your )?application (?:has been |was )?(?:received|submitted)\b|\bwe(?:'ve| have) received your application\b|\bsuccessfully submitted\b/i,
 });
 
 /**
@@ -469,7 +561,7 @@ export function thanksUrlMatches(ats, url) {
 
 /** @param {string} ats */
 function sentRe(ats) {
-  return ats === 'workday' ? SENT_TEXT.workday : SENT_TEXT.default;
+  return ats === 'workday' ? SENT_TEXT.workday : ats === 'company_site' ? SENT_TEXT.company_site : SENT_TEXT.default;
 }
 
 /**

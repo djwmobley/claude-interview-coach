@@ -93,14 +93,14 @@ describe('finding 3: Next needs a textual step indicator with N < M', () => {
   });
 });
 
-describe('finding 4: company_site never gets a submit step', () => {
-  test('worker passes submitStep only for workday', () => {
-    assert.match(read('src/apply/worker.js'), /submitStep: app\.ats_type === 'workday' \? \(m\) => workdaySubmitStep\([^)]*\) : undefined/);
+describe('finding 4 (superseded 2026-12-06): company_site gets the scripted submit step behind the gate', () => {
+  test('worker passes submitStep for workday and company_site only', () => {
+    assert.match(read('src/apply/worker.js'), /submitStep: app\.ats_type === 'workday' \? \(m\) => workdaySubmitStep\([^)]*\)\s*: app\.ats_type === 'company_site' \? \(m\) => companySiteSubmitStep\([^)]*\)\s*: undefined/);
   });
-  test('the submit gate parks company_site even with every flag on', () => {
+  test('the submit gate submits company_site once every check holds and its flag is on', () => {
     const cfg = unattendedSubmitConfig({ autoApply: { atsAllow: ['company_site'], unattendedSubmit: { enabled: true, ats: { company_site: true }, dailySubmitCap: 5 } } });
     const r = classifyPreSubmit(/** @type {any} */ ({ ats: 'company_site', config: cfg, markerEver: false, exclusion: { branch: 'eligible' }, resume: { expected: 'h', actual: 'h' }, resumeContent: { ok: true }, review: { ok: true }, audit: { ok: true, problems: [] }, count: { used: 0, cap: 5 } }));
-    assert.equal(r.action, 'park');
+    assert.equal(r.action, 'submit');
   });
 });
 

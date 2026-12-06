@@ -31,7 +31,9 @@ import { findManualLock } from '../core/manual-lock.js';
 import {
   classifyPreSubmit, unattendedSubmitConfig, auditForm, auditReview, reviewSingleForm, reviewWorkday, confirmationSignal,
   classifyConfirmation, SUBMIT_GATE_KIND, SUBMIT_ERROR_KIND, WORKDAY_SUBMIT_TARGET, WORKDAY_STATE_REQUEST, PRE_SUBMIT_REASONS,
+  reviewCompanySite, auditCompanySite, COMPANY_SITE_SUBMIT_TARGET, COMPANY_SITE_STATE_REQUEST,
 } from './submit-gate.js';
+import { detectCaptcha } from './captcha.js';
 
 /**
  * The SAME value as src/apply/worker.js EXCLUSION_LOCK_NAMESPACE (the claim-time recheck's dedup-root
@@ -93,7 +95,8 @@ export async function clickTimeExclusionCheck(client, app, exclusionConfig) {
  * @property {import('pg').ClientBase} client the worker's dedicated connection (holds the per-app lock)
  * @property {{ id: number, listing_id: number, apply_url: string|null, ats_type: string, resume_hash: string|null }} app
  * @property {any} cap the apply capability (pageState, clickSingle)
- * @property {'form'|'workday'} mode
+ * @property {'form'|'workday'|'company_site'} mode company_site: the assisted ledger of an employer careers-site
+ *   form (reviewCompanySite + auditCompanySite, a pre-click captcha probe); the click is never chosen by a model
  * @property {string} [submitSelector] form mode: the adapter's submit selector
  * @property {string} [scopeSelector] form mode: the adapter's form selector
  * @property {any[]} ledger form mode: { key, selector, label, value, source, bankKey?, fallbackUsed?, controlType };
@@ -138,7 +141,31 @@ export async function runGuardedSubmit(p) {
     return gatePark({ reason: 'application_locked', soft: false, label: PRE_SUBMIT_REASONS.application_locked.label, detail: null });
   }
   try {
-    const stateReq = mode === 'workday'
+    if (mode === 'company_site') {
+      // Pre-click captcha probe (detect only, never solved). A hit, or a probe that cannot run, parks: no marker, no click.
+      /** @type {any} */
+      let hit = null;
+      try {
+        hit = await detectCaptcha(cap);
+      } catch (err) {
+        hit = { kind: 'unknown', via: 'probe_failed' };
+        log({ evt: 'submit_captcha_probe_failed', application_id: app.id, ...errFields(err) });
+      }
+      if (hit) {
+        log({ evt: 'submit_gate_park', application_id: app.id, reason: 'captcha_present', soft: false, detail: `${hit.kind} via ${hit.via}` });
+        /** @type {any} */
+        const pq = { kind: 'captcha', label: 'A CAPTCHA challenge is present before the final Submit; it is never solved automatically. Nothing was submitted.', page_url: pageUrl };
+        try {
+          pq.screenshot = (await cap.screenshot()).relPath;
+        } catch {
+          /* no screenshot: the park still stands */
+        }
+        return { outcome: 'needs_human', clicked: false, gate: { reason: 'captcha_present', soft: false }, pendingQuestion: pq };
+      }
+    }
+    const stateReq = mode === 'company_site'
+      ? { scopeSelector: COMPANY_SITE_STATE_REQUEST.scopeSelector, probes: [] }
+      : mode === 'workday'
       ? { ...WORKDAY_STATE_REQUEST }
       : { scopeSelector: p.scopeSelector, submitSelector: p.submitSelector, probes: (p.ledger ?? []).map((e) => ({ key: e.key, selector: e.selector })) };
 
@@ -180,9 +207,11 @@ export async function runGuardedSubmit(p) {
     }
     const usc = config ? unattendedSubmitConfig(config) : null;
     const review = !baseline ? { ok: false, reason: 'snapshot_failed' }
-      : mode === 'workday' ? reviewWorkday(baseline, { expectedResume: p.expectedResume ?? null }) : reviewSingleForm(baseline);
+      : mode === 'workday' ? reviewWorkday(baseline, { expectedResume: p.expectedResume ?? null })
+      : mode === 'company_site' ? reviewCompanySite(baseline) : reviewSingleForm(baseline);
     const audit = !baseline ? { ok: false, problems: ['snapshot_failed'] }
-      : mode === 'workday' ? auditReview(baseline, p.ledger) : auditForm(baseline, p.ledger);
+      : mode === 'workday' ? auditReview(baseline, p.ledger)
+      : mode === 'company_site' ? auditCompanySite(baseline, p.ledger) : auditForm(baseline, p.ledger);
     const verdict = classifyPreSubmit(!usc ? null : {
       ats,
       config: usc,
@@ -211,7 +240,8 @@ export async function runGuardedSubmit(p) {
     }
     log({ evt: 'apply_submit_request_sent', application_id: app.id, cap_used: reserved.used });
 
-    const target = mode === 'workday' ? WORKDAY_SUBMIT_TARGET : { selector: String(p.submitSelector), names: null };
+    const target = mode === 'workday' ? WORKDAY_SUBMIT_TARGET
+      : mode === 'company_site' ? COMPANY_SITE_SUBMIT_TARGET : { selector: String(p.submitSelector), names: null };
     /** @type {{ clicked: boolean, count: number }} */
     let click;
     const firstClickAt = now();

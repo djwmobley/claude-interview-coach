@@ -554,6 +554,7 @@ export const autoApplySchema = z.object({
       dayforce: z.boolean().default(false),
       workday: z.boolean().default(false),
       linkedin: z.boolean().default(false),
+      company_site: z.boolean().default(false),
     }).strict().default({}),
     dailySubmitCap: z.number().int().min(1).max(25).default(5),
   }).strict().default({}),
