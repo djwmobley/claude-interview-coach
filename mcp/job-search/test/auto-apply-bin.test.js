@@ -1158,7 +1158,7 @@ describe('runSingleApplication: --application re-drive (submit-on-resume spec se
       env: {},
       log: () => {},
       config: {
-        autoApply: { fitFloor: 60, floors: FLOORS, atsAllow: ['greenhouse'], dailyCap: 5 },
+        autoApply: { fitFloor: 60, floors: FLOORS, atsAllow: ['greenhouse'], dailyCap: 50 },
         adapters: { run: { timezone: 'America/Chicago' } },
         configDir: outputRoot,
       },
