@@ -261,6 +261,16 @@ export function sameSiteAfterSignIn(beforeUrl, afterUrl) {
   return Object.entries(SIGN_IN_IDENTITY_HOSTS).some(([suffix, idHost]) => hostIs(b, suffix) && a === idHost);
 }
 /**
+ * Page chrome that is never an Apply or sign-in path: a link or button whose whole label is Close, or whose label
+ * names privacy, cookies, terms, accessibility or consent preferences. Set aside for the S1 count on any host.
+ * @param {any} c
+ */
+function isPageChrome(c) {
+  if (!c || (c.role !== 'link' && c.role !== 'button')) return false;
+  const n = String(c.name ?? '').trim();
+  return /^(?:close|×|x)$/i.test(n) || /\b(?:privacy|cookies?|terms(?: of (?:service|use))?|terms and conditions|accessibility|(?:manage|your) (?:your )?preferences)\b/i.test(n);
+}
+/**
  * S1: the one control that is a bare "Sign in" / "Log in" (whole label, case-insensitive), or null. Same-host links
  * (site navigation) are set aside; any other control, or a second candidate, or a candidate on another host, gives null.
  * A button has no href, so its host is '' and counts as the page's own.
@@ -270,7 +280,7 @@ export function soleSignInControl(controls, pageUrl) {
   const ph = hostOf(pageUrl);
   if (!ph || !Array.isArray(controls)) return null;
   const isSignIn = (/** @type {any} */ c) => /^(?:sign in|log in)$/i.test(String(c?.name ?? '').trim());
-  const rest = controls.filter((c) => !(c.role === 'link' && c.host === ph && !isSignIn(c)));
+  const rest = controls.filter((c) => isSignIn(c) || !((c.role === 'link' && c.host === ph) || isPageChrome(c)));
   if (rest.length !== 1) return null;
   const c = rest[0];
   if (!isSignIn(c) || (c.labels ?? []).some((l) => !/^(?:sign in|log in)$/i.test(String(l).trim()))) return null;

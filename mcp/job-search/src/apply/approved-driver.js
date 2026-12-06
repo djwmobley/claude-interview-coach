@@ -60,6 +60,21 @@ const PARK_LABELS = Object.freeze({
 });
 
 /**
+ * True when the most recent approval of this application was made by the cli and its note starts with
+ * "owner directed submit": the owner chose to submit despite a failed resume review. Any later approval by
+ * another actor or note replaces it, so it never carries over.
+ * @param {import('pg').ClientBase} client @param {number} applicationId
+ */
+async function ownerDirectedSubmit(client, applicationId) {
+  const r = await client.query(
+    `SELECT actor, note FROM ic_job_application_events WHERE application_id = $1 AND kind = 'state' AND to_state = 'approved' ORDER BY id DESC LIMIT 1`,
+    [applicationId],
+  );
+  const e = r.rows[0];
+  return Boolean(e && e.actor === 'cli' && typeof e.note === 'string' && e.note.startsWith('owner directed submit'));
+}
+
+/**
  * @param {{ ats_type: string, apply_easy_only: boolean|null, submitMarker: boolean, partialDraft: { marked: boolean, allowed: boolean },
  *   exclusionBranch: string, blockers: { blocked: boolean, blockedReason: string|null, siblingActive: boolean }, expired: boolean, resume_doc_id: number|null, resumeReviewBlocked?: boolean }} f
  * @param {{ atsAllow: string[] }} ctx
@@ -327,7 +342,7 @@ export async function runApprovedDriver(deps) {
       ats_type: app.ats_type, apply_easy_only: l.apply_easy_only === null || l.apply_easy_only === undefined ? null : Boolean(l.apply_easy_only),
       submitMarker: await hasSubmitRequestSentEver(client, app.id), partialDraft: await partialDraftDriveStatus(client, app.id),
       exclusionBranch: excl.branch, blockers, expired: Boolean(l.expired_at), resume_doc_id: app.resume_doc_id ?? null,
-      resumeReviewBlocked: app.resume_doc_id ? (await resumeDocDecision(client, Number(app.resume_doc_id))).blocked : false,
+      resumeReviewBlocked: app.resume_doc_id ? ((await resumeDocDecision(client, Number(app.resume_doc_id))).blocked && !(await ownerDirectedSubmit(client, app.id))) : false,
     }, { atsAllow: Array.isArray(deps.freshConfig()?.autoApply?.atsAllow) ? deps.freshConfig().autoApply.atsAllow : [] });
   }
 }

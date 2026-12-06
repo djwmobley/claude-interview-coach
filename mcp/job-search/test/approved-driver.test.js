@@ -49,7 +49,7 @@ async function seed(o = {}) {
   await c.query(`UPDATE ic_job_applications SET state = $2, resume_doc_id = $3, pending_question = $4::jsonb, review_verdict = $5 WHERE id = $1`,
     [app.id, state, docId, state === 'needs_human' ? JSON.stringify(o.pq ?? { kind: 'question', label: 'x' }) : null, o.verdict ?? null]);
   // A real approval event, as approve() would write.
-  if (state === 'approved') await c.query(`INSERT INTO ic_job_application_events (application_id, kind, from_state, to_state, actor) VALUES ($1, 'state', 'docs_ready', 'approved', 'auto')`, [app.id]);
+  if (state === 'approved') await c.query(`INSERT INTO ic_job_application_events (application_id, kind, from_state, to_state, actor, note) VALUES ($1, 'state', 'docs_ready', 'approved', $2, $3)`, [app.id, o.approvalActor ?? 'auto', o.approvalNote ?? null]);
   return { id: Number(app.id), listingId, n, url };
 }
 
@@ -180,6 +180,22 @@ describe('resume review gate at submit (reuseDecision)', () => {
     const out = await runApprovedDriver(deps);
     assert.deepEqual(h.driven, [a.id]);
     assert.equal(out.results[0].outcome, 'drove_ok');
+  });
+  test('a FAIL honors an approval by cli whose note starts with "owner directed submit"', async () => {
+    const a = await seed({ docActor: 'mcp', verdict: 'FAIL', approvalActor: 'cli', approvalNote: 'owner directed submit 2026-12-06 despite networking-gap review FAIL' });
+    const { h, deps } = driverDeps({ onlyId: a.id });
+    await runApprovedDriver(deps);
+    assert.deepEqual(h.driven, [a.id]);
+  });
+  test('a FAIL still parks when the approval is not cli, or the note is not the owner phrase', async () => {
+    const wrongActor = await seed({ docActor: 'mcp', verdict: 'FAIL', approvalActor: 'dashboard', approvalNote: 'owner directed submit 2026-12-06' });
+    const wrongNote = await seed({ docActor: 'mcp', verdict: 'FAIL', approvalActor: 'cli', approvalNote: 'approved anyway' });
+    for (const a of [wrongActor, wrongNote]) {
+      const { h, deps } = driverDeps({ onlyId: a.id });
+      const out = await runApprovedDriver(deps);
+      assert.deepEqual(h.driven, []);
+      assert.equal(out.results[0].reason, 'resume_review_not_pass');
+    }
   });
   test('a generated doc with a PASS submits', async () => {
     const a = await seed({ docActor: 'mcp', verdict: 'PASS' });
