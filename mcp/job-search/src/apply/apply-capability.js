@@ -320,6 +320,12 @@ const ACCOUNT_FORM_STATE_FN = (_root) => {
     return !el.closest('[hidden], [aria-hidden="true"]');
   };
   const textOf = (/** @type {Element|null} */ el) => (el ? clip(/** @type {HTMLElement} */ (el).innerText || el.textContent, 300) : '');
+  // The ONLY value read: an <input type=submit|button>'s value attribute is its visible label. The type is
+  // checked first; every other input (password, email, text...) is never read for its value.
+  const buttonValue = (/** @type {any} */ el) => {
+    const t = el && el.tagName === 'INPUT' ? String(el.type || '').toLowerCase() : '';
+    return t === 'submit' || t === 'button' ? el.getAttribute('value') : '';
+  };
   const labelOf = (/** @type {any} */ el) => {
     const parts = [];
     if (el.labels && el.labels.length) for (const l of Array.from(el.labels)) parts.push(textOf(/** @type {Element} */ (l)));
@@ -363,7 +369,7 @@ const ACCOUNT_FORM_STATE_FN = (_root) => {
   for (const [key, g] of groups) {
     const scope = key || document.body;
     const controls = Array.from(scope.querySelectorAll(controlSel)).filter((c) => isVisible(c))
-      .map((c) => ({ text: clip(/** @type {HTMLElement} */ (c).innerText || c.getAttribute('aria-label') || c.getAttribute('title'), 80) })).slice(0, 12);
+      .map((c) => ({ text: clip(/** @type {HTMLElement} */ (c).innerText || buttonValue(c) || c.getAttribute('aria-label') || c.getAttribute('title'), 80) })).slice(0, 12);
     forms.push({
       action: key ? clip(key.getAttribute('action'), 200) : '', text: textOf(scope).slice(0, 300), headings,
       controls, fields: g.fields, passwordCount: g.passwordCount, newPasswordCount: g.newPasswordCount,

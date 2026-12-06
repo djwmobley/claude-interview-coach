@@ -188,7 +188,10 @@ describe('cap.accountFormState', () => {
     const src = page.calls[0].fnSource;
     assert.ok(src.length > 200, 'the in-page function source was captured');
     assert.doesNotMatch(src, /\.value\b/, 'never reads .value');
-    assert.doesNotMatch(src, /getAttribute\(\s*['"]value['"]/, 'never reads the value attribute');
+    // The one allowed value read: a single helper that checks the input type first, then getAttribute('value').
+    const reads = src.match(/getAttribute\(\s*['"]value['"]\s*\)/g) || [];
+    assert.equal(reads.length, 1, 'exactly one value-attribute read');
+    assert.match(src, /=== 'submit' \|\| \w+ === 'button' \? \w+\.getAttribute\('value'\)/, 'guarded by an exact submit/button type check');
     assert.doesNotMatch(src, /\.(click|focus|dispatchEvent|submit|setAttribute|removeAttribute)\s*\(/, 'read-only');
     assert.match(src, /password/);
   });
@@ -199,5 +202,58 @@ describe('cap.accountFormState', () => {
     const cap = makeApplyCapability(/** @type {any} */ (page), { signal: ac.signal, applicationId: 1, outputRoot: '/tmp' });
     await assert.rejects(() => cap.accountFormState());
     assert.equal(page.calls.length, 0);
+  });
+});
+
+/** Runs the real in-page function against a minimal fake DOM (no browser). */
+async function runInPage(/** @type {{ inputs: any[], controls: any[] }} */ dom) {
+  class FakeEl {}
+  const mk = (/** @type {any} */ o) => Object.assign(new FakeEl(), {
+    tagName: 'INPUT', type: 'text', id: '', labels: [], innerText: '', textContent: '', maxLength: -1,
+    getBoundingClientRect: () => ({ width: 10, height: 10 }),
+    closest: () => null,
+    getAttribute(/** @type {string} */ n) { return this.attrs && n in this.attrs ? this.attrs[n] : null; },
+    ...o,
+  });
+  const inputs = dom.inputs.map(mk);
+  const controls = dom.controls.map(mk);
+  const body = mk({ tagName: 'BODY', innerText: 'Sign in', querySelectorAll: () => controls });
+  const doc = {
+    body,
+    getElementById: () => null,
+    querySelectorAll: (/** @type {string} */ sel) => (sel.startsWith('input') ? inputs : []),
+  };
+  const g = /** @type {any} */ (globalThis);
+  const saved = { document: g.document, Element: g.Element, getComputedStyle: g.getComputedStyle };
+  g.document = doc; g.Element = FakeEl; g.getComputedStyle = () => ({ visibility: 'visible', display: 'block' });
+  try {
+    const page = fakePage(null);
+    page.$eval = async (/** @type {string} */ _s, /** @type {Function} */ fn) => fn({});
+    const cap = makeApplyCapability(/** @type {any} */ (page), { signal: new AbortController().signal, applicationId: 1, outputRoot: '/tmp' });
+    return await cap.accountFormState();
+  } finally {
+    g.document = saved.document; g.Element = saved.Element; g.getComputedStyle = saved.getComputedStyle;
+  }
+}
+
+describe('cap.accountFormState: control text of submit inputs, no other value reads', () => {
+  test('email input plus <input type=submit value="Next"> classifies as identifier', async () => {
+    const out = await runInPage({
+      inputs: [{ type: 'email', attrs: { type: 'email', name: 'email', autocomplete: 'email', value: 'me@example.com' }, value: 'me@example.com' }],
+      controls: [{ type: 'submit', attrs: { type: 'submit', value: 'Next' }, value: 'Next', id: 'edit-action-next' }],
+    });
+    assert.deepEqual(out.forms[0].controls, [{ text: 'Next' }]);
+    assert.equal(classifyAccountForm(out, { source: 'login_wall' }), 'identifier');
+  });
+  test('a password input value never appears in the state output', async () => {
+    const out = await runInPage({
+      inputs: [
+        { type: 'email', attrs: { type: 'email', name: 'email', autocomplete: 'email' } },
+        { type: 'password', attrs: { type: 'password', value: 'secret123' }, value: 'secret123' },
+      ],
+      controls: [{ type: 'submit', attrs: { type: 'submit', value: 'Sign in' }, value: 'Sign in' }],
+    });
+    assert.equal(out.forms[0].passwordCount, 1);
+    assert.doesNotMatch(JSON.stringify(out), /secret123/);
   });
 });
