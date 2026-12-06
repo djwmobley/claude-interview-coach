@@ -203,6 +203,24 @@ async function pickForm(cap) {
 }
 
 /**
+ * H4 "apply" gate: true when the picked form's id, the page URL path, or the snapshot's first form action contains
+ * "apply" (case-insensitive). A weak signal, not proof of an application. Never throws.
+ * @param {any} cap @param {{ url?: unknown }} state @param {{ id?: string|null }} form
+ */
+async function applyGate(cap, state, form) {
+  const has = (/** @type {unknown} */ s) => /apply/i.test(String(s ?? ''));
+  let path = '';
+  try { path = new URL(String(state.url)).pathname; } catch { path = ''; }
+  if (has(form.id) || has(path)) return true;
+  try {
+    const snap = await cap.accountFormState();
+    return has(snap?.forms?.[0]?.action);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * @param {import('../apply-capability.js').ApplyCapability} cap0
  * @param {any} ctx
  * @returns {Promise<{ outcome: 'ok', landedUrl: string, landedText: string } | { outcome: 'needs_human', pendingQuestion: any }>}
@@ -257,10 +275,10 @@ async function pageStepLoop(cap0, ctx, trail, st) {
   const clicked = new Set();
   /** PR C2: one scripted account attempt per run (a second entry parks account_loop). */
   const acct = { used: false };
-  /** Run the account step at a park point: null = park as today, 'continue' = re-read the page, else the park. @param {'login_wall'|'revealed_no_form'|'account_wall'} source */
-  const tryAccount = async (source) => {
+  /** Run the account step at a park point: null = park as today, 'continue' = re-read the page, else the park. @param {'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file'} source @param {{ gate?: boolean, formId?: string|null }} [extra] */
+  const tryAccount = async (source, extra = {}) => {
     st.stage = 'account';
-    const r = await accountStep(cap, ctx, { source, acct, skipHost: isIdentityProviderHost });
+    const r = await accountStep(cap, ctx, { source, acct, skipHost: isIdentityProviderHost, ...extra });
     if (r === null) return null;
     return r.outcome === 'continue' ? 'continue' : r;
   };
@@ -295,7 +313,16 @@ async function pageStepLoop(cap0, ctx, trail, st) {
         }
       }
       // The profile scope is "the form with a file input"; a chosen form without one has no resume upload to verify.
-      if (!picked.form.hasFile || fileFormEls.length !== 1) return park(ctx, 'unrecognized_page', 'The application form has no single resume upload control; apply by hand.', { assisted_reason: 'no_resume_upload', ...(trail.length ? { page_steps: trail } : {}) });
+      if (!picked.form.hasFile || fileFormEls.length !== 1) {
+        // H4: an email-first apply form with no file input at all may be an account step (identifier, sign in, create, code).
+        // Weak "apply" gate (form id, URL path, or the form's action); one account attempt per run, else park as today.
+        if (!picked.form.hasFile && fileFormEls.length === 0 && !acct.used && typeof ctx.credentialsFor === 'function') {
+          const a = await tryAccount('apply_form_no_file', { gate: await applyGate(cap, state, picked.form), formId: picked.form.id ?? null });
+          if (a === 'continue') continue;
+          if (a) return a;
+        }
+        return park(ctx, 'unrecognized_page', 'The application form has no single resume upload control; apply by hand.', { assisted_reason: 'no_resume_upload', ...(trail.length ? { page_steps: trail } : {}) });
+      }
       if (landedHost && typeof ctx.rescope === 'function') ctx.rescope(landedHost);
       return { outcome: 'ok', landedUrl: state.url, landedText: String(state.text ?? '') };
     }

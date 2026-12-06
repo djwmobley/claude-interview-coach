@@ -284,3 +284,17 @@ describe('D2: sign_in and create need exactly one visible email input', () => {
     assert.equal(byName.phone, true);
   });
 });
+
+describe('classifyAccountForm: apply_form_no_file source', () => {
+  test('identifier is allowed from apply_form_no_file', () => {
+    assert.equal(cls(snap([form()]), 'apply_form_no_file'), 'identifier');
+  });
+  test('revealed_no_form still never yields identifier', () => {
+    assert.equal(cls(snap([form()]), 'revealed_no_form'), 'unclear');
+  });
+  test('E5: NOT_IDENTIFIER_RE also reads the form id and the URL path', () => {
+    assert.equal(classifyAccountForm(snap([form()]), { source: 'apply_form_no_file', formId: 'job-alert-apply' }), 'unclear');
+    assert.equal(classifyAccountForm(snap([form()]), { source: 'apply_form_no_file', path: '/talent-community/apply' }), 'unclear');
+    assert.equal(classifyAccountForm(snap([form()]), { source: 'apply_form_no_file', formId: 'mp-job-apply', path: '/job-apply/1' }), 'identifier');
+  });
+});

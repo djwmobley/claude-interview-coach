@@ -285,3 +285,21 @@ describe('pickCodeMessage (A3)', () => {
     assert.deepEqual(msgs.map((m) => m.id), ['a', 'b']);
   });
 });
+
+describe('parseSiteCodeMessage: rule (b) hostname boundary', () => {
+  const H = { sentAfterMs: 1_000_000, siteHost: 'ase.com' };
+  const viaBody = (/** @type {string} */ t) => parseSiteCodeMessage(msg({ from: 'noreply@vendor.example', text: `Your verification code is 482913. ${t}` }), H);
+  test('rejected: ase.com inside chase.com', () => assert.equal(viaBody('Chase: chase.com'), null));
+  test('rejected: ase.com.evil.io', () => assert.equal(viaBody('Visit ase.com.evil.io now.'), null));
+  test('rejected: my_ase.com', () => assert.equal(viaBody('my_ase.com'), null));
+  test('rejected: my-ase.com', () => assert.equal(viaBody('my-ase.com'), null));
+  test('accepted: https://ase.com/verify', () => assert.deepEqual(viaBody('Go to https://ase.com/verify'), { code: '482913' }));
+  test('accepted: user@ase.com', () => assert.deepEqual(viaBody('Sent to user@ase.com'), { code: '482913' }));
+  test('accepted: https://ase.com:8443/x', () => assert.deepEqual(viaBody('https://ase.com:8443/x'), { code: '482913' }));
+  test('accepted: (ase.com)', () => assert.deepEqual(viaBody('Sign in at (ase.com)'), { code: '482913' }));
+  test('accepted: ase.com. at a sentence end', () => assert.deepEqual(viaBody('Sign in at ase.com.'), { code: '482913' }));
+  test('the subject counts too', () => {
+    const m = msg({ from: 'noreply@vendor.example', subject: 'ase.com verification', text: 'Your verification code is 482913' });
+    assert.deepEqual(parseSiteCodeMessage(m, H), { code: '482913' });
+  });
+});
