@@ -81,7 +81,7 @@ function makeCtx(o = {}) {
     ctx.credentialsFor = (/** @type {string} */ host) => ({
       host, target: `ic-jobsearch/${host}`,
       read: async () => o.stored ?? null, write: async (/** @type {string} */ _u, /** @type {string} */ p) => { writes.push(p); },
-      delete: async () => {}, generatePassword: () => GEN_PW,
+      generatePassword: () => GEN_PW,
     });
     ctx.gmailCodeFor = async () => ({ ok: true, messages: [] });
   }

@@ -16,7 +16,7 @@
  *   - the credential is keyed by the host the account form loaded on (ctx.credentialsFor(formHost)).
  *   - create: extra required fields park BEFORE anything is saved; the password is generated and saved to the
  *     credential store BEFORE any field is filled; a rejection KEEPS the credential; "account already exists"
- *     right after our own write deletes it.
+ *     right after our own write KEEPS it (never deleted) and parks account_exists_credential_kept.
  *   - codes: record sentAfterMs at the click that triggers the email, poll Gmail 6 times 15 s apart, take the
  *     newest eligible message once (spent ids are never typed again).
  *   - passwords: filled with cap.fill only, never logged, never in a pendingQuestion; every fill error is
@@ -159,8 +159,6 @@ export async function accountStep(cap, ctx, opts) {
 async function drive(d) {
   const { cap, ctx, creds, formHost, log, now, sleep } = d;
   let credential = d.credential;
-  /** True only while the credential in `credential` was written by THIS run. */
-  let wroteHere = false;
   let didIdentifier = false;
   let didSignIn = false;
   let didCreate = false;
@@ -267,7 +265,6 @@ async function drive(d) {
       return { storeFailed: true };
     }
     credential = { username: d.email, password };
-    wroteHere = true;
     log({ action: 'create' });
     await safeFill(cap, fieldSelector(em), d.email, 'email');
     await safeFill(cap, pwAt(0), password, 'password');
@@ -324,16 +321,10 @@ async function drive(d) {
       snap = o.snap;
       cls = o.cls;
       if (o.exists && last === 'create') {
-        let deleted = false;
-        if (wroteHere && typeof creds.delete === 'function') {
-          try { await creds.delete(); deleted = true; } catch { log({ outcome: 'credential_delete_failed' }); }
-        }
-        log({ outcome: 'account_exists', credential_deleted: deleted });
-        if (deleted) credential = null;
-        const existsLabel = deleted
-          ? 'The page says an account already exists for this email and no credential is saved for it. Save the existing password (it is keyed by this host), then resume.'
-          : `The page says an account exists; the credential written this run could not be removed (saved as ${creds.target}). Replace it with the existing password, then resume.`;
-        return parkCredential(ctx, 'account_exists_no_credential', existsLabel, creds.target, d.email);
+        // Never delete: anti-enumeration wording can appear even when the site created the account.
+        log({ outcome: 'account_exists', credential_kept: true });
+        const existsLabel = `The page says an account may already exist for this email. The credential written this run was kept as ${creds.target} in case the account was created; if sign-in later fails, reset the password on the site.`;
+        return parkCredential(ctx, 'account_exists_credential_kept', existsLabel, creds.target, d.email);
       }
       if (last === 'identifier') {
         if (o.cls === 'identifier' || o.cls === 'unclear') return unclear();

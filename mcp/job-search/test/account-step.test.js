@@ -122,7 +122,6 @@ function makeCtx(o = {}) {
         host, target: `ic-jobsearch/${host}`,
         read: async () => { ops.push('read'); return saved; },
         write: async (/** @type {string} */ u, /** @type {string} */ p) => { ops.push('write'); saved = { username: u, password: p }; },
-        delete: async () => { ops.push('delete'); saved = null; },
         generatePassword: () => GEN_PW,
       };
     }),
@@ -195,26 +194,32 @@ describe('accountStep: create', () => {
     assert.equal(r.pendingQuestion.target, `ic-jobsearch/${HOST}`);
     assert.match(r.pendingQuestion.label, /credential saved; account may not exist/);
     assert.match(r.pendingQuestion.label, new RegExp(`ic-jobsearch/${HOST.replace(/\./g, '\\.')}`));
-    assert.equal(c.ops.includes('delete'), false);
     assert.equal(c.saved()?.password, GEN_PW);
     assert.equal(s.pwFilled(), false, 'password inputs are empty when the step returns');
   });
-  test('the page says an account exists and this run just wrote the credential: it is deleted, park account_exists_no_credential', async () => {
+  test('the page says an account exists after the create submit: the credential is KEPT, park account_exists_credential_kept', async () => {
     const s = site({ login: { snap: CREATE(), on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'An account with this email already exists.' } }, 'login');
     const c = makeCtx();
     const r = await run(s, c);
-    assert.equal(reason(r), 'account_exists_no_credential');
-    assert.equal(c.ops.includes('delete'), true);
-    assert.equal(c.saved(), null);
+    assert.equal(reason(r), 'account_exists_credential_kept');
+    assert.equal(c.saved()?.password, GEN_PW);
     assert.equal(r.pendingQuestion.kind, 'credential');
   });
-  test('"Already registered? Sign in" link text before and after the create submit is not an exists signal: credential kept, not account_exists_no_credential', async () => {
+  test('anti-enumeration wording after a create submit: credential kept, parked with the kept-credential wording', async () => {
+    const s = site({ login: { snap: CREATE(), on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'If an account already exists for this email, we sent a link.' } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_exists_credential_kept');
+    assert.equal(c.saved()?.password, GEN_PW);
+    assert.equal(r.pendingQuestion.label, `The page says an account may already exist for this email. The credential written this run was kept as ic-jobsearch/${HOST} in case the account was created; if sign-in later fails, reset the password on the site.`);
+    assert.equal(JSON.stringify(r).includes(GEN_PW), false);
+  });
+  test('"Already registered? Sign in" link text before and after the create submit is not an exists signal: credential kept, not account_exists_credential_kept', async () => {
     const T = 'Already registered? Sign in';
     const s = site({ login: { snap: CREATE(), text: T, on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: T } }, 'login');
     const c = makeCtx();
     const r = await run(s, c);
-    assert.notEqual(reason(r), 'account_exists_no_credential');
-    assert.equal(c.ops.includes('delete'), false);
+    assert.notEqual(reason(r), 'account_exists_credential_kept');
     assert.equal(c.saved()?.password, GEN_PW);
   });
   test('exists text already on the page before the submit is not new after it: credential kept', async () => {
@@ -222,29 +227,19 @@ describe('accountStep: create', () => {
     const s = site({ login: { snap: CREATE(), text: T, on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: T } }, 'login');
     const c = makeCtx();
     const r = await run(s, c);
-    assert.notEqual(reason(r), 'account_exists_no_credential');
-    assert.equal(c.ops.includes('delete'), false);
+    assert.notEqual(reason(r), 'account_exists_credential_kept');
   });
-  test('exists error new after the submit on a page that carried "Already registered?" before: deleted and parked', async () => {
+  test('exists error new after the submit on a page that carried "Already registered?" before: credential kept and parked', async () => {
     const s = site({ login: { snap: CREATE(), text: 'Already registered? Sign in', on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'Already registered? Sign in. An account with this email already exists.' } }, 'login');
     const c = makeCtx();
     const r = await run(s, c);
-    assert.equal(reason(r), 'account_exists_no_credential');
-    assert.equal(c.ops.includes('delete'), true);
-    assert.equal(c.saved(), null);
-  });
-  test('exists but the delete is null: the park wording says the credential written this run could not be removed', async () => {
-    const s = site({ login: { snap: CREATE(), on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'An account with this email already exists.' } }, 'login');
-    const c = makeCtx({ credentialsFor: (/** @type {string} */ host) => ({ host, target: `ic-jobsearch/${host}`, read: async () => null, write: async () => {}, delete: null, generatePassword: () => GEN_PW }) });
-    const r = await run(s, c);
-    assert.equal(reason(r), 'account_exists_no_credential');
-    assert.match(r.pendingQuestion.label, /account exists; the credential written this run could not be removed/);
+    assert.equal(reason(r), 'account_exists_credential_kept');
+    assert.equal(c.saved()?.password, GEN_PW);
   });
   test('"Already have an account?" on the create panel is not an exists signal', async () => {
     const s = site({ login: { snap: CREATE(), text: 'Already have an account? Sign in', on: { 'create account': 'app' } }, app: { snap: APP() } }, 'login');
     const c = makeCtx();
     assert.deepEqual(await run(s, c), { outcome: 'continue' });
-    assert.equal(c.ops.includes('delete'), false);
   });
 });
 
@@ -376,7 +371,7 @@ describe('accountStep: entry rules', () => {
   });
   test('a credential store read failure is null (park as today), nothing typed', async () => {
     const s = site({ login: { snap: CREATE() } }, 'login');
-    const c = makeCtx({ credentialsFor: (/** @type {string} */ host) => ({ host, target: `ic-jobsearch/${host}`, read: async () => { throw new Error('store down'); }, write: async () => {}, delete: null, generatePassword: () => GEN_PW }) });
+    const c = makeCtx({ credentialsFor: (/** @type {string} */ host) => ({ host, target: `ic-jobsearch/${host}`, read: async () => { throw new Error('store down'); }, write: async () => {}, generatePassword: () => GEN_PW }) });
     assert.equal(await run(s, c), null);
     assert.equal(s.fills.length, 0);
   });
