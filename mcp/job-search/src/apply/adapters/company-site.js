@@ -201,7 +201,7 @@ async function pickForm(cap) {
 /**
  * @param {import('../apply-capability.js').ApplyCapability} cap0
  * @param {any} ctx
- * @returns {Promise<{ outcome: 'ok', landedUrl: string } | { outcome: 'needs_human', pendingQuestion: any }>}
+ * @returns {Promise<{ outcome: 'ok', landedUrl: string, landedText: string } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 async function prepare(cap0, ctx) {
   /** @type {Array<{ step: number, class: string, idx: number|null, reason: string, control?: string }>} */
@@ -242,7 +242,7 @@ function visibleFieldKeys(/** @type {any} */ state, /** @type {boolean} */ formO
  * @param {any} ctx
  * @param {Array<{ step: number, class: string, idx: number|null, reason: string, control?: string, outcome?: string }>} trail
  * @param {{ stage: string }} st the stage the loop is in, read by prepare's catch
- * @returns {Promise<{ outcome: 'ok', landedUrl: string } | { outcome: 'needs_human', pendingQuestion: any }>}
+ * @returns {Promise<{ outcome: 'ok', landedUrl: string, landedText: string } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 async function pageStepLoop(cap0, ctx, trail, st) {
   let cap = cap0;
@@ -276,7 +276,7 @@ async function pageStepLoop(cap0, ctx, trail, st) {
       // The profile scope is "the form with a file input"; a chosen form without one has no resume upload to verify.
       if (!picked.form.hasFile || fileFormEls.length !== 1) return park(ctx, 'unrecognized_page', 'The application form has no single resume upload control; apply by hand.', { assisted_reason: 'no_resume_upload', ...(trail.length ? { page_steps: trail } : {}) });
       if (landedHost && typeof ctx.rescope === 'function') ctx.rescope(landedHost);
-      return { outcome: 'ok', landedUrl: state.url };
+      return { outcome: 'ok', landedUrl: state.url, landedText: String(state.text ?? '') };
     }
     const trailExtra = trail.length ? { page_steps: trail } : {};
     // The last click revealed fields in place (or opened a file chooser) and the pick still finds no application form:
