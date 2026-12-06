@@ -240,6 +240,9 @@ const PAGE_STATE_FN = (_root, req) => {
   };
 };
 
+const LIST_CONTROLS_STABLE_MS = 5000;
+const LIST_CONTROLS_POLL_MS = 600;
+
 /**
  * In-page half of listControls(): enumerate the visible, enabled links and buttons and tag each with the
  * caller's nonce plus its index. Reads and tags only. Self-contained.
@@ -256,7 +259,38 @@ export const LIST_CONTROLS_FN = (_root, req) => {
     return !el.closest('[hidden], [aria-hidden="true"]');
   };
   for (const el of Array.from(document.querySelectorAll('[data-jobsearch-ctl]'))) el.removeAttribute('data-jobsearch-ctl');
-  const els = Array.from(document.querySelectorAll('a[href], button, [role="button"], [role="link"], input[type="button"], input[type="submit"], input[type="image"]'))
+  const STD_SEL = 'a[href], button, [role="button"], [role="link"], input[type="button"], input[type="submit"], input[type="image"]';
+  // Beyond the standard controls: a custom element (hyphenated tag) with a short label, or any element that
+  // advertises itself as clickable (onclick attribute, tabindex >= 0, a click-like role). Web-component
+  // buttons (<some-button>Apply now</some-button>) carry none of the standard markers. Walks open shadow roots.
+  const isExtra = (/** @type {any} */ el) => {
+    const ln = el.localName;
+    const label = clip(el.innerText || el.textContent, 200);
+    if (!label) return false;
+    if (typeof ln === 'string' && ln.includes('-') && label.length <= 80) return true;
+    if (el.getAttribute('onclick') != null && label.length <= 80) return true;
+    const ti = el.getAttribute('tabindex');
+    if (ti != null && Number(ti) >= 0 && label.length <= 80) return true;
+    return /^(menuitem|tab|option)$/i.test(el.getAttribute('role') || '') && label.length <= 80;
+  };
+  /** @type {Set<Element>} */
+  const stdSet = new Set();
+  /** @type {Set<Element>} */
+  const extraSet = new Set();
+  const collect = (/** @type {any} */ root, /** @type {number} */ depth) => {
+    for (const el of Array.from(root.querySelectorAll(STD_SEL))) stdSet.add(/** @type {Element} */ (el));
+    for (const el of Array.from(root.querySelectorAll('*'))) {
+      const a = /** @type {any} */ (el);
+      if (!stdSet.has(a) && isExtra(a)) extraSet.add(a);
+      if (a.shadowRoot && depth < 6) collect(a.shadowRoot, depth + 1);
+    }
+  };
+  collect(document, 0);
+  // A wrapper that contains a more specific candidate is dropped (the bridge around the button, not the button).
+  const extras = Array.from(extraSet).filter((e) => !stdSet.has(e)
+    && !Array.from(stdSet).some((o) => o !== e && e.contains(o))
+    && !Array.from(extraSet).some((o) => o !== e && e.contains(o)));
+  const els = [...Array.from(stdSet), ...extras]
     .filter((el) => isVisible(el) && !(/** @type {any} */ (el).disabled) && el.getAttribute('aria-disabled') !== 'true')
     .slice(0, req.max)
     .filter((el) => {
@@ -534,9 +568,25 @@ export function makeApplyCapability(page, opts) {
     },
     async listControls() {
       checkAbort();
-      const nonce = crypto.randomBytes(12).toString('hex');
-      const controls = await page.$eval('html', LIST_CONTROLS_FN, { nonce, max: 80 });
-      return { nonce, controls: Array.isArray(controls) ? controls : [] };
+      // Controls can render late (a hydrating web component is 0x0 for a couple of seconds). Re-read until two
+      // consecutive reads agree, for at most LIST_CONTROLS_STABLE_MS, then return the last read.
+      const read = async () => {
+        const nonce = crypto.randomBytes(12).toString('hex');
+        const controls = await page.$eval('html', LIST_CONTROLS_FN, { nonce, max: 80 });
+        return { nonce, controls: Array.isArray(controls) ? controls : [] };
+      };
+      const sig = (/** @type {{ controls: Array<{ name: string, role: string }> }} */ r) => r.controls.map((c) => `${c.role}:${c.name}`).join('|');
+      const deadline = Date.now() + LIST_CONTROLS_STABLE_MS;
+      let cur = await read();
+      while (Date.now() < deadline) {
+        checkAbort();
+        await page.waitForTimeout(LIST_CONTROLS_POLL_MS);
+        const next = await read();
+        const same = sig(next) === sig(cur);
+        cur = next;
+        if (same) break;
+      }
+      return cur;
     },
     async settle(ms = 5000) {
       checkAbort();
