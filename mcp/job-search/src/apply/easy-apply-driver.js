@@ -901,7 +901,8 @@ function pageMain(req, G) {
     case 'file_input':
     case 'file_slot': {
       // PR-R: every VISIBLE file input in scope is classified (guard.js pickResumeFileInput); hidden inputs are not candidates.
-      const files = dialog ? Array.from(dialog.querySelectorAll('input[type="file"]')).filter((f) => fieldVisible(f)) : [];
+      const allFiles = dialog ? Array.from(dialog.querySelectorAll('input[type="file"]')) : [];
+      const files = allFiles.filter((f) => fieldVisible(f));
       const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'));
       const cands = files.map((f) => {
         const fa = /** @type {any} */ (f);
@@ -912,8 +913,11 @@ function pageMain(req, G) {
         const par = f.parentElement;
         const parent = par && par.querySelectorAll('input[type="file"]').length === 1 ? clip(par.textContent, 200) : '';
         const before = headings.filter((h) => !h.contains(f) && (f.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_PRECEDING) !== 0);
-        const heading = before.length ? clip(before[before.length - 1].textContent, 200) : '';
-        return { own, parent, heading };
+        const hd = before.length ? before[before.length - 1] : null;
+        const heading = hd ? clip(hd.textContent, 200) : '';
+        // L-C: no OTHER file input, visible or hidden, between that heading and this one in document order.
+        const headingAdjacent = !hd || !allFiles.some((g) => g !== f && (hd.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && (f.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_PRECEDING) !== 0);
+        return { own, parent, heading, headingAdjacent };
       });
       const pick = G.pickResumeFileInput(cands, Boolean(R) && R.resumeSlot === 'strict');
       if (req.op === 'file_slot') return { reason: pick.reason || 'no_resume_upload' };

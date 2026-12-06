@@ -14,19 +14,29 @@ import path from 'node:path';
 import pino from 'pino';
 
 const MAX_STRING = 300;
+/** Cap for the long free-text keys listed in LONG_KEYS (a model's final result text, kept whole enough to read). */
+export const LONG_TEXT_MAX = 4000;
+/** Per-key caps createLogger applies; every other key is cut at MAX_STRING. */
+const LONG_KEYS = Object.freeze({ result_text: LONG_TEXT_MAX });
 
 /**
- * Keep only scalar fields; truncate strings to 300 chars. Objects, arrays,
- * functions, and Error instances are replaced with a marker string.
+ * Keep only scalar fields; truncate strings to 300 chars (or the per-key override), the cut marked with
+ * `…[+N]` where N is the number of characters dropped. Objects, arrays, functions, and Error instances are
+ * replaced with a marker string.
  * @param {Record<string, unknown>} fields
+ * @param {Record<string, number>} [caps] per-key character caps overriding MAX_STRING
  * @returns {Record<string, string | number | boolean | null>}
  */
-export function scalars(fields) {
+export function scalars(fields, caps = LONG_KEYS) {
   /** @type {Record<string, string | number | boolean | null>} */
   const out = {};
   for (const [k, v] of Object.entries(fields ?? {})) {
     if (v === null || v === undefined) out[k] = null;
-    else if (typeof v === 'string') out[k] = v.length > MAX_STRING ? v.slice(0, MAX_STRING) : v;
+    else if (typeof v === 'string') {
+      const cap = Object.prototype.hasOwnProperty.call(caps ?? {}, k) ? caps[k] : MAX_STRING;
+      const keep = cap - 12;
+      out[k] = v.length > cap ? `${v.slice(0, keep)}…[+${v.length - keep}]` : v;
+    }
     else if (typeof v === 'number' || typeof v === 'boolean') out[k] = v;
     else if (typeof v === 'bigint') out[k] = v.toString();
     else out[k] = `[dropped:${Array.isArray(v) ? 'array' : typeof v}]`;

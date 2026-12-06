@@ -492,7 +492,9 @@ export function hasLeadingRequiredStar(label) {
  *   - own: the first non-empty of label[for], the closest enclosing label, aria-label;
  *   - parent: the input's parent element text (capped at 200 by the page), used ONLY when own is empty or
  *     generic (only the words upload, choose, select, browse, attach, file(s), drop, drag, here, or, and, a, your);
- *   - heading: the nearest preceding heading.
+ *   - heading: the nearest preceding heading;
+ *   - headingAdjacent: false when another file input (visible or hidden) lies between that heading and this input, in which case the
+ *     heading may not supply "resume" (it still counts for the other test).
  * other: the effective own text matches additional|attachments?|cover letter|supporting|portfolio|transcript, or the
  * heading matches additional (attachments|documents|files)|cover letter|supporting|portfolio|transcript (a bare
  * "attachments" or "additional" applies to own text only). other beats resume, always (an input labeled "Upload CV" under "Additional Attachments" is other).
@@ -520,9 +522,12 @@ export function pickResumeFileInput(candidates, strict) {
     const own = clean(o.own);
     const parent = clean(o.parent);
     const heading = clean(o.heading);
+    // L-C: another visible file input between the heading and this candidate means the heading is not about it;
+    // only an explicit false counts (an absent flag keeps the old behavior).
+    const headingReaches = o.headingAdjacent !== false;
     const eff = generic(own) && parent && !generic(parent) ? parent : own;
     if (otherOwn.test(eff) || otherHead.test(heading)) return 'other';
-    if (resumeRe.test(eff) || (generic(eff) && resumeRe.test(heading))) return 'resume';
+    if (resumeRe.test(eff) || (headingReaches && generic(eff) && resumeRe.test(heading))) return 'resume';
     return 'unknown';
   });
   if (strict === true) {
