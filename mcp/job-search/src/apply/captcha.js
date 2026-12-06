@@ -103,14 +103,34 @@ async function probe(cap, opts) {
     if (sel) hit = { kind: 'unknown', via: 'selector' };
   }
   if (!hit) return { hit: null, solved: false };
-  let token = false;
+  /** @type {any[]} */
+  let els = [];
   try {
-    const els = await cap.waitFor(TOKEN_SELECTOR, { all: true, optional: true, state: 'attached', timeoutMs: 300 });
-    token = Array.isArray(els) && els.some((e) => typeof e?.value === 'string' && e.value.trim() !== '');
-  } catch { token = false; }
-  const framesOk = capFrames.length > 0 && capFrames.every((f) => SUCCESS_TEXT_RE.test(String(f?.text ?? '').trim()));
-  return { hit, solved: token || framesOk };
+    const found = await cap.waitFor(TOKEN_SELECTOR, { all: true, optional: true, state: 'attached', timeoutMs: 300 });
+    els = Array.isArray(found) ? found : [];
+  } catch { els = []; }
+  const filled = (/** @type {any} */ e) => typeof e?.value === 'string' && e.value.trim() !== '';
+  // No captcha frame (selector hit only): the widget kind is unknown, so any filled token counts.
+  if (capFrames.length === 0) return { hit, solved: els.some(filled) };
+  // Each widget kind is judged on its own: all of its tokens filled, or all of its frames reading Success.
+  // The page is solved only when every detected kind is.
+  const kinds = new Set(capFrames.map((f) => /** @type {string} */ (classifyCaptchaHost(f.url))));
+  let solved = true;
+  for (const kind of kinds) {
+    const tokens = els.filter((e) => TOKEN_NAME_KIND[String(e?.name ?? '')] === kind);
+    const tokenOk = tokens.length > 0 && tokens.every(filled);
+    const frameOk = capFrames.filter((f) => classifyCaptchaHost(f.url) === kind).every((f) => SUCCESS_TEXT_RE.test(String(f?.text ?? '').trim()));
+    if (!tokenOk && !frameOk) solved = false;
+  }
+  return { hit, solved };
 }
+
+/** Response-token input name to the widget kind it belongs to. */
+const TOKEN_NAME_KIND = /** @type {Record<string, string>} */ ({
+  'cf-turnstile-response': 'turnstile',
+  'g-recaptcha-response': 'recaptcha',
+  'h-captcha-response': 'hcaptcha',
+});
 
 /**
  * The needs_human outcome every adapter returns on a captcha hit (screenshot attached).
