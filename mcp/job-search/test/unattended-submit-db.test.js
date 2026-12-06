@@ -390,10 +390,10 @@ describe('config (spec item 6)', () => {
     assert.throws(() => autoApplySchema.parse({ workday: { submitMode: 'auto' } }));
   });
 
-  test('the committed config switches unattended submit on for the six form ATS types with a submit cap', () => {
+  test('the committed config switches unattended submit on for the six form ATS types and LinkedIn Easy Apply with a submit cap', () => {
     const cfg = unattendedSubmitConfig(loadConfig({ fresh: true }));
     assert.equal(cfg.enabled, true);
-    assert.deepEqual(Object.entries(cfg.ats).filter(([, v]) => v).map(([k]) => k).sort(), ['dayforce', 'greenhouse', 'icims', 'lever', 'smartrecruiters', 'workday']);
+    assert.deepEqual(Object.entries(cfg.ats).filter(([, v]) => v).map(([k]) => k).sort(), ['dayforce', 'greenhouse', 'icims', 'lever', 'linkedin', 'smartrecruiters', 'workday']);
     assert.equal(typeof cfg.dailySubmitCap, 'number');
     assert.equal(cfg.workdaySubmitMode, 'unattended');
   });

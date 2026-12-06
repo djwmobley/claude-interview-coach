@@ -76,10 +76,11 @@ async function alwaysEligible(/** @type {any} */ client, /** @type {any} */ app)
 }
 
 /**
- * @param {{ badge?: string, jobStep?: string, opened?: boolean, onRun?: (input: { applicationId: number, leaseToken: string }) => Promise<any> }} o
+ * @param {{ badge?: string, jobStep?: string, opened?: boolean, review?: any, after?: any, click?: any, onRun?: (input: { applicationId: number, leaseToken: string }) => Promise<any> }} o
  */
 function harness(o = {}) {
   const calls = /** @type {any[]} */ ([]);
+  const submitRef = { clicked: false, polls: 0 };
   const cdp = {
     async send(/** @type {string} */ m, /** @type {any} */ p) { calls.push([m, p]); if (m === 'Target.createTarget') return { targetId: 'TAB-1' }; return {}; },
     async listPageTargets() { return [{ targetId: 'TAB-1', type: 'page', url: '', title: '' }]; },
@@ -90,15 +91,26 @@ function harness(o = {}) {
   const driver = {
     async attach() {}, async detach() { calls.push(['detach']); },
     async navigate(/** @type {string} */ u) { calls.push(['navigate', u]); return { readyState: 'complete', url: u }; },
-    async snapshot() { return { step: { kind: o.jobStep ?? 'no_dialog' }, dialogPresent: false, fields: [], buttons: [], alerts: [], resumeCards: [], progressValues: [], stepKey: 'job', pageKey: 'job' }; },
+    async snapshot() {
+      // After the runner ran, a morning test can script the Review screen and what shows after the click.
+      if (o.review && ranRef.n > 0) {
+        if (!submitRef.clicked) return o.review;
+        const a = Array.isArray(o.after) ? o.after[Math.min(submitRef.polls++, o.after.length - 1)] : (o.after ?? { step: { kind: 'sent' }, alerts: [], buttons: [] });
+        return a;
+      }
+      return { step: { kind: o.jobStep ?? 'no_dialog' }, dialogPresent: false, fields: [], buttons: [], alerts: [], resumeCards: [], progressValues: [], stepKey: 'job', pageKey: 'job' };
+    },
+    async submitReview(/** @type {string} */ ref) { calls.push(['submitReview', ref]); submitRef.clicked = o.click?.clicked !== false; return o.click ?? { clicked: true, reason: null }; },
     async appliedBadge() { return { state: o.badge ?? 'not_applied', evidence: null }; },
     async openDialog() { calls.push(['openDialog']); return { clicked: o.opened !== false, reason: o.opened === false ? 'no_easy_apply_button' : null }; },
     async screenshot() { return Buffer.from('png'); },
   };
   let ran = 0;
+  const ranRef = { n: 0 };
   const runner = {
     async run(/** @type {any} */ input) {
       ran++;
+      ranRef.n++;
       calls.push(['run', input.applicationId]);
       return o.onRun ? o.onRun(input) : { timedOut: false, exitCode: 0, spawnError: false, costUsd: 0.1, turns: 5, isError: false };
     },
@@ -115,6 +127,7 @@ function harness(o = {}) {
         linkedinCaps: { source: 'zz-easyworker-linkedin', dailyPages: 1000, dailyDetails: 1000 }, sleep: async () => {},
         ...(extra.easyApply ?? {}),
       },
+      clickTimeExclusionCheck: async () => ({ branch: 'eligible' }),
       ...extra.top,
     }),
   };
@@ -177,6 +190,98 @@ describe('assisted Easy Apply: start gates leave the application approved', () =
     const r = await runApplyWorker(id, harness().deps());
     assert.deepEqual([r.status, r.reason], ['deferred', 'easy_apply_daily_cap']);
     assert.equal((await getApplication(c, id)).state, 'approved');
+  });
+});
+
+const REVIEW = { step: { kind: 'review' }, alerts: [], fields: [], buttons: [{ ref: 'e9-abc', name: 'Submit application', allowed: false, kind: null, submitMarked: true }] };
+const MORNING = { trigger: 'morning', now: () => new Date('2026-10-05T12:00:00-05:00'), submitTiming: { pollMs: 0, maxPolls: 3, settleMs: 0 } };
+const FINISHED = () => finishWith({ stopReason: 'finished', finishResult: { ok: true, ledger: [] } });
+
+describe('assisted Easy Apply: morning trigger clicks Submit itself (owner decision 2026-12-06)', () => {
+  test('verified finish -> Submit clicked once -> LinkedIn sent confirmation -> submitted, never awaiting_submit', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, onRun: FINISHED() });
+    const r = await runApplyWorker(id, h.deps({ easyApply: MORNING }));
+    assert.equal(r.status, 'submitted');
+    const app = await getApplication(c, id);
+    assert.equal(app.state, 'submitted');
+    assert.equal(h.calls.filter((x) => x[0] === 'submitReview').length, 1);
+    assert.deepEqual(h.calls.find((x) => x[0] === 'submitReview'), ['submitReview', 'e9-abc']);
+    assert.ok((await listApplicationEvents(c, id)).some((e) => e.note === 'submit_request_sent'), 'the permanent marker is written before the click');
+    assert.ok(h.calls.some((x) => x[0] === 'Target.closeTarget'), 'a confirmed submit closes its tab');
+  });
+  test('no sent signal after the click -> needs_human submit_unconfirmed, never submitted', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, after: { step: { kind: 'form' }, alerts: [], buttons: [] }, onRun: FINISHED() });
+    const r = await runApplyWorker(id, h.deps({ easyApply: MORNING }));
+    assert.equal(r.status, 'needs_human');
+    const app = await getApplication(c, id);
+    assert.equal(app.state, 'needs_human');
+    assert.equal(app.pending_question.kind, 'submit_unconfirmed');
+    assert.ok(!h.calls.some((x) => x[0] === 'Target.closeTarget'), 'the tab stays as evidence');
+  });
+  test('a sent signal that does not survive the settle is unconfirmed', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, after: [{ step: { kind: 'sent' }, alerts: [], buttons: [] }, { step: { kind: 'form' }, alerts: [], buttons: [] }], onRun: FINISHED() });
+    const r = await runApplyWorker(id, h.deps({ easyApply: MORNING }));
+    assert.equal(r.status, 'needs_human');
+    assert.equal((await getApplication(c, id)).pending_question.kind, 'submit_unconfirmed');
+  });
+  test('Review screen not as expected (no single Submit control) -> parked, no click, no marker', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: { ...REVIEW, buttons: [] }, onRun: FINISHED() });
+    const r = await runApplyWorker(id, h.deps({ easyApply: MORNING }));
+    assert.equal(r.status, 'needs_human');
+    assert.equal((await getApplication(c, id)).pending_question.kind, 'easy_apply_stopped');
+    assert.ok(!h.calls.some((x) => x[0] === 'submitReview'));
+    assert.ok(!(await listApplicationEvents(c, id)).some((e) => e.note === 'submit_request_sent'));
+    assert.ok(h.calls.some((x) => x[0] === 'Target.closeTarget'));
+  });
+  test('the page refusing the click parks submit_unconfirmed (marker stays)', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, click: { clicked: false, reason: 'changed_before_click' }, onRun: FINISHED() });
+    const r = await runApplyWorker(id, h.deps({ easyApply: MORNING }));
+    assert.equal(r.status, 'needs_human');
+    assert.equal((await getApplication(c, id)).pending_question.kind, 'submit_unconfirmed');
+    assert.ok((await listApplicationEvents(c, id)).some((e) => e.note === 'submit_request_sent'));
+  });
+  test('unattended-submit kill switch off -> parked, no click, no marker', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, onRun: FINISHED() });
+    const off = () => { const cfg = loadConfig({ fresh: true }); return { ...cfg, autoApply: { ...cfg.autoApply, unattendedSubmit: { ...cfg.autoApply.unattendedSubmit, enabled: false } } }; };
+    const r = await runApplyWorker(id, h.deps({ easyApply: MORNING, top: { loadFreshConfig: off } }));
+    assert.equal(r.status, 'needs_human');
+    assert.equal((await getApplication(c, id)).state, 'needs_human');
+    assert.ok(!h.calls.some((x) => x[0] === 'submitReview'));
+    assert.ok(!(await listApplicationEvents(c, id)).some((e) => e.note === 'submit_request_sent'));
+  });
+  test('daily submit cap exhausted -> parked, no click, no marker', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, onRun: FINISHED() });
+    const cap0 = () => { const cfg = loadConfig({ fresh: true }); return { ...cfg, autoApply: { ...cfg.autoApply, unattendedSubmit: { ...cfg.autoApply.unattendedSubmit, dailySubmitCap: 1 } } }; };
+    // Fill the cap with another application's marker today.
+    const other = await seedApproved();
+    await c.query(`INSERT INTO ic_job_submit_markers (application_id, ats_type, day) SELECT id, ats_type, (now() AT TIME ZONE 'UTC')::date FROM ic_job_applications WHERE id = $1`, [other]);
+    const r = await runApplyWorker(id, h.deps({ easyApply: { ...MORNING, now: () => new Date() }, top: { loadFreshConfig: cap0 } }));
+    assert.equal(r.status, 'needs_human');
+    assert.ok(!h.calls.some((x) => x[0] === 'submitReview'));
+    assert.ok(!(await listApplicationEvents(c, id)).some((e) => e.note === 'submit_request_sent'));
+    await c.query('DELETE FROM ic_job_submit_markers WHERE application_id = $1', [other]);
+  });
+  test('uncertain_last_step never submits for the morning trigger and never reaches awaiting_submit', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, onRun: finishWith({ stopReason: 'uncertain_last_step' }, { allVerified: true }) });
+    const r = await runApplyWorker(id, h.deps({ easyApply: MORNING }));
+    assert.equal(r.status, 'needs_human');
+    assert.equal((await getApplication(c, id)).pending_question.kind, 'easy_apply_stopped');
+    assert.ok(!h.calls.some((x) => x[0] === 'submitReview'));
+  });
+  test('the dashboard trigger keeps the manual hand-off: awaiting_submit, no click', async () => {
+    const id = await seedApproved();
+    const h = harness({ review: REVIEW, onRun: FINISHED() });
+    const r = await runApplyWorker(id, h.deps());
+    assert.equal(r.status, 'awaiting_submit');
+    assert.ok(!h.calls.some((x) => x[0] === 'submitReview'));
   });
 });
 

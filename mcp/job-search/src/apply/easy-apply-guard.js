@@ -3,8 +3,10 @@
  * Assisted LinkedIn Easy Apply: LinkedIn-bound guard exports (spec G1, G2, G3, G5, G7, G11).
  *
  * Operator decision 2026-10-04: a headless session fills a LinkedIn Easy Apply form in the scan Chrome and
- * STOPS at LinkedIn's own Review screen; Damian clicks Submit himself. Nothing in this flow may ever click
- * Submit.
+ * STOPS at LinkedIn's own Review screen. Owner decision 2026-12-06: the scheduled morning run then clicks
+ * Submit itself, through the driver's scripted submit_review step in src/apply/easy-apply-flow.js (the
+ * dashboard trigger still hands off to Damian). The MODEL never submits: the guard below still denies
+ * submit, send, done and apply for every advance click, and the easy_apply tool has no submit action.
  *
  * The rule-parameterized implementations now live in src/apply/assisted/guard.js (the ATS-agnostic
  * assisted driver; spec v1 clause 1) and LinkedIn's rules are data in

@@ -98,6 +98,18 @@ describe('easy apply lint: only the driver acts on the page', () => {
     assert.ok(g1 > 0 && g2 > g1 && reverify > g2 && click > reverify, `g1=${g1} g2=${g2} reverify=${reverify} click=${click}`);
     assert.doesNotMatch(block, /\.click\(\)/, 'the advance branch clicks only through the prototype after re-verification');
   });
+  test('the scripted submit_review branch checks the button name, the Review step, alerts, required fields, and re-verifies before its only click', () => {
+    const block = PAGE_FUNCTION.slice(PAGE_FUNCTION.indexOf("case 'submit_review':"), PAGE_FUNCTION.indexOf("case 'read_field':"));
+    const idx = ["'submit application'", "snap.step.kind !== 'review'", 'snap.alerts.length > 0', 'f.required && !f.filled', "'changed_before_click'", 'HTMLElement.prototype.click.call('].map((s) => block.indexOf(s));
+    assert.ok(idx.every((i, n) => i > 0 && (n === 0 || i > idx[n - 1])), `order: ${idx.join(',')}`);
+    assert.doesNotMatch(block, /\.click\(\)/);
+  });
+  test('the model-facing easy_apply tool has no submit action; only the flow calls submitReview', () => {
+    assert.doesNotMatch(read(path.join('tools', 'easy_apply.js')), /submitReview|submit_review/);
+    assert.doesNotMatch(read(path.join('tools', 'assisted_apply.js')), /submitReview|submit_review/);
+    const callers = walk(SRC).filter((f) => /\.submitReview\(/.test(code(fs.readFileSync(f, 'utf8')))).map((f) => path.relative(SRC, f));
+    assert.deepEqual(callers, [path.join('apply', 'easy-apply-flow.js')]);
+  });
   test('nothing in the flow uses network interception or bypassPermissions', () => {
     const files = [...FLOW_FILES, DRIVER];
     const hits = files.filter((f) => /bypassPermissions|\.route\(|Fetch\.enable|Network\.setRequestInterception|Network\.enable/.test(read(f)));

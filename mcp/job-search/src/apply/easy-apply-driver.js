@@ -636,6 +636,30 @@ function pageMain(req, G) {
       if (r.el.checked !== Boolean(req.checked)) r.el.click();
       return { ok: true, readBack: r.el.checked ? 'checked' : '' };
     }
+    case 'submit_review': {
+      // The scripted final Submit (owner decision 2026-12-06), reachable only from the flow's post-finish
+      // step; the easy_apply tool the model uses has no such action. Every check and the click happen in
+      // this one call: the ref must be the dialog's single "Submit application" button, the step must be
+      // LinkedIn's Review screen, no alert, no required field empty, the node unchanged just before the click.
+      const r = resolveRef(dialog, req.ref);
+      if (!r.el) return { clicked: false, reason: r.reason };
+      if (r.el.tagName !== 'BUTTON' || !isVisible(r.el)) return { clicked: false, reason: 'not_visible' };
+      if (G.normalizeName(buttonName(r.el)) !== 'submit application') return { clicked: false, reason: 'not_submit_button' };
+      if (/** @type {HTMLButtonElement} */ (r.el).disabled) return { clicked: false, reason: 'disabled' };
+      const snap = describe();
+      if (snap.step.kind !== 'review') return { clicked: false, reason: `step_${snap.step.kind}` };
+      if (snap.alerts.length > 0) return { clicked: false, reason: 'validation_alert' };
+      if (snap.fields.some((f) => f.required && !f.filled && f.kind !== 'file')) return { clicked: false, reason: 'required_empty' };
+      const submits = snap.buttons.filter((b) => G.normalizeName(b.name) === 'submit application');
+      if (submits.length !== 1) return { clicked: false, reason: `submit_controls_${submits.length}` };
+      const firstDesc = JSON.stringify(buttonDesc(r.el, dialog));
+      const again = resolveRef(findDialog(), req.ref);
+      if (again.el !== r.el || !r.el.isConnected || !isVisible(r.el) || JSON.stringify(buttonDesc(r.el, findDialog())) !== firstDesc) {
+        return { clicked: false, reason: 'changed_before_click' };
+      }
+      HTMLElement.prototype.click.call(r.el);
+      return { clicked: true, reason: null };
+    }
     case 'read_field': {
       const r = resolveRef(dialog, req.ref);
       if (!r.el) return { ok: false, reason: r.reason };
@@ -1156,6 +1180,16 @@ export function createAssistedDriver(deps) {
     async advance(ref) {
       await pace();
       return call({ op: 'advance', ref });
+    },
+    /**
+     * The scripted final Submit click on LinkedIn's Review screen (see the page op). Only the flow's
+     * post-finish step calls it, and only for the morning trigger.
+     * @param {string} ref
+     * @returns {Promise<{ clicked: boolean, reason: string|null }>}
+     */
+    async submitReview(ref) {
+      await pace();
+      return call({ op: 'submit_review', ref });
     },
     /** @param {string} ref */
     readField(ref) {
