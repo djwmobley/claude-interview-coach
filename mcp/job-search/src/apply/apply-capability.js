@@ -331,6 +331,26 @@ export const LIST_CONTROLS_FN = (_root, req) => {
 };
 
 /**
+ * A child frame's geometry from its own iframe element: the bounding box and whether a person could see it
+ * (no display:none, visibility:hidden or opacity 0 on it or any ancestor, a non-empty box that overlaps the
+ * viewport). A preloaded offscreen reCAPTCHA bframe reports visible false; an escalated challenge reports true.
+ * Self-contained: it runs in the page.
+ * @param {Element} el
+ * @returns {{ width: number, height: number, visible: boolean }}
+ */
+export const FRAME_GEOMETRY_FN = (el) => {
+  const win = /** @type {any} */ (el.ownerDocument.defaultView);
+  const r = el.getBoundingClientRect();
+  let visible = r.width > 0 && r.height > 0;
+  for (let n = /** @type {any} */ (el); visible && n && n.nodeType === 1; n = n.parentElement) {
+    const cs = win.getComputedStyle(n);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) visible = false;
+  }
+  if (visible && (r.right <= 0 || r.bottom <= 0 || r.left >= win.innerWidth || r.top >= win.innerHeight)) visible = false;
+  return { width: Math.round(r.width), height: Math.round(r.height), visible };
+};
+
+/**
  * A child frame's visible text, kept apart from the main frame's (an iframe-only confirmation never
  * counts). Self-contained.
  * @param {Element} body
@@ -547,7 +567,7 @@ export function makeApplyCapability(page, opts) {
     async pageState(req = {}) {
       checkAbort();
       const main = await page.$eval('html', PAGE_STATE_FN, req);
-      /** @type {Array<{ url: string, text: string }>} */
+      /** @type {Array<{ url: string, text: string, width?: number, height?: number, visible?: boolean }>} */
       const frames = [];
       const mainFrame = typeof page.mainFrame === 'function' ? page.mainFrame() : null;
       for (const f of (typeof page.frames === 'function' ? page.frames() : [])) {
@@ -558,7 +578,15 @@ export function makeApplyCapability(page, opts) {
         } catch {
           text = '';
         }
-        frames.push({ url: f.url(), text });
+        /** @type {{ width?: number, height?: number, visible?: boolean }} */
+        let geometry = {};
+        try {
+          const handle = await f.frameElement();
+          geometry = await handle.evaluate(FRAME_GEOMETRY_FN);
+        } catch {
+          geometry = {}; // a detached or cross-process frame: geometry stays unreported
+        }
+        frames.push({ url: f.url(), text, ...geometry });
       }
       return { ...main, url: page.url(), frames };
     },

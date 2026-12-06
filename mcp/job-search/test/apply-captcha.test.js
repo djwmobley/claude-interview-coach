@@ -223,3 +223,61 @@ describe('invisible and score-based captchas do not park', () => {
     assert.equal(await detectCaptcha(cap, opts), null);
   });
 });
+
+describe('pageState reports frame geometry; an escalated challenge parks', () => {
+  const anchorInv = 'https://www.google.com/recaptcha/api2/anchor?ar=1&k=KEY&size=invisible&hl=en';
+  const bframe = 'https://www.google.com/recaptcha/api2/bframe?hl=en&k=KEY';
+  /** A fake element chain: each entry is one node's computed style, innermost first. */
+  const elOf = (/** @type {any} */ rect, /** @type {any[]} */ styles) => {
+    /** @type {any} */
+    let parent = null;
+    for (let i = styles.length - 1; i >= 0; i--) parent = { nodeType: 1, parentElement: parent, style: styles[i] };
+    const w = { innerWidth: 1200, innerHeight: 800, getComputedStyle: (/** @type {any} */ n) => n.style };
+    for (let n = parent; n; n = n.parentElement) n.ownerDocument = { defaultView: w };
+    // after the loop, parent is the innermost node: the iframe element itself
+    parent.getBoundingClientRect = () => rect;
+    return parent;
+  };
+  const shown = { display: 'block', visibility: 'visible', opacity: '1' };
+  const box = { left: 400, top: 100, right: 800, bottom: 680, width: 400, height: 580 };
+
+  test('FRAME_GEOMETRY_FN: on-screen challenge is visible; hidden, transparent, display none or offscreen is not', async () => {
+    const { FRAME_GEOMETRY_FN } = await import('../src/apply/apply-capability.js');
+    assert.deepEqual(FRAME_GEOMETRY_FN(elOf(box, [shown, shown])), { width: 400, height: 580, visible: true });
+    assert.equal(FRAME_GEOMETRY_FN(elOf(box, [shown, { ...shown, visibility: 'hidden' }])).visible, false);
+    assert.equal(FRAME_GEOMETRY_FN(elOf(box, [shown, { ...shown, opacity: '0' }])).visible, false);
+    assert.equal(FRAME_GEOMETRY_FN(elOf(box, [{ ...shown, display: 'none' }])).visible, false);
+    const off = { left: -10000, top: -10000, right: -9600, bottom: -9420, width: 400, height: 580 };
+    assert.equal(FRAME_GEOMETRY_FN(elOf(off, [shown])).visible, false);
+  });
+
+  test('pageState adds width, height, visible per frame; the escalated bframe parks, the preloaded one does not', async () => {
+    const { makeApplyCapability } = await import('../src/apply/apply-capability.js');
+    const tiny = { left: 0, top: 0, right: 1, bottom: 1, width: 1, height: 1 };
+    const mk = (/** @type {any} */ bframeEl) => {
+      const frame = (/** @type {string} */ url, /** @type {any} */ el) => ({
+        url: () => url,
+        $eval: async () => '',
+        frameElement: async () => ({ evaluate: async (/** @type {any} */ fn) => fn(el) }),
+      });
+      const main = {};
+      const page = {
+        $eval: async () => ({ text: '' }),
+        mainFrame: () => main,
+        frames: () => [main, frame(anchorInv, elOf(tiny, [shown])), frame(bframe, bframeEl)],
+        url: () => 'https://x.example/',
+        waitForSelector: async () => null,
+      };
+      const real = makeApplyCapability(/** @type {any} */ (page), { signal: new AbortController().signal, applicationId: 1, outputRoot: '/tmp' });
+      // pageState is the real one under test; the selector probes see no widget container in this fake page.
+      return { pageState: real.pageState, waitFor: async () => null };
+    };
+    const escalated = mk(elOf(box, [shown, shown]));
+    const st = await escalated.pageState();
+    assert.deepEqual(st.frames.map((/** @type {any} */ f) => [f.width, f.height, f.visible]), [[1, 1, true], [400, 580, true]]);
+    assert.deepEqual(await detectCaptcha(escalated, { settleMs: 0, solveWaitMs: 0 }), { kind: 'recaptcha', via: 'frame' });
+    const preloaded = mk(elOf(box, [shown, { ...shown, visibility: 'hidden' }]));
+    assert.equal((await preloaded.pageState()).frames[1].visible, false);
+    assert.equal(await detectCaptcha(preloaded, { settleMs: 0, solveWaitMs: 0 }), null);
+  });
+});
