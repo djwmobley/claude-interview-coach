@@ -75,7 +75,8 @@ const TOKEN_SELECTOR = '[name="cf-turnstile-response"], [name="g-recaptcha-respo
 /** The corner badge an invisible or score-based reCAPTCHA leaves; it never asks a person anything. */
 const BADGE_SELECTOR = '.grecaptcha-badge';
 /** Widgets that are interactive whenever present (a Turnstile widget, an hCaptcha box). */
-const ALWAYS_INTERACTIVE_SELECTOR = '.h-captcha, iframe[title*="hcaptcha" i], .cf-turnstile';
+// 2026-12-06 decision: a v3 or invisible reCAPTCHA is score-only and never parks; interactive challenges always park.
+const ALWAYS_INTERACTIVE_SELECTOR = '.h-captcha, iframe[title*="hcaptcha" i], .cf-turnstile, .g-recaptcha:not([data-size="invisible"])';
 const MIN_VISIBLE_PX = 30;
 
 /** An anchor frame URL marked size=invisible. @param {unknown} url */
@@ -96,7 +97,10 @@ function geometryHidden(f) {
 }
 /** @param {any} f */
 function geometryVisible(f) {
-  return f?.visible === true || (typeof f?.width === 'number' && typeof f?.height === 'number' && !geometryHidden(f));
+  if (f?.visible === true || (typeof f?.width === 'number' && typeof f?.height === 'number' && !geometryHidden(f))) return true;
+  // A reCAPTCHA challenge frame (bframe) with no geometry at all cannot be judged hidden: when unsure, it counts as visible.
+  const noGeometry = typeof f?.visible !== 'boolean' && typeof f?.width !== 'number' && typeof f?.height !== 'number';
+  return noGeometry && /\/bframe(?:[/?#]|$)/.test(String(f?.url ?? ''));
 }
 export const SOLVE_WAIT_MS = 15000;
 const SOLVE_POLL_MS = 1000;
