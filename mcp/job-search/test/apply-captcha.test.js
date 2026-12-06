@@ -184,11 +184,23 @@ describe('invisible and score-based captchas do not park', () => {
   const tsUrl = 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/x';
   const opts = { settleMs: 0, solveWaitMs: 0 };
   /** The selector probe hits (.g-recaptcha or an iframe title) and the badge is present. */
-  const badgeWaitFor = (/** @type {string} */ sel) => (sel === '.grecaptcha-badge' || sel.includes('.g-recaptcha') ? { tagName: 'div' } : null);
+  const badgeWaitFor = (/** @type {string} */ sel) => (sel === '.grecaptcha-badge' || sel.startsWith('.g-recaptcha,') ? { tagName: 'div' } : null);
 
   test('an invisible anchor, its offscreen bframe and the badge do not park', async () => {
-    const cap = fakeCap({ frames: () => [{ url: anchorInv, text: '' }, { url: bframe, text: '' }], waitFor: badgeWaitFor });
+    const cap = fakeCap({ frames: () => [{ url: anchorInv, text: '' }, { url: bframe, text: '', visible: false }], waitFor: badgeWaitFor });
     assert.equal(await detectCaptcha(cap, opts), null);
+  });
+
+  test('a bframe with no geometry (frameElement threw) beside an invisible anchor parks', async () => {
+    const cap = fakeCap({ frames: () => [{ url: anchorInv, text: '' }, { url: bframe, text: '' }], waitFor: badgeWaitFor });
+    assert.deepEqual(await detectCaptcha(cap, opts), { kind: 'recaptcha', via: 'frame' });
+  });
+
+  test('a badge plus a visible unloaded .g-recaptcha checkbox div parks; data-size invisible does not', async () => {
+    const wf = (/** @type {boolean} */ visibleDiv) => (/** @type {string} */ sel) => (
+      sel === '.grecaptcha-badge' || sel.startsWith('.g-recaptcha,') || (visibleDiv && sel.includes('.g-recaptcha:not([data-size="invisible"])')) ? { tagName: 'div' } : null);
+    assert.deepEqual(await detectCaptcha(fakeCap({ waitFor: wf(true) }), opts), { kind: 'unknown', via: 'selector' });
+    assert.equal(await detectCaptcha(fakeCap({ waitFor: wf(false) }), opts), null);
   });
 
   test('a badge with no frames (v3) does not park', async () => {
