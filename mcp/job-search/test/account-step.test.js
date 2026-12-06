@@ -791,6 +791,28 @@ describe('accountStep: UKG Register page as the first read', () => {
   });
 });
 
+describe('accountStep: cookie and third-party controls on the profile page', () => {
+  test('a cookie box ("Accept all cookies (see Privacy Policy)") is never ticked', async () => {
+    const s = site({ prof: { snap: UKG.plain, on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    const clicks = /** @type {string[]} */ ([]);
+    s.cap.accountFormState = async () => mergeAccountControls(UKG.plain, [{ ...UKG.listed[0], name: 'Accept all cookies (see Privacy Policy)' }, UKG.listed[1]], NONCE);
+    s.cap.click = async (/** @type {string} */ sel) => { clicks.push(sel); };
+    await accountStep(s.cap, makeCtx().ctx, { source: 'account_wall', acct: { used: false } });
+    assert.equal(clicks.includes(`[data-jobsearch-ctl="${NONCE}:0"]`), false);
+  });
+  for (const label of ['Create account with Google', 'Create account using Microsoft', 'Next with SSO']) {
+    test(`"${label}" is never counted as the submit control`, async () => {
+      const s = site({ prof: { snap: UKG.plain, on: {} } }, 'prof');
+      const clicks = /** @type {string[]} */ ([]);
+      s.cap.accountFormState = async () => mergeAccountControls(UKG.plain, [UKG.listed[0], { ...UKG.listed[1], name: label }], NONCE);
+      s.cap.click = async (/** @type {string} */ sel) => { clicks.push(sel); };
+      const r = await accountStep(s.cap, makeCtx().ctx, { source: 'account_wall', acct: { used: false } });
+      assert.equal(reason(r), 'account_profile_incomplete');
+      assert.equal(clicks.includes(`[data-jobsearch-ctl="${NONCE}:1"]`), false);
+    });
+  }
+});
+
 describe('mergeAccountControls', () => {
   test('adds the custom checkbox as a field and the custom button as a control, each with its tag', () => {
     const m = mergeAccountControls(UKG.plain, UKG.listed, NONCE);

@@ -296,6 +296,10 @@ export const LIST_CONTROLS_FN = (_root, req) => {
   const CB_SEL = '[role="checkbox"], [aria-checked], input[type="checkbox"]';
   /** @type {Set<Element>} */
   const cbSet = new Set();
+  /** @type {Element[]} */
+  const cbCands = [];
+  /** @type {Element[]} */
+  const nameInputs = [];
   // Beyond the standard controls: a custom element (hyphenated tag) with a short label, or any element that
   // advertises itself as clickable (onclick attribute, tabindex >= 0, a click-like role). Web-component
   // buttons (<some-button>Apply now</some-button>) carry none of the standard markers. Walks open shadow roots.
@@ -323,7 +327,12 @@ export const LIST_CONTROLS_FN = (_root, req) => {
         if (a.localName === 'input' && a.getRootNode() === document) continue;
         // A visually hidden native box inside a shadow root: the visible, clickable thing is its host.
         const target = a.localName === 'input' && !isVisible(a) && a.getRootNode().host ? a.getRootNode().host : a;
-        cbSet.add(target);
+        cbCands.push(target);
+      }
+      for (const el of Array.from(root.querySelectorAll('input'))) {
+        const a = /** @type {any} */ (el);
+        if (a.type && !/^(?:text|search)$/i.test(a.type)) continue;
+        if (/name/i.test(`${a.name} ${a.id} ${el.getAttribute('autocomplete')} ${el.getAttribute('aria-label')} ${a.placeholder}`) && isVisible(el)) nameInputs.push(el);
       }
     }
     for (const el of Array.from(root.querySelectorAll('*'))) {
@@ -333,6 +342,15 @@ export const LIST_CONTROLS_FN = (_root, req) => {
     }
   };
   collect(document, 0);
+  // Account mode: a custom checkbox counts only when it sits in the same form or container (form, role=form, main) as a
+  // name field. A cookie banner or footer toggle elsewhere on the page is never listed; no name field means none listed.
+  const scopeOf = (/** @type {any} */ el) => {
+    for (let n = el; n; n = n.parentNode || n.host) if (n.nodeType === 1 && n.matches('form, [role="form"], main, [role="main"]')) return n;
+    return null;
+  };
+  const scopes = new Set(nameInputs.map(scopeOf).filter(Boolean));
+  const inScope = (/** @type {any} */ el) => { for (let n = el; n; n = n.parentNode || n.host) if (scopes.has(n)) return true; return false; };
+  for (const cb of cbCands) if (inScope(cb)) cbSet.add(cb);
   // A wrapper that contains a more specific candidate is dropped (the bridge around the button, not the button).
   // Only an inner candidate that is itself visible and enabled (so it will be listed) makes its container a wrapper.
   const usable = (/** @type {Element} */ el) => isVisible(el) && (acct || (!(/** @type {any} */ (el).disabled) && el.getAttribute('aria-disabled') !== 'true'));
