@@ -11,10 +11,20 @@
  *
  * There is no way to submit, fill, or dispatch anything through this object.
  */
-import { EXTRACTORS } from './extractors.js';
+import { EXTRACTORS, frameGeometry } from './extractors.js';
 import { guardUrl, classifyUrl } from '../core/urlguard.js';
 import { JobSearchError } from '../core/errors.js';
 import { PAGE_MARKER } from './session.js';
+
+/**
+ * Geometry of a child frame from its iframe element handle (apply pageState). Runs the named extractor
+ * frameGeometry; this is the only place the handle evaluate call lives.
+ * @param {any} handle ElementHandle of the iframe element
+ * @returns {Promise<{ width: number, height: number, visible: boolean }>}
+ */
+export function readFrameGeometry(handle) {
+  return handle.evaluate(frameGeometry);
+}
 
 /**
  * @typedef {Object} Capability

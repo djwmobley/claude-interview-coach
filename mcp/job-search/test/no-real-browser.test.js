@@ -29,6 +29,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_DIR = path.join(ROOT, 'test');
@@ -159,10 +160,25 @@ test('classifyProd: indicators need the runtime guard', () => {
   assert.equal(classifyProd("import { assertRealBrowserAllowed } from './test-guard.js';\nassertRealBrowserAllowed('x');\nspawn('xdg-open', []);").length, 0);
 });
 
+/**
+ * Absolute paths of git-tracked files under the given dirs of ROOT, or null when git cannot answer.
+ * @param {string[]} dirs @returns {Set<string>|null}
+ */
+function trackedFiles(dirs) {
+  try {
+    const out = execFileSync('git', ['ls-files', '-z', '--', ...dirs], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const set = new Set(out.split(String.fromCharCode(0)).filter(Boolean).map((rel) => path.resolve(ROOT, rel)));
+    return set.size > 0 ? set : null;
+  } catch {
+    return null;
+  }
+}
+
 test('every production module that can launch or drive a real browser calls the runtime guard', () => {
   /** @type {string[]} */
   const files = [];
   for (const d of PROD_DIRS) walk(path.join(ROOT, d), files);
+  const tracked = trackedFiles(PROD_DIRS);
   assert.ok(files.length > 50, `scanner found suspiciously few files (${files.length})`);
   /** @type {string[]} */
   const violations = [];
@@ -171,6 +187,8 @@ test('every production module that can launch or drive a real browser calls the 
       violations.push(f.replace('\0', ': '));
       continue;
     }
+    // Only git-tracked modules ship; untracked scratch one-offs never reach CI. If git cannot answer, every walked file is checked.
+    if (tracked && !tracked.has(path.resolve(f))) continue;
     if (path.resolve(f) === path.join(ROOT, 'src', 'core', 'test-guard.js')) continue;
     let text;
     try {
@@ -224,6 +242,7 @@ test('every production module that spawns powershell calls the runtime shell gua
   /** @type {string[]} */
   const files = [];
   for (const d of PROD_DIRS) walk(path.join(ROOT, d), files);
+  const tracked = trackedFiles(PROD_DIRS);
   /** @type {string[]} */
   const violations = [];
   for (const f of files) {
@@ -231,6 +250,8 @@ test('every production module that spawns powershell calls the runtime shell gua
       violations.push(f.replace('\0', ': '));
       continue;
     }
+    // Only git-tracked modules ship; untracked scratch one-offs never reach CI. If git cannot answer, every walked file is checked.
+    if (tracked && !tracked.has(path.resolve(f))) continue;
     if (path.resolve(f) === path.join(ROOT, 'src', 'core', 'test-guard.js')) continue;
     let text;
     try {
