@@ -110,27 +110,6 @@ export function reuseDecision(d) {
 }
 
 /**
- * reuseDecision for one document id, reading both verdict stores. A missing document row is blocked.
- * The submit gate (apply/approved-driver.js) uses this so the reuse invariant also holds at submit.
- * @param {import('pg').ClientBase} client
- * @param {number} docId
- * @returns {Promise<{ blocked: boolean, verdict: 'PASS'|null }>}
- */
-export async function resumeDocDecision(client, docId) {
-  const r = await client.query(
-    `SELECT d.actor,
-            EXISTS (SELECT 1 FROM ic_ready_to_apply r WHERE r.resume_doc_id = d.id AND r.resume_source = 'generated') AS generated_linked,
-            ARRAY(SELECT r.review_verdict FROM ic_ready_to_apply r WHERE r.resume_doc_id = d.id AND r.review_verdict IS NOT NULL) AS ledger_verdicts,
-            ARRAY(SELECT a.review_verdict FROM ic_job_applications a WHERE a.resume_doc_id = d.id AND a.review_verdict IS NOT NULL) AS app_verdicts
-       FROM ic_job_documents d WHERE d.id = $1`,
-    [docId],
-  );
-  const d = r.rows[0];
-  if (!d) return { blocked: true, verdict: null };
-  return reuseDecision({ actor: d.actor, generatedLinked: Boolean(d.generated_linked), verdicts: [...d.ledger_verdicts, ...d.app_verdicts] });
-}
-
-/**
  * A resume already linked to the listing with its file on disk, newest first, that reuseDecision allows.
  * Verdicts come from both stores: the ledger row whose resume_doc_id is this document, and every application
  * row whose resume_doc_id is this document.
@@ -149,9 +128,14 @@ export async function findReusableResume(client, listingId, outputRoot) {
        FROM ic_job_documents d WHERE d.listing_id = $1 AND d.kind = 'resume' ORDER BY d.created_at DESC, d.id DESC`,
     [listingId],
   );
+  /** @type {{ docId: number, relPath: string, verdict: string, findings: null }|null} */
+  let failFallback = null;
   for (const d of r.rows) {
-    const dec = reuseDecision({ actor: d.actor, generatedLinked: Boolean(d.generated_linked), verdicts: [...d.ledger_verdicts, ...d.app_verdicts] });
-    if (dec.blocked) continue;
+    const verdicts = [...d.ledger_verdicts, ...d.app_verdicts];
+    const dec = reuseDecision({ actor: d.actor, generatedLinked: Boolean(d.generated_linked), verdicts });
+    // A FAIL no longer blocks reuse (owner ruling 2026-09-13: review is advisory); a PASS-bearing document is preferred.
+    const failOnly = dec.blocked && verdicts.includes('FAIL');
+    if (dec.blocked && !failOnly) continue;
     const abs = path.join(outputRoot, ...String(d.rel_path).split('/'));
     if (!abs.startsWith(path.resolve(outputRoot))) continue;
     let ok = false;
@@ -160,9 +144,14 @@ export async function findReusableResume(client, listingId, outputRoot) {
     } catch {
       ok = false;
     }
-    if (ok) return { docId: Number(d.id), relPath: String(d.rel_path), verdict: dec.verdict, findings: dec.verdict === 'PASS' ? (d.findings ?? null) : null };
+    if (!ok) continue;
+    if (failOnly) {
+      failFallback ??= { docId: Number(d.id), relPath: String(d.rel_path), verdict: 'FAIL', findings: null };
+      continue;
+    }
+    return { docId: Number(d.id), relPath: String(d.rel_path), verdict: dec.verdict, findings: dec.verdict === 'PASS' ? (d.findings ?? null) : null };
   }
-  return null;
+  return failFallback;
 }
 
 /**

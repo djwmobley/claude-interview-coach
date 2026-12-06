@@ -1588,7 +1588,6 @@ export function renderReportMarkdown(data, registry, googleAuthState, dashboardH
  * @typedef {Object} AutoApplyReportData
  * @property {boolean} dryRun
  * @property {number} appliedCount
- * @property {number} [reviewParkedCount] review_parked outcomes: not applied, application left at docs_ready
  * @property {number} cappedCount
  * @property {number|null} capUsed
  * @property {number|null} capRemaining
@@ -1602,7 +1601,7 @@ export function renderReportMarkdown(data, registry, googleAuthState, dashboardH
  * @property {{ attempted?: number, resolved?: number, unresolved?: number, skipped?: number, skippedByReason?: Record<string, number>, stoppedBy?: string|null, remaining?: number }|null} prepare
  *   the prepare-phase stats bin/auto-apply.js's runPrepare() returned, or null when prepare was skipped
  *   this run (the still-running-at-deadline path, dry-run before any prepare ran, or an older summary).
- * @property {Array<{ applicationId: number, listingId: number, title: string|null, company: string|null, ats: string|null, state: string, submittedAt: string|null }>} [submittedDb]
+ * @property {Array<{ applicationId: number, listingId: number, title: string|null, company: string|null, ats: string|null, state: string, submittedAt: string|null, reviewVerdict?: string|null }>} [submittedDb]
  *   unattended submit spec item 7: submissions read from the DATABASE (submitted_at in the last 24h),
  *   whatever path produced them, not only this run's summary (D6).
  * @property {Array<{ applicationId: number, listingId: number, title: string|null, company: string|null, ats: string|null, reason: string }>} [submitUnconfirmed]
@@ -1766,8 +1765,6 @@ export async function collectAutoApply(client, summary) {
   const results = Array.isArray(summary.select?.results) ? /** @type {Array<{ listingId: number, reason: string }>} */ (summary.select.results) : [];
   const applied = Array.isArray(summary.applied) ? summary.applied : [];
   const appliedCount = applied.filter((a) => a && a.outcome === 'applied').length;
-  // Review gate: a review_parked outcome is NOT applied (stays docs_ready, no cap slot); counted separately.
-  const reviewParkedCount = applied.filter((a) => a && a.outcome === 'review_parked').length;
   // Advisory review (submit-on-resume spec section 1): every 'applied' outcome is a submission that
   // actually went out regardless of what review found -- these two counts break appliedCount down by
   // what the (advisory-only) review verdict was, so the operator can see how many of today's submissions
@@ -1800,7 +1797,6 @@ export async function collectAutoApply(client, summary) {
     hasRun: true,
     dryRun: Boolean(summary.dry_run),
     appliedCount,
-    reviewParkedCount,
     submittedDb: submissions.submitted,
     submitUnconfirmed: submissions.unconfirmed,
     submittedReviewFail,
@@ -1901,7 +1897,7 @@ export async function collectNeedsHumanApplications(client) {
  */
 export async function collectSubmissions(client) {
   const s = await client.query(`
-    SELECT a.id AS application_id, a.listing_id, a.ats_type, a.state, a.submitted_at, l.title, l.company
+    SELECT a.id AS application_id, a.listing_id, a.ats_type, a.state, a.submitted_at, a.review_verdict, l.title, l.company
     FROM ic_job_applications a
     JOIN ic_job_listings l ON l.id = a.listing_id
     WHERE a.state IN ('submitted', 'confirmed') AND a.submitted_at >= now() - interval '24 hours'
@@ -1920,6 +1916,7 @@ export async function collectSubmissions(client) {
     submitted: s.rows.map((row) => ({
       applicationId: Number(row.application_id), listingId: Number(row.listing_id), title: row.title ?? null, company: row.company ?? null,
       ats: row.ats_type ?? null, state: String(row.state), submittedAt: row.submitted_at ? new Date(row.submitted_at).toISOString() : null,
+      reviewVerdict: row.review_verdict ?? null,
     })),
     unconfirmed: u.rows.map((row) => ({
       applicationId: Number(row.application_id), listingId: Number(row.listing_id), title: row.title ?? null, company: row.company ?? null,
@@ -1956,11 +1953,8 @@ function warningLineText(w) {
 function submittedAdvisoryText(data) {
   const fail = data.submittedReviewFail ?? 0;
   const noVerdict = data.submittedNoVerdict ?? 0;
-  const parked = data.reviewParkedCount ?? 0;
-  const parts = [];
-  if (fail || noVerdict) parts.push(`submitted despite review: fail ${fail}, no verdict ${noVerdict}`);
-  if (parked) parts.push(`not applied, parked at review (docs_ready): ${parked}`);
-  return parts.length ? parts.join('; ') : null;
+  if (!fail && !noVerdict) return null;
+  return `submitted despite review: fail ${fail}, no verdict ${noVerdict}`;
 }
 
 /** Prepare-phase stats line (spec amendment A7: "probed, resolved, skipped by reason, stopped_by"), or null
@@ -2067,7 +2061,7 @@ function renderAutoApplyTextBody(data, registry) {
   if (advisoryLine) lines.push(advisoryLine);
   const submittedDb = data.submittedDb ?? [];
   lines.push(`submitted in the last 24h, from the database (${submittedDb.length}):`);
-  for (const s of submittedDb) lines.push(`  #${s.listingId} | app ${s.applicationId} | ${s.title ?? 'n/a'} | ${s.company ?? 'n/a'} | ${s.ats ?? 'n/a'} | ${s.state}`);
+  for (const s of submittedDb) lines.push(`  #${s.listingId} | app ${s.applicationId} | ${s.title ?? 'n/a'} | ${s.company ?? 'n/a'} | ${s.ats ?? 'n/a'} | ${s.state} | review ${s.reviewVerdict ?? 'none'}`);
   const unconfirmedRows = data.submitUnconfirmed ?? [];
   lines.push(`submitted, unconfirmed (${unconfirmedRows.length}):`);
   for (const u of unconfirmedRows) lines.push(`  #${u.listingId} | app ${u.applicationId} | ${u.title ?? 'n/a'} | ${u.company ?? 'n/a'} | ${u.ats ?? 'n/a'}`);
@@ -2126,7 +2120,7 @@ function renderAutoApplyHtmlBody(data, registry) {
   const submittedDb = data.submittedDb ?? [];
   if (submittedDb.length) {
     parts.push(`<p>submitted in the last 24h, from the database (${submittedDb.length}):</p><ul>`);
-    for (const s of submittedDb) parts.push(`<li>#${s.listingId} (app ${s.applicationId}) ${esc(s.title ?? 'n/a')} at ${esc(s.company ?? 'n/a')}, ${esc(s.ats ?? 'n/a')}, ${esc(s.state)}</li>`);
+    for (const s of submittedDb) parts.push(`<li>#${s.listingId} (app ${s.applicationId}) ${esc(s.title ?? 'n/a')} at ${esc(s.company ?? 'n/a')}, ${esc(s.ats ?? 'n/a')}, ${esc(s.state)}, review ${esc(s.reviewVerdict ?? 'none')}</li>`);
     parts.push('</ul>');
   } else {
     parts.push('<p>submitted in the last 24h, from the database: (none)</p>');
@@ -2204,7 +2198,7 @@ function renderAutoApplyMarkdownBody(data, registry) {
   const submittedDb = data.submittedDb ?? [];
   lines.push(`submitted in the last 24h, from the database (${submittedDb.length}):`);
   if (submittedDb.length === 0) lines.push('(none)');
-  for (const s of submittedDb) lines.push(`- #${s.listingId} (app ${s.applicationId}) ${s.title ?? 'n/a'} at ${s.company ?? 'n/a'}, ${s.ats ?? 'n/a'}, ${s.state}`);
+  for (const s of submittedDb) lines.push(`- #${s.listingId} (app ${s.applicationId}) ${s.title ?? 'n/a'} at ${s.company ?? 'n/a'}, ${s.ats ?? 'n/a'}, ${s.state}, review ${s.reviewVerdict ?? 'none'}`);
   lines.push('');
   const unconfirmedRows = data.submitUnconfirmed ?? [];
   lines.push(`submitted, unconfirmed (${unconfirmedRows.length}):`);

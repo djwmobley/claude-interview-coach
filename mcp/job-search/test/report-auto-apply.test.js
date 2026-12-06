@@ -103,21 +103,19 @@ describe('collectAutoApply/renderers: advisory review counts (submit-on-resume s
     assert.equal(data.submittedNoVerdict, 2); // listing 3 (explicit null) + listing 4 (field absent)
   });
 
-  test('review gate: review_parked is not applied, is counted separately, and renders in all three formats', async () => {
-    const client = { async query() { return { rows: [] }; } };
-    const data = await collectAutoApply(client, {
-      select: { results: [] },
-      applied: [
-        { listingId: 1, outcome: 'applied', review_verdict: 'PASS' },
-        { listingId: 2, outcome: 'review_parked', review_verdict: 'FAIL' },
-        { listingId: 3, outcome: 'review_parked', review_verdict: null },
-      ],
-    });
-    assert.equal(data.appliedCount, 1);
-    assert.equal(data.reviewParkedCount, 2);
-    assert.equal(data.submittedReviewFail, 0);
+  test('each submitted application is listed with its review verdict in all three formats', async () => {
+    const client = {
+      async query(/** @type {string} */ sql) {
+        if (/a\.state IN \('submitted', 'confirmed'\)/.test(sql)) {
+          return { rows: [{ application_id: 7, listing_id: 70, ats_type: 'workday', state: 'submitted', submitted_at: null, review_verdict: 'FAIL', title: 'CTO', company: 'Acme' }] };
+        }
+        return { rows: [] };
+      },
+    };
+    const data = await collectAutoApply(client, { select: { results: [] }, applied: [] });
+    assert.equal(data.submittedDb[0].reviewVerdict, 'FAIL');
     for (const render of [renderAutoApplyText, renderAutoApplyHtml, renderAutoApplyMarkdown]) {
-      assert.match(render(data), /parked at review \(docs_ready\): 2/);
+      assert.match(render(data), /review FAIL/);
     }
   });
 

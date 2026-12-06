@@ -149,7 +149,7 @@ describe('runReadyResumes', () => {
   });
 });
 
-describe('reuse predicate (generated or unknown origin needs a PASS; any FAIL blocks)', () => {
+describe('reuse predicate (generated or unknown origin needs a PASS; a FAIL is advisory and reused as a fallback)', () => {
   /**
    * @param {number} id
    * @param {{ actor?: string, ledger?: { verdict: string|null, source: string, doc?: boolean }, app?: string|null }} o
@@ -173,18 +173,45 @@ describe('reuse predicate (generated or unknown origin needs a PASS; any FAIL bl
     return f;
   };
 
-  test('generated doc with ledger FAIL is not reused; it is regenerated and the FAIL is not nulled', async () => {
+  test('generated doc with ledger FAIL is reused as a fallback and the FAIL is kept', async () => {
     const id = await seed(90, { status: 'failed', attempts: 1 });
     await setup(id, { ledger: { verdict: 'FAIL', source: 'generated' } });
     const f = await run(id);
-    assert.equal(f.calls.gen.length, 1);
-    assert.notEqual((await led(id)).resume_source, 'reused');
+    assert.equal(f.calls.gen.length, 0);
+    const l = await led(id);
+    assert.equal(l.resume_source, 'reused');
+    assert.equal(l.review_verdict, 'FAIL');
   });
 
-  test('generated doc with application FAIL is not reused', async () => {
+  test('generated doc with application FAIL is reused as a fallback', async () => {
     const id = await seed(90);
     await setup(id, { ledger: { verdict: null, source: 'generated' }, app: 'FAIL' });
-    assert.equal((await run(id)).calls.gen.length, 1);
+    const f = await run(id);
+    assert.equal(f.calls.gen.length, 0);
+    const l = await led(id);
+    assert.equal(l.resume_source, 'reused');
+    assert.equal(l.review_verdict, 'FAIL');
+  });
+
+  test('a PASS document is preferred over a newer FAIL-only document', async () => {
+    const id = await seed(90);
+    const pass = await setup(id, { app: 'PASS' });
+    const fail = await setup(id, { ledger: { verdict: 'FAIL', source: 'generated' } });
+    assert.notEqual(pass, fail);
+    const f = await run(id);
+    assert.equal(f.calls.gen.length, 0);
+    const l = await led(id);
+    assert.equal(l.resume_doc_id, pass);
+    assert.equal(l.review_verdict, 'PASS');
+  });
+
+  test('when the only verdict is a FAIL on the application row, the FAIL is persisted on the ledger by the reuse', async () => {
+    const id = await seed(90);
+    const docId = await setup(id, { app: 'FAIL' });
+    const f = await run(id);
+    assert.equal(f.calls.gen.length, 0);
+    const l = await led(id);
+    assert.deepEqual([l.resume_doc_id, l.resume_source, l.review_verdict], [docId, 'reused', 'FAIL']);
   });
 
   test('generated doc with no verdict anywhere is not reused', async () => {
@@ -211,10 +238,14 @@ describe('reuse predicate (generated or unknown origin needs a PASS; any FAIL bl
     assert.deepEqual([l.resume_status, l.resume_source, l.review_verdict], ['ready', 'reused', null]);
   });
 
-  test('owner-provided doc with an application FAIL is blocked', async () => {
+  test('owner-provided doc with an application FAIL is reused as a fallback', async () => {
     const id = await seed(90);
     await setup(id, { actor: 'dashboard', app: 'FAIL' });
-    assert.equal((await run(id)).calls.gen.length, 1);
+    const f = await run(id);
+    assert.equal(f.calls.gen.length, 0);
+    const l = await led(id);
+    assert.equal(l.resume_source, 'reused');
+    assert.equal(l.review_verdict, 'FAIL');
   });
 
   test('a dashboard-actor doc that a generated ledger row points at is treated as generated', async () => {
