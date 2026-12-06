@@ -348,6 +348,26 @@ export function genericListItems(sel) {
   return out;
 }
 
+/**
+ * A child frame's geometry from its own iframe element: the bounding box and whether a person could see it
+ * (no display:none, visibility:hidden or opacity 0 on it or any ancestor, a non-empty box that overlaps the
+ * viewport). A preloaded offscreen reCAPTCHA bframe reports visible false; an escalated challenge reports true.
+ * Self-contained: it runs in the page.
+ * @param {Element} el
+ * @returns {{ width: number, height: number, visible: boolean }}
+ */
+export function frameGeometry(el) {
+  const win = /** @type {any} */ (el.ownerDocument.defaultView);
+  const r = el.getBoundingClientRect();
+  let visible = r.width > 0 && r.height > 0;
+  for (let n = /** @type {any} */ (el); visible && n && n.nodeType === 1; n = n.parentElement) {
+    const cs = win.getComputedStyle(n);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) visible = false;
+  }
+  if (visible && (r.right <= 0 || r.bottom <= 0 || r.left >= win.innerWidth || r.top >= win.innerHeight)) visible = false;
+  return { width: Math.round(r.width), height: Math.round(r.height), visible };
+}
+
 /** Registry exposed to capability.js. Keys are the only names adapters may ask for. */
 export const EXTRACTORS = Object.freeze({
   readScriptJson,

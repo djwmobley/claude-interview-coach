@@ -24,6 +24,11 @@ import { resolveOutputPath } from '../core/documents.js';
 import { writeApplicationScreenshot } from './screenshot.js';
 import { makeRenderControls } from '../browser/verify-render.js';
 import { dismissConsentOverlays } from './consent-dismiss.js';
+import { readFrameGeometry } from '../browser/capability.js';
+import { frameGeometry } from '../browser/extractors.js';
+
+/** The in-page frame geometry reader lives in browser/extractors.js (the only home for page evaluate bodies). */
+export const FRAME_GEOMETRY_FN = frameGeometry;
 
 /**
  * @typedef {Object} ElementInfo
@@ -407,26 +412,6 @@ export const LIST_CONTROLS_FN = (_root, req) => {
 };
 
 /**
- * A child frame's geometry from its own iframe element: the bounding box and whether a person could see it
- * (no display:none, visibility:hidden or opacity 0 on it or any ancestor, a non-empty box that overlaps the
- * viewport). A preloaded offscreen reCAPTCHA bframe reports visible false; an escalated challenge reports true.
- * Self-contained: it runs in the page.
- * @param {Element} el
- * @returns {{ width: number, height: number, visible: boolean }}
- */
-export const FRAME_GEOMETRY_FN = (el) => {
-  const win = /** @type {any} */ (el.ownerDocument.defaultView);
-  const r = el.getBoundingClientRect();
-  let visible = r.width > 0 && r.height > 0;
-  for (let n = /** @type {any} */ (el); visible && n && n.nodeType === 1; n = n.parentElement) {
-    const cs = win.getComputedStyle(n);
-    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) visible = false;
-  }
-  if (visible && (r.right <= 0 || r.bottom <= 0 || r.left >= win.innerWidth || r.top >= win.innerHeight)) visible = false;
-  return { width: Math.round(r.width), height: Math.round(r.height), visible };
-};
-
-/**
  * A child frame's visible text, kept apart from the main frame's (an iframe-only confirmation never
  * counts). Self-contained.
  * @param {Element} body
@@ -658,7 +643,7 @@ export function makeApplyCapability(page, opts) {
         let geometry = {};
         try {
           const handle = await f.frameElement();
-          geometry = await handle.evaluate(FRAME_GEOMETRY_FN);
+          geometry = await readFrameGeometry(handle);
         } catch {
           geometry = {}; // a detached or cross-process frame: geometry stays unreported
         }
