@@ -38,6 +38,12 @@ describe('THIRD_PARTY_RE', () => {
   test('matches sign-in phrasing and bare provider names', () => {
     for (const t of ['Continue with Google', 'Sign in with Microsoft', 'Log in with LinkedIn', 'Sign up with Apple', 'Apply with Indeed', 'Continue with SSO', 'Google', 'LinkedIn']) assert.equal(THIRD_PARTY_RE.test(t), true, t);
   });
+  test('defect 3: Okta, Yahoo, Twitter, X, Workday, SSO, "using" and "with your <provider> account" are third-party', () => {
+    for (const t of ['Continue with Okta', 'Sign in with Yahoo', 'Log in with Twitter', 'Continue with X', 'Sign in with Workday', 'Sign in using Google', 'Continue using Okta', 'Sign in with your Okta account', 'Log in with your Google account', 'Okta', 'X']) assert.equal(THIRD_PARTY_RE.test(t), true, t);
+  });
+  test('defect 3: a word that merely starts with x is a real control', () => {
+    for (const t of ['Continue with Xerox referral', 'Next']) assert.equal(THIRD_PARTY_RE.test(t), false, t);
+  });
   test('a bare "with" is a real control', () => {
     for (const t of ['Submit with resume', 'Continue with application', 'Create account', 'Next', 'Apply with a referral']) assert.equal(THIRD_PARTY_RE.test(t), false, t);
   });
@@ -50,18 +56,24 @@ describe('profile form (Almost there)', () => {
     ...o,
   });
   test('name, phone and a consent line is profile', () => {
-    assert.equal(classifyAccountForm(snap(profile()), { source: 'login_wall' }), 'profile');
+    assert.equal(classifyAccountForm(snap(profile()), { source: 'login_wall', profile: true }), 'profile');
   });
   test('no consent line, an email, or a password is not profile', () => {
-    assert.equal(classifyAccountForm(snap(profile({ text: 'First name Last name' })), { source: 'login_wall' }), 'unclear');
-    assert.equal(classifyAccountForm(snap(profile({ fields: [...profile().fields, emailField()] })), { source: 'login_wall' }), 'unclear');
-    assert.equal(classifyAccountForm(snap(profile({ passwordCount: 1 })), { source: 'login_wall' }), 'unclear');
+    const o = { source: 'login_wall', profile: true };
+    assert.equal(classifyAccountForm(snap(profile({ text: 'First name Last name' })), o), 'unclear');
+    assert.equal(classifyAccountForm(snap(profile({ fields: [...profile().fields, emailField()] })), o), 'unclear');
+    assert.equal(classifyAccountForm(snap(profile({ passwordCount: 1 })), o), 'unclear');
   });
   test('an extra non-profile field (salary) is not profile', () => {
-    assert.equal(classifyAccountForm(snap(profile({ fields: [...profile().fields, field({ name: 'salary', label: 'Expected salary' })] })), { source: 'login_wall' }), 'unclear');
+    assert.equal(classifyAccountForm(snap(profile({ fields: [...profile().fields, field({ name: 'salary', label: 'Expected salary' })] })), { source: 'login_wall', profile: true }), 'unclear');
   });
   test('a file input is not profile', () => {
-    assert.equal(classifyAccountForm(snap(profile(), { hasFileInput: true }), { source: 'login_wall' }), 'unclear');
+    assert.equal(classifyAccountForm(snap(profile(), { hasFileInput: true }), { source: 'login_wall', profile: true }), 'unclear');
+  });
+  test('defect 2: an application-style form (name, phone, consent line) is not profile unless profile is allowed', () => {
+    for (const src of ['apply_form_no_file', 'revealed_no_form', 'account_wall', 'login_wall']) {
+      assert.equal(classifyAccountForm(snap(profile()), { source: /** @type {any} */ (src) }), 'unclear', src);
+    }
   });
 });
 

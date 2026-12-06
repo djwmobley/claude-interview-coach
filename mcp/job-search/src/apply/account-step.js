@@ -51,7 +51,7 @@ const SIGN_IN_SUBMIT_RE = /^(?:sign in|log in|login|continue|next)\b/i;
 const CREATE_SUBMIT_RE = /\b(?:create|register|sign up|join|continue|next)\b/i;
 const CODE_SUBMIT_RE = /\b(?:verify|continue|confirm|next|sign in|log in)\b/i;
 const NEXT_RE = /^(?:next|continue)\b[^a-z0-9]*$/i;
-const PROFILE_SUBMIT_RE = /^(?:create account|create|continue|next|submit|save|finish|done)\b/i;
+const PROFILE_SUBMIT_RE = /^(?:create account|create|continue|next)\b/i;
 /** Marker text of a snapshot field, the same shape the classifier reads. @param {any} f */
 const fieldTextOf = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => String(s ?? '')).join(' ');
 
@@ -61,8 +61,10 @@ const fieldTextOf = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => Str
  * @param {any} f
  */
 const checkboxTextOf = (f) => fieldTextOf(f).normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim();
-const CONSENT_BOX_RE = /\b(?:agree|consent|privacy policy|terms|acknowledge|accept)/i;
-const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners/i;
+// CONSENT_BOX_RE (the only pattern that ticks) needs a named terms, privacy or policy document. MARKETING_BOX_RE wins over it.
+// Both run on checkboxTextOf (NFKC, whitespace collapsed, lowercased). Any other agree or consent wording parks.
+const CONSENT_BOX_RE = /\b(?:terms(?: of (?:use|service))?|terms and conditions|privacy|policy)\b/i;
+const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news/i;
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
@@ -223,7 +225,7 @@ async function drive(d) {
     let last = { snap: null, cls: submitted, error: false, exists: false };
     for (let i = 0; i < OBSERVE_POLLS; i += 1) {
       const snap = await read();
-      const cls = classifyAccountForm(snap, { source: 'login_wall' });
+      const cls = classifyAccountForm(snap, { source: 'login_wall', profile: true });
       const text = String((await cap.pageState()).text ?? '');
       const found = EXISTS_RE.exec(text)?.[0] ?? null;
       const exists = found !== null && found !== preSubmitExists;
@@ -248,7 +250,7 @@ async function drive(d) {
     const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${hits[0].idx}"]`, {});
     if (!r || !r.clicked) return park(ctx, 'account_toggle_missing', 'The sign-in or create-account control could not be clicked; nothing was filled. Apply by hand.');
     if (typeof cap.settle === 'function') await cap.settle(5000);
-    const again = classifyAccountForm(await read(), { source: 'login_wall' });
+    const again = classifyAccountForm(await read(), { source: 'login_wall', profile: true });
     if (again !== want) return park(ctx, 'account_toggle_missing', 'The page did not switch to the expected form; nothing was filled. Apply by hand.');
     return null;
   };
@@ -393,10 +395,10 @@ async function drive(d) {
     if (last === null) {
       snap = await read();
       cls = classifyAccountForm(snap, source === 'apply_form_no_file'
-        ? { source, formId: String(d.opts.formId ?? ''), path: formPath }
+        ? { source, profile: false, formId: String(d.opts.formId ?? ''), path: formPath }
         : source === 'revealed_no_form'
-          ? { source, gated: d.opts.gate === true, formId: String(d.opts.formId ?? ''), path: formPath }
-          : { source: source ?? 'login_wall' });
+          ? { source, profile: false, gated: d.opts.gate === true, formId: String(d.opts.formId ?? ''), path: formPath }
+          : { source: source ?? 'login_wall', profile: source === null });
     } else {
       const o = await observe(last);
       snap = o.snap;

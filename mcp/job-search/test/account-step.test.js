@@ -148,11 +148,13 @@ const run = (/** @type {any} */ s, /** @type {any} */ c, /** @type {any} */ extr
 const reason = (/** @type {any} */ r) => r?.pendingQuestion?.assisted_reason;
 
 describe('accountStep: profile form', () => {
+  // The profile form is read only when the source is null (or after an account attempt).
+  const run = (/** @type {any} */ s, /** @type {any} */ c, /** @type {any} */ extra = {}) => accountStep(s.cap, c.ctx, { source: null, acct: { used: false }, ...extra });
   const fld = (/** @type {any} */ o) => ({ type: 'text', autocomplete: '', name: '', id: '', label: '', placeholder: '', maxlength: null, inputmode: '', required: true, ...o });
   const PROFILE = (/** @type {any} */ o = {}) => snapOf({
     text: 'First name Last name Phone number I have read and agree to the Consent and Privacy Policy',
     headings: ['Almost there'], controls: [{ text: 'Create account' }, { text: 'Continue with Google' }],
-    fields: [fld({ name: 'firstName', id: 'fn', label: 'First name' }), fld({ name: 'lastName', id: 'ln', label: 'Last name' }), fld({ type: 'tel', name: 'phoneNumber', id: 'ph', label: 'Phone number', required: false }), fld({ type: 'checkbox', name: 'consent', id: 'cb', label: 'Consent' })],
+    fields: [fld({ name: 'firstName', id: 'fn', label: 'First name' }), fld({ name: 'lastName', id: 'ln', label: 'Last name' }), fld({ type: 'tel', name: 'phoneNumber', id: 'ph', label: 'Phone number', required: false }), fld({ type: 'checkbox', name: 'consent', id: 'cb', label: 'Consent and Privacy Policy' })],
     ...o,
   });
   test('fills name and phone, ticks the one consent box, clicks Create account once, then continues', async () => {
@@ -199,6 +201,44 @@ describe('accountStep: profile form', () => {
     const s = site({ prof: { snap: withBoxes([both]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
     await run(s, makeCtx());
     assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0);
+  });
+  test('defect 1: marketing opt-ins that say agree or consent are left unticked', async () => {
+    for (const label of ['I agree to receive emails about job opportunities', 'I consent to be contacted about other roles', 'I agree to receive communications from Acme']) {
+      const box = fld({ type: 'checkbox', name: 'm', id: 'm1', label, required: false });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' }, label);
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0, label);
+    }
+  });
+  test('defect 1: a bare agree or consent box parks', async () => {
+    for (const label of ['I agree', 'I consent', 'I accept']) {
+      const box = fld({ type: 'checkbox', name: 'm', id: 'm1', label, required: false });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      const r = await run(s, makeCtx());
+      assert.equal(reason(r), 'account_profile_incomplete', label);
+      assert.equal(s.clicks.length, 0, label);
+    }
+  });
+  test('defect 1: terms, privacy and policy boxes are ticked', async () => {
+    for (const label of ['I accept the terms of use', 'I agree to the Terms and Conditions', 'I have read the privacy notice', 'I agree to the Acme policy']) {
+      const box = fld({ type: 'checkbox', name: 'c', id: 'cb', label });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' }, label);
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1, label);
+    }
+  });
+  test('defect 2: Submit, Save, Finish and Done are not profile submit controls', async () => {
+    for (const name of ['Submit', 'Save', 'Finish', 'Done']) {
+      const s = site({ prof: { snap: PROFILE({ controls: [{ text: name }] }), boxes: [{ tagName: 'input' }], on: { [name.toLowerCase()]: 'app' } }, app: { snap: APP() } }, 'prof');
+      const r = await run(s, makeCtx());
+      assert.equal(reason(r), 'account_profile_incomplete', name);
+      assert.equal(s.clicks.filter((x) => x === name.toLowerCase()).length, 0, name);
+    }
+  });
+  test('defect 3: a Continue with Okta control beside Create account is never clicked', async () => {
+    const s = site({ prof: { snap: PROFILE({ controls: [{ text: 'Create account' }, { text: 'Continue with Okta' }, { text: 'Sign in using Yahoo' }] }), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' });
+    assert.equal(s.clicks.some((x) => /okta|yahoo/.test(x)), false);
   });
   test('still on the profile form after the click parks with the visible error text', async () => {
     const s = site({ prof: { snap: PROFILE(), boxes: [{ tagName: 'input' }], error: true } }, 'prof');
