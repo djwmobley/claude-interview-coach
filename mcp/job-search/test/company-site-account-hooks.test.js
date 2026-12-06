@@ -276,3 +276,114 @@ describe('apply_form_no_file hook (H4)', () => {
     assert.equal(/** @type {any} */ (r).pendingQuestion.assisted_reason, 'no_resume_upload');
   });
 });
+
+describe('S1 sign-in-only page', () => {
+  const HOST = 'careers.acme-hr.com';
+  const other = { class: 'other', idx: null, reason: 'only a sign-in link' };
+  const signInLink = (/** @type {string} */ host, /** @type {string} */ name = 'Sign in') => ({ role: 'link', name, host, labels: [name] });
+  const pages = (/** @type {any[]} */ controls) => ({
+    job: { forms: [], snap: { formCount: 0, forms: [], hasFileInput: false }, controls, next: { 0: 'signin' } },
+    signin: { forms: [], snap: SIGN_IN(), on: { 'sign in': 'form' } },
+    form: FORM,
+  });
+  const STORED = { username: 'me@example.com', password: STORED_PW };
+  test('a lone same-host Sign in is clicked and the account step runs', async () => {
+    const s = fakeSite(pages([signInLink(HOST), { role: 'link', name: 'Home', host: HOST, labels: ['Home'] }]), 'job');
+    const c = makeCtx({ stored: STORED, classify: other });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'ok', JSON.stringify(r));
+    assert.ok(s.fills.some((f) => f.value === STORED_PW));
+  });
+  test('a cross-host Sign in parks and is never clicked', async () => {
+    const s = fakeSite(pages([signInLink('sso.other.example')]), 'job');
+    const c = makeCtx({ stored: STORED, classify: other });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(s.now(), 'job');
+  });
+  test('S4: a rec.pro.ukg.net page whose Sign in lands on signin-us.ukg.net routes to the account step', async () => {
+    const p = /** @type {any} */ (pages([signInLink('signin-us.ukg.net')]));
+    p.job.url = 'https://acme.rec.pro.ukg.net/ACM1/JobBoard/job/123';
+    p.signin.url = 'https://signin-us.ukg.net/login';
+    const s = fakeSite(p, 'job');
+    const c = makeCtx({ stored: STORED, classify: other });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'ok', JSON.stringify(r));
+    assert.ok(s.fills.some((f) => f.value === STORED_PW));
+  });
+  test('S4: any other cross-host sign-in redirect parks (a lookalike host and a non-UKG page)', async () => {
+    for (const [page, id] of [['https://acme.rec.pro.ukg.net/j/1', 'signin-us.ukg.net.evil.example'], ['https://careers.acme-hr.com/j/1', 'signin-us.ukg.net'], ['https://rec.pro.ukg.net.evil.example/j/1', 'signin-us.ukg.net']]) {
+      const p = /** @type {any} */ (pages([signInLink(id)]));
+      p.job.url = page;
+      const s = fakeSite(p, 'job');
+      const c = makeCtx({ stored: STORED, classify: other });
+      const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+      assert.equal(r.outcome, 'needs_human', page);
+      assert.equal(s.now(), 'job', page);
+    }
+  });
+  test('a header Sign in alongside other controls parks', async () => {
+    const s = fakeSite(pages([signInLink(HOST), { role: 'button', name: 'Search jobs', host: '', labels: ['Search jobs'] }]), 'job');
+    const c = makeCtx({ stored: STORED, classify: other });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(s.now(), 'job');
+  });
+  test('Create account alone is never routed', async () => {
+    const s = fakeSite(pages([signInLink(HOST, 'Create account')]), 'job');
+    const c = makeCtx({ stored: STORED, classify: other });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(s.now(), 'job');
+  });
+  test('a label that only contains Sign in (Sign in with Google) parks', async () => {
+    const s = fakeSite(pages([signInLink(HOST, 'Sign in with Google')]), 'job');
+    const c = makeCtx({ stored: STORED, classify: other });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(s.now(), 'job');
+  });
+  test('with no account context a lone Sign in parks untouched', async () => {
+    const s = fakeSite(pages([signInLink(HOST)]), 'job');
+    const c = makeCtx({ account: false, classify: other });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(s.now(), 'job');
+  });
+});
+
+describe('S2 identifier form revealed after Apply', () => {
+  const APPLY = 'https://careers.acme-hr.com/jobs/123/apply';
+  const classify = { class: 'job_page_with_apply', idx: 0, reason: 'apply control' };
+  const STORED = { username: 'me@example.com', password: STORED_PW };
+  const pages = (/** @type {{ url?: string, action?: string }} */ o = {}) => ({
+    job: {
+      url: o.url ?? APPLY, forms: [], snap: snapOf({ action: o.action ?? '/auth', controls: [{ text: 'Next' }] }),
+      controls: [{ role: 'button', name: 'Apply with CV', host: '', labels: ['Apply with CV'] }], next: {}, on: { next: 'signin' },
+      reveal: { fields: [{ tag: 'input', type: 'email', name: 'email', id: 'email', label: 'Email', visible: true, inForm: true }] },
+    },
+    signin: { url: o.url ?? APPLY, forms: [], snap: SIGN_IN(), on: { 'sign in': 'form' } },
+    form: FORM,
+  });
+  test('an apply-gated same-host identifier form is filled and continues', async () => {
+    const s = fakeSite(pages(), 'job');
+    const c = makeCtx({ stored: STORED, classify });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'ok', JSON.stringify(r));
+    assert.ok(s.fills.some((f) => f.value === 'me@example.com'));
+  });
+  test('a newsletter form behind an apply URL parks and is not filled', async () => {
+    const s = fakeSite(pages({ action: '/newsletter/subscribe' }), 'job');
+    const c = makeCtx({ stored: STORED, classify });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(s.fills.length, 0);
+  });
+  test('no apply signal in the URL or action parks and is not filled', async () => {
+    const s = fakeSite(pages({ url: 'https://careers.acme-hr.com/jobs/123' }), 'job');
+    const c = makeCtx({ stored: STORED, classify });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(s.fills.length, 0);
+  });
+});
