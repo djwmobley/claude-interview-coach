@@ -189,7 +189,7 @@ export function makeAssistedApplyTool(seams = {}) {
         s = {
           lease, app, profile, driver: opened.driver, close: opened.close, bank: loadBank(), facts: loadDataFacts(dataDir),
           ledger: Array.isArray(lease.ledger) ? lease.ledger : [],
-          visited: new Set(), snap: null, landedStepKey: lease.state?.landedStepKey ?? null, sawResumeStep: false, resumeUploaded: null,
+          visited: new Set(), shown: new Set(), newFieldRounds: 0, pageNo: Number.isInteger(lease.state?.pageNo) ? lease.state.pageNo : 0, snap: null, landedPageKey: lease.state?.landedPageKey ?? null, sawResumeStep: false, resumeUploaded: null,
           prefilled: new Set(Array.isArray(lease.state?.prefilledUnledgered) ? lease.state.prefilledUnledgered : []),
         };
         sessions.set(lease.id, s);
@@ -198,7 +198,7 @@ export function makeAssistedApplyTool(seams = {}) {
 
       const persist = () => deps.withClient((c) => updateLeaseState(c, sess.lease.id, {
         ledger: sess.ledger,
-        state: { landedStepKey: sess.landedStepKey, resumeUploaded: sess.resumeUploaded, sawResumeStep: sess.sawResumeStep, allVerified: sess.ledger.every((/** @type {any} */ e) => e.verified), prefilledUnledgered: [...sess.prefilled] },
+        state: { landedPageKey: sess.landedPageKey, pageNo: sess.pageNo, resumeUploaded: sess.resumeUploaded, sawResumeStep: sess.sawResumeStep, allVerified: sess.ledger.every((/** @type {any} */ e) => e.verified), prefilledUnledgered: [...sess.prefilled] },
         lastActionAt: now(),
       }));
 
@@ -243,20 +243,46 @@ export function makeAssistedApplyTool(seams = {}) {
         if (snap.step.kind === 'sent') return { stopped: await stop('unexpected_submit', { trip: true, message: 'An application-sent confirmation appeared. Session over.' }) };
         if (snap.step.kind === 'challenge') return { stopped: await stop('challenge', { trip: true }) };
         if (QUIET_STOP_KINDS.includes(snap.step.kind)) return { stopped: await stop(snap.step.kind) };
-        if (snap.stepKey !== sess.snap?.stepKey) sess.visited = new Set();
         sess.snap = snap;
         sess.sawWizard = true;
         if (snap.fields.some((/** @type {any} */ f) => f.kind === 'file') || snap.resumeCards.length > 0) sess.sawResumeStep = true;
         return { snap };
       }
 
+      /** The fingerprint: the part of a ref after the first '-'. @param {unknown} ref */
+      const fpOf = (ref) => { const t = String(ref ?? ''); const i = t.indexOf('-'); return i < 0 ? '' : t.slice(i + 1); };
+      /**
+       * key(f): the fingerprint when it is unique among the snapshot's fields and buttons, otherwise the ref.
+       * Returns a function of a ref string.
+       * @param {any} sn
+       */
+      function keyer(sn) {
+        /** @type {Map<string, number>} */
+        const counts = new Map();
+        for (const x of [...(sn.fields ?? []), ...(sn.buttons ?? [])]) counts.set(fpOf(x.ref), (counts.get(fpOf(x.ref)) ?? 0) + 1);
+        return (/** @type {string} */ ref) => { const fp = fpOf(ref); return fp && (counts.get(fp) ?? 1) === 1 ? fp : String(ref); };
+      }
+      /** Exact ref first; else the UNIQUE item whose fingerprint equals the ref's. @param {any[]} list @param {unknown} ref */
+      function resolveIn(list, ref) {
+        const exact = list.find((/** @type {any} */ x) => x.ref === ref);
+        if (exact || typeof ref !== 'string') return exact;
+        const fp = fpOf(ref);
+        if (!fp) return undefined;
+        const hits = list.filter((/** @type {any} */ x) => fpOf(x.ref) === fp);
+        return hits.length === 1 ? hits[0] : undefined;
+      }
+      /** A visited field has by definition been shown. @param {string} k */
+      const markVisited = (k) => { sess.visited.add(k); sess.shown.add(k); };
+
       /** @param {any} snap */
       function render(snap) {
+        const keyOf = keyer(snap);
+        for (const f of snap.fields) if (FORM_KINDS.includes(f.kind)) sess.shown.add(keyOf(f.ref));
         return {
           ok: true,
           step: snap.step.kind,
           progress: snap.progressValues,
-          fields: snap.fields.map((/** @type {any} */ f) => ({ ref: f.ref, kind: f.kind, required: f.required, filled: f.filled, visited: sess.visited.has(f.ref) })),
+          fields: snap.fields.map((/** @type {any} */ f) => ({ ref: f.ref, kind: f.kind, required: f.required, filled: f.filled, visited: sess.visited.has(keyOf(f.ref)) })),
           buttons: snap.buttons.map((/** @type {any} */ b) => ({ ref: b.ref, advance_allowed: b.allowed })),
           alerts: snap.alerts.length,
           employer_text: untrusted(JSON.stringify({
@@ -303,7 +329,8 @@ export function makeAssistedApplyTool(seams = {}) {
       if (args.action === 'snapshot') return render(snap);
 
       if (args.action === 'answer') {
-        const f = snap.fields.find((/** @type {any} */ x) => x.ref === args.ref);
+        const f = resolveIn(snap.fields, args.ref);
+        const keyOf = keyer(snap);
         if (!f) return { ok: false, code: 'VALIDATION', message: 'ref is not a field in the current step; call snapshot' };
         // Profile policy before resolution (A3 consent, A6 label limits, unsupported required fields). The
         // bank key always comes from the field's own label text, never from the model.
@@ -312,7 +339,7 @@ export function makeAssistedApplyTool(seams = {}) {
         const pol = preResolvePolicy({ question: f.question, kind: f.kind, required: f.required, filled: f.filled }, { profile: sess.profile, bank: sess.bank, oneTime: answerCtx.oneTime });
         if (pol.action === 'park') return stop('parked', { park: { question: f.question, reason: /** @type {any} */ (pol).reason, bank_key: null, kind: f.kind } });
         if (pol.action === 'leave_prefilled') {
-          sess.visited.add(f.ref);
+          markVisited(keyOf(f.ref));
           sess.prefilled.add(String(f.question));
           await persist();
           return { ok: true, result: 'leave', reason: 'prefilled_by_site' };
@@ -378,7 +405,7 @@ export function makeAssistedApplyTool(seams = {}) {
         const sp = sensitivePrefillPolicy({ question: f.question, kind: f.kind, filled: f.filled, value: f.value }, decision, probeWant, sess.profile);
         if (!sp.ok) return stop('parked', { park: { question: f.question, reason: /** @type {any} */ (sp).reason, bank_key: decision.action === 'fill' ? decision.bankKey : null, kind: f.kind } });
         if (decision.action === 'leave' || decision.action === 'skip_optional') {
-          sess.visited.add(f.ref);
+          markVisited(keyOf(f.ref));
           if (f.filled) sess.prefilled.add(String(f.question));
           await persist();
           return { ok: true, result: decision.action, reason: decision.reason };
@@ -387,7 +414,7 @@ export function makeAssistedApplyTool(seams = {}) {
           // Clause 10: a non-sensitive value the SITE already filled, with no bank answer, is left as it is
           // and listed on the card (sensitive ones were compared to the bank above and parked).
           if (f.filled && sess.profile.acceptPrefilledNonSensitive && ['no_exact_match', 'not_exact_learned', 'no_bank_fact'].includes(decision.reason)) {
-            sess.visited.add(f.ref);
+            markVisited(keyOf(f.ref));
             sess.prefilled.add(String(f.question));
             await persist();
             return { ok: true, result: 'leave', reason: 'prefilled_by_site' };
@@ -429,12 +456,12 @@ export function makeAssistedApplyTool(seams = {}) {
           if (!res.ok) return parkWithOptions(f, res.reason, mDecision.bankKey, res.labels);
           const rb = await sess.driver.readField(f.ref);
           if (!rb.ok || normalizeText(String(rb.value ?? '')) !== normalizeText(res.picked)) return parkWithOptions(f, 'readback_mismatch', mDecision.bankKey, [res.picked]);
-          sess.ledger = sess.ledger.filter((/** @type {any} */ e) => !(e.step === snap.stepKey && e.ref === f.ref));
+          sess.ledger = sess.ledger.filter((/** @type {any} */ e) => !(e.step === snap.pageKey && e.page === sess.pageNo && e.key === keyOf(f.ref)));
           sess.ledger.push({
-            step: snap.stepKey, ref: f.ref, question: f.question, bank_key: mDecision.bankKey, value: String(rb.value), kind: f.kind, source: mDecision.source, verified: false,
+            step: snap.pageKey, page: sess.pageNo, key: keyOf(f.ref), ref: f.ref, question: f.question, bank_key: mDecision.bankKey, value: String(rb.value), kind: f.kind, source: mDecision.source, verified: false,
             ...(res.rank > 1 ? { fallback_used: true, fallback_rank: res.rank } : {}),
           });
-          sess.visited.add(f.ref);
+          markVisited(keyOf(f.ref));
           await persist();
           return { ok: true, result: 'filled', bank_key: mDecision.bankKey };
         }
@@ -505,13 +532,14 @@ export function makeAssistedApplyTool(seams = {}) {
         if (!matches(String(readBack ?? ''))) {
           return stop('parked', { park: { question: f.question, reason: 'readback_mismatch_after_two_attempts', bank_key: fillDecision.bankKey, kind: f.kind } });
         }
-        sess.ledger = sess.ledger.filter((/** @type {any} */ e) => !(e.step === snap.stepKey && (e.ref === f.ref || e.ref === ref)));
+        const doneKey = keyOf(ref);
+        sess.ledger = sess.ledger.filter((/** @type {any} */ e) => !(e.step === snap.pageKey && e.page === sess.pageNo && (e.key === doneKey || e.key === keyOf(f.ref))));
         sess.ledger.push({
-          step: snap.stepKey, ref, question: f.question, bank_key: fillDecision.bankKey, value: want, kind: f.kind, source: fillDecision.source, verified: false,
+          step: snap.pageKey, page: sess.pageNo, key: doneKey, ref, question: f.question, bank_key: fillDecision.bankKey, value: want, kind: f.kind, source: fillDecision.source, verified: false,
           // Answer-fallback F3: a ranked fallback (not the value) was the option picked.
           ...(fillDecision.fallbackRank ? { fallback_used: true, fallback_rank: fillDecision.fallbackRank } : {}),
         });
-        sess.visited.add(ref);
+        markVisited(doneKey);
         await persist();
         return { ok: true, result: 'filled', bank_key: fillDecision.bankKey };
       }
@@ -554,13 +582,14 @@ export function makeAssistedApplyTool(seams = {}) {
           if (!cards.ok) return stop('resume_card_unverified', { message: `Resume card check failed: ${cards.reason}` });
         }
         sess.resumeUploaded = expected;
-        for (const f of after.snap.fields.filter((/** @type {any} */ x) => x.kind === 'file')) sess.visited.add(f.ref);
+        const afterKey = keyer(after.snap);
+        for (const f of after.snap.fields.filter((/** @type {any} */ x) => x.kind === 'file')) markVisited(afterKey(f.ref));
         await persist();
         return { ok: true, result: 'uploaded' };
       }
 
       if (args.action === 'park') {
-        const f = snap.fields.find((/** @type {any} */ x) => x.ref === args.ref);
+        const f = resolveIn(snap.fields, args.ref);
         const suppliedLabel = typeof args.label === 'string' ? args.label.trim().slice(0, 300) : '';
         slog.info({ evt: 'assisted_park_args', app: sess.app.id, ref: args.ref ?? null, found: Boolean(f), kind: f ? f.kind : null, question: f ? String(f.question).slice(0, 200) : null, label: suppliedLabel || null });
         if (!f && args.ref === undefined) return stop('parked', { park: { question: null, reason: 'model_parked', bank_key: null, kind: null, ...(suppliedLabel ? { label_hint: suppliedLabel } : {}) } });
@@ -581,9 +610,10 @@ export function makeAssistedApplyTool(seams = {}) {
           const probeKind = f.kind === 'listbox' || pMulti;
           const d = resolveFieldAnswer({ question: ppol.question, kind: probeKind ? 'text' : f.kind, required: f.required, options: f.options, probe: probeKind }, pctx);
           const continues = (sess.parkContinues = sess.parkContinues ?? new Map());
-          const n = continues.get(f.ref) ?? 0;
+          const pk = keyer(snap)(f.ref);
+          const n = continues.get(pk) ?? 0;
           if ((d.action === 'fill' || d.action === 'skip_optional' || d.action === 'leave') && n < 1) {
-            continues.set(f.ref, n + 1);
+            continues.set(pk, n + 1);
             return { ok: true, result: 'continue', message: 'The server can fill this field. Call answer with this ref, then continue; do not park it.' };
           }
         }
@@ -591,17 +621,29 @@ export function makeAssistedApplyTool(seams = {}) {
       }
 
       if (args.action === 'advance') {
-        const b = snap.buttons.find((/** @type {any} */ x) => x.ref === args.ref);
+        const b = resolveIn(snap.buttons, args.ref);
         if (!b) return stop('unknown_button', { message: 'ref is not a button in the current step. Session over.' });
-        const unvisited = snap.fields.filter((/** @type {any} */ f) => FORM_KINDS.includes(f.kind) && !sess.visited.has(f.ref) && !isFollowLabel(f.question));
+        const keyOf = keyer(snap);
+        // A field first seen now (it appeared after an earlier answer) is returned once, with no click; a
+        // fourth round, or a new key after that, stops.
+        const fresh = snap.fields.filter((/** @type {any} */ f) => FORM_KINDS.includes(f.kind) && !isFollowLabel(f.question) && !sess.shown.has(keyOf(f.ref)));
+        if (fresh.length > 0) {
+          if (sess.newFieldRounds >= 3) return stop('unvisited_fields');
+          sess.newFieldRounds += 1;
+          for (const f of fresh) sess.shown.add(keyOf(f.ref));
+          return { ...render(snap), result: 'new_fields', message: 'New fields appeared on this step. Answer them, then call advance again.' };
+        }
+        const unvisited = snap.fields.filter((/** @type {any} */ f) => FORM_KINDS.includes(f.kind) && !sess.visited.has(keyOf(f.ref)) && !isFollowLabel(f.question));
         if (unvisited.length > 0) return stop('unvisited_fields');
         if (sess.profile.parkUnsupportedRequired) {
           const blocked = snap.fields.find((/** @type {any} */ f) => !FORM_KINDS.includes(f.kind) && f.kind !== 'file' && f.required && !f.filled);
           if (blocked) return stop('parked', { park: { question: blocked.question, reason: 'unsupported_required_field', bank_key: null, kind: blocked.kind } });
         }
         if (sess.sawResumeStep && snap.fields.some((/** @type {any} */ f) => f.kind === 'file') && !sess.resumeUploaded) return stop('resume_not_uploaded');
-        for (const e of sess.ledger.filter((/** @type {any} */ x) => x.step === snap.stepKey)) {
-          const rb = await sess.driver.readField(e.ref);
+        for (const e of sess.ledger.filter((/** @type {any} */ x) => x.step === snap.pageKey && x.page === sess.pageNo)) {
+          const cur = snap.fields.find((/** @type {any} */ x) => keyOf(x.ref) === e.key);
+          if (!cur) return stop('ledger_mismatch');
+          const rb = await sess.driver.readField(cur.ref);
           const ok = rb.ok && (sess.profile.readbackFold === true
             ? foldReadback(String(rb.value ?? '')) === foldReadback(String(e.value ?? ''))
             : e.kind === 'text' || e.kind === 'textarea' ? rb.value === e.value : collapse(rb.value) === collapse(e.value));
@@ -617,13 +659,21 @@ export function makeAssistedApplyTool(seams = {}) {
         }
         // A10: durable record that this run clicked Next (the site may now hold a draft).
         await deps.withClient((c) => recordAssistedNextClick(c, sess.app.id));
-        const before = snap.stepKey;
+        const before = snap.pageKey;
+        const prevFps = new Set(snap.fields.map((/** @type {any} */ f) => fpOf(f.ref)));
         for (let i = 0; i < 20; i++) {
-          await new Promise((res) => { setTimeout(res, 500); });
+          await sleep(500);
           const nx = await freshSnapshot();
           if (nx.stopped) return nx.stopped;
-          if (nx.snap.stepKey !== before) {
-            sess.landedStepKey = nx.snap.stepKey;
+          const curFps = nx.snap.fields.map((/** @type {any} */ f) => fpOf(f.ref));
+          // Advanced: the page identity changed, or every field is new, none shared, and no validation alert.
+          const disjoint = prevFps.size > 0 && curFps.length > 0 && curFps.every((/** @type {string} */ x) => !prevFps.has(x)) && nx.snap.alerts.length === 0;
+          if (nx.snap.pageKey !== before || disjoint) {
+            sess.visited = new Set();
+            sess.shown = new Set();
+            sess.newFieldRounds = 0;
+            sess.pageNo += 1;
+            sess.landedPageKey = nx.snap.pageKey ?? null;
             await persist();
             return render(nx.snap);
           }
@@ -635,7 +685,7 @@ export function makeAssistedApplyTool(seams = {}) {
       if (snap.step.kind !== 'review') return stop(`finish_not_at_review_${snap.step.kind}`);
       /** @type {string[]} */
       const problems = [];
-      if (sess.landedStepKey !== snap.stepKey) problems.push('step_changed_since_last_advance');
+      if (sess.landedPageKey !== (snap.pageKey ?? null)) problems.push('step_changed_since_last_advance');
       if (snap.alerts.length > 0) problems.push('validation_alert_present');
       if (snap.fields.some((/** @type {any} */ f) => f.required && !f.filled && FORM_KINDS.includes(f.kind))) problems.push('required_field_empty');
       if (!sess.ledger.every((/** @type {any} */ e) => e.verified)) problems.push('ledger_entry_unverified');

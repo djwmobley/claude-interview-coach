@@ -68,7 +68,7 @@ async function setup(answers) {
 }
 
 const field = (/** @type {any} */ o) => ({ kind: 'text', required: true, options: [], value: '', filled: false, ...o });
-const step = (/** @type {any[]} */ fields) => ({ step: { kind: 'form' }, progressValues: [50], header: 'My Information', buttons: [], fields, alerts: [], resumeCards: [], uploadedFiles: [], dialogText: '', stepKey: 'k0' });
+const step = (/** @type {any[]} */ fields) => ({ step: { kind: 'form' }, progressValues: [50], header: 'My Information', buttons: [], fields, alerts: [], resumeCards: [], uploadedFiles: [], dialogText: '', stepKey: 'k0', pageKey: 'k0' });
 
 /**
  * Fake driver. `liveFields` is what a (re-)snapshot returns; the first snapshot returns `firstFields`.

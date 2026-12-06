@@ -133,7 +133,7 @@ function fakeDriver(steps, o = {}) {
 }
 
 /** @param {any} o */
-const step = (o) => ({ step: { kind: 'form' }, progressValues: [50], header: 'My Experience', buttons: [{ ref: 'e9-next', name: 'save and continue', allowed: true }], fields: [], alerts: [], resumeCards: [], uploadedFiles: [], dialogText: '', stepKey: 'k0', ...o });
+const step = (o) => ({ step: { kind: 'form' }, progressValues: [50], header: 'My Experience', buttons: [{ ref: 'e9-next', name: 'save and continue', allowed: true }], fields: [], alerts: [], resumeCards: [], uploadedFiles: [], dialogText: '', stepKey: 'k0', pageKey: 'k0', ...o });
 const listboxField = (/** @type {any} */ o = {}) => ({ ref: 'e2-lb', kind: 'listbox', question: 'How Did You Hear About Us?*', required: true, options: [], value: '', filled: false, ...o });
 
 /** @param {any} drv @param {{ token: string, outputRoot?: string, bank?: any, dataDir?: string }} o */
@@ -324,7 +324,7 @@ describe('assisted_apply, Workday profile, fake driver', () => {
 
   test('every Next click is recorded durably (A10)', async () => {
     const s = await setup();
-    const drv = fakeDriver([step({ stepKey: 'a' }), step({ stepKey: 'b' })]);
+    const drv = fakeDriver([step({ stepKey: 'a', pageKey: 'a' }), step({ stepKey: 'b', pageKey: 'b' })]);
     const r = await toolFor(drv, s).handler({ action: 'advance', ref: 'e9-next' }, deps);
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(await hasAssistedNextClickThisAttempt(client, s.appId), true);
@@ -334,11 +334,11 @@ describe('assisted_apply, Workday profile, fake driver', () => {
     const outputRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wdtool-out-'));
     const s = await setup({ outputRoot });
     const review = step({
-      step: { kind: 'review' }, stepKey: 'review', progressValues: [100], buttons: [{ ref: 'e7-sub', name: 'submit', allowed: false }],
+      step: { kind: 'review' }, stepKey: 'review', pageKey: 'review', progressValues: [100], buttons: [{ ref: 'e7-sub', name: 'submit', allowed: false }],
       fields: [{ ref: 'e8-x', kind: 'text', question: 'Phone Extension', required: false, options: [], value: '12', filled: true }],
       dialogText: 'Review Damian Mobley - CTO.docx Phone Extension 12',
     });
-    const upStep = step({ stepKey: 'up', fields: [{ ref: 'e1-f', kind: 'file', question: 'Resume/CV', required: false, options: [], value: '', filled: false }] });
+    const upStep = step({ stepKey: 'up', pageKey: 'up', fields: [{ ref: 'e1-f', kind: 'file', question: 'Resume/CV', required: false, options: [], value: '', filled: false }] });
     const drv = fakeDriver([upStep, review]);
     const t = toolFor(drv, { ...s, outputRoot });
     const up = await t.handler({ action: 'upload_resume' }, deps);
@@ -359,7 +359,7 @@ describe('assisted_apply, Workday profile, fake driver', () => {
   async function uploadWith(itemsFor) {
     const outputRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wdtool-out-'));
     const s = await setup({ outputRoot });
-    const upStep = step({ stepKey: 'up', fields: [{ ref: 'e1-f', kind: 'file', question: 'Resume/CV', required: false, options: [], value: '', filled: false }] });
+    const upStep = step({ stepKey: 'up', pageKey: 'up', fields: [{ ref: 'e1-f', kind: 'file', question: 'Resume/CV', required: false, options: [], value: '', filled: false }] });
     const drv = fakeDriver([upStep]);
     const base = drv.snapshot;
     let n = 0;

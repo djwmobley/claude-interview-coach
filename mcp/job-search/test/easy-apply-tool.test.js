@@ -118,15 +118,15 @@ function fakeDriver(steps, o = {}) {
 }
 
 /** @param {any} o */
-const step = (o) => ({ step: { kind: 'form' }, progressValues: [50], header: 'Apply to Acme', buttons: [{ ref: 'e9-next', name: 'next', allowed: true }], fields: [], alerts: [], resumeCards: [], dialogText: '', stepKey: 'k0', ...o });
+const step = (o) => ({ step: { kind: 'form' }, progressValues: [50], header: 'Apply to Acme', buttons: [{ ref: 'e9-next', name: 'next', allowed: true }], fields: [], alerts: [], resumeCards: [], dialogText: '', stepKey: 'k0', pageKey: 'k0', ...o });
 const contactStep = step({
-  stepKey: 'contact',
+  stepKey: 'contact', pageKey: 'contact',
   fields: [
     { ref: 'e1-a', kind: 'text', question: 'First name', required: true, options: [], value: 'Damain', filled: true },
     { ref: 'e2-b', kind: 'text', question: 'Mobile phone number', required: true, options: [], value: '', filled: false },
   ],
 });
-const reviewStep = (/** @type {any} */ o = {}) => step({ step: { kind: 'review' }, stepKey: 'review', progressValues: [100], buttons: [{ ref: 'e7-sub', name: 'submit application', allowed: false }], dialogText: 'Review your application Damian 713-555-0100', ...o });
+const reviewStep = (/** @type {any} */ o = {}) => step({ step: { kind: 'review' }, stepKey: 'review', pageKey: 'review', progressValues: [100], buttons: [{ ref: 'e7-sub', name: 'submit application', allowed: false }], dialogText: 'Review your application Damian 713-555-0100', ...o });
 
 /** @param {any} drv @param {{ token: string, outputRoot?: string }} o */
 function toolFor(drv, o) {
@@ -231,6 +231,7 @@ describe('advance', () => {
     const { token, leaseId } = await setup();
     const drv = fakeDriver([contactStep, reviewStep()]);
     const t = toolFor(drv, { token });
+    await t.handler({ action: 'snapshot' }, deps); // the fields were shown, so they are not new: unanswered ones stop
     await t.handler({ action: 'advance', ref: 'e9-next' }, deps);
     assert.ok(!drv.calls.some((c) => c[0] === 'advance'));
     assert.equal((await getLease(client, leaseId)).stop_reason, 'unvisited_fields');

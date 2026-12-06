@@ -90,7 +90,7 @@ function deps(recheck) {
   const driver = {
     async attach() {}, async detach() {},
     async navigate(/** @type {string} */ u) { return { readyState: 'complete', url: u }; },
-    async snapshot() { return { step: { kind: 'no_dialog' }, dialogPresent: false, fields: [], buttons: [], alerts: [], resumeCards: [], progressValues: [], stepKey: 'job' }; },
+    async snapshot() { return { step: { kind: 'no_dialog' }, dialogPresent: false, fields: [], buttons: [], alerts: [], resumeCards: [], progressValues: [], stepKey: 'job', pageKey: 'job' }; },
     async appliedBadge() { return { state: 'not_applied', evidence: null }; },
     async openDialog() { return { clicked: false, reason: 'no_easy_apply_button' }; },
     async screenshot() { return Buffer.from('png'); },
