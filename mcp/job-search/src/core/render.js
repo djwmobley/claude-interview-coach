@@ -485,6 +485,91 @@ export function checkOutputName(kind, outName, sourceBase) {
 }
 
 // ---------------------------------------------------------------------------
+// Resume claim checks (projection, PMP, Monat SAP/budget)
+// ---------------------------------------------------------------------------
+
+const SCENARIO_ASK = /scenario model/i;
+const PMP_ASK = /\bPMP\b|Project Management Professional/i;
+
+/**
+ * Allow flags are derived from the posting text only, never from caller input.
+ * @param {string|null|undefined} description
+ * @returns {{ allowProjection: boolean, allowPmp: boolean }}
+ */
+export function allowFlagsFromDescription(description) {
+  const d = typeof description === 'string' ? description : '';
+  return { allowProjection: SCENARIO_ASK.test(d), allowPmp: PMP_ASK.test(d) };
+}
+
+/**
+ * Join 2-space-indented continuation lines into their parent line, the same way md_to_docx.py
+ * join_continuations does, per `---` block; keep bullet logical lines only.
+ * @param {string[]} lines
+ * @returns {Array<{ text: string, line: number, block: number }>}
+ */
+export function logicalBullets(lines) {
+  /** @type {Array<{ text: string, line: number, block: number }>} */
+  const out = [];
+  let block = 0;
+  /** @type {Array<{ text: string, line: number, block: number }>} */
+  let cur = [];
+  const flush = () => {
+    for (const e of cur) if (e.text.trimStart().startsWith(BULLET_CHAR)) out.push(e);
+    cur = [];
+  };
+  lines.forEach((l, i) => {
+    if (/^---\s*$/.test(l)) {
+      flush();
+      block += 1;
+      return;
+    }
+    if (l.startsWith('  ') && cur.length && cur[cur.length - 1].text.trim()) {
+      cur[cur.length - 1].text = cur[cur.length - 1].text.trimEnd() + ' ' + l.trim();
+    } else {
+      cur.push({ text: l, line: i + 1, block });
+    }
+  });
+  flush();
+  return out;
+}
+
+const PROJ_FIGURE = /(50|fifty)\s*(%|percent)|\bhalf\b|\bhalv/i;
+const PROJ_UNIT = /labou?r[- ]?hours?|man-hours|FTE hours|workforce hours/i;
+
+/**
+ * C1: the 50% labor-hour figure is a study projection, only for postings that ask for scenario modeling.
+ * Enforced within one logical bullet only.
+ * @param {string[]} lines @param {boolean} allow @returns {CheckResult}
+ */
+export function checkProjectionClaim(lines, allow) {
+  const bad = logicalBullets(lines)
+    .filter((b) => PROJ_FIGURE.test(b.text) && PROJ_UNIT.test(b.text))
+    .filter((b) => !allow || !/projection|projected/i.test(b.text) || /saved|delivered|\$/i.test(b.text))
+    .map((b) => b.line);
+  return { name: 'projection_without_scenario_ask', result: bad.length ? 'fail' : 'pass', lines: bad, detail: bad.length ? 'the 50% labor-hour figure is a study projection: only for postings asking for scenario modeling, labeled projected, never beside delivered savings or dollars' : undefined };
+}
+
+/**
+ * C2: PMP appears only when the posting asks for it.
+ * @param {string[]} lines @param {boolean} allow @returns {CheckResult}
+ */
+export function checkPmpRequested(lines, allow) {
+  const hits = allow ? [] : where(lines, (l) => PMP_ASK.test(l));
+  return { name: 'pmp_not_requested', result: hits.length ? 'fail' : 'pass', lines: hits, detail: hits.length ? 'omit the PMP unless the posting asks for it' : undefined };
+}
+
+/**
+ * C3: the Monat SAP upgrade and the $10M/$20M budget stories are separate bullets (block 3 and later).
+ * @param {string[]} lines @returns {CheckResult}
+ */
+export function checkSapBudgetConflation(lines) {
+  const bad = logicalBullets(lines)
+    .filter((b) => b.block >= 3 && /\bSAP\b/.test(b.text) && /\$\s?(10|20)\s?(M|MM|million)/i.test(b.text))
+    .map((b) => b.line);
+  return { name: 'sap_budget_conflation', result: bad.length ? 'fail' : 'pass', lines: bad, detail: bad.length ? 'SAP and the $10M/$20M budget are separate stories: never in one bullet' : undefined };
+}
+
+// ---------------------------------------------------------------------------
 // Preflight
 // ---------------------------------------------------------------------------
 
@@ -496,6 +581,8 @@ export function checkOutputName(kind, outName, sourceBase) {
  * @property {boolean} [checkOnly]
  * @property {boolean} [force]
  * @property {string[]} [allowMissing]
+ * @property {boolean} [allowProjection] server-derived from the posting, never caller input
+ * @property {boolean} [allowPmp] server-derived from the posting, never caller input
  */
 
 /**
@@ -546,6 +633,9 @@ export function preflight(req, opts = {}) {
     isResume ? checkRoleInclusion(text, companies, req.allowMissing ?? []) : na('role_inclusion'),
     checkPmpWording(lines, style.pmpExact, req.kind),
     checkJenkonTitle(lines, req.kind, style),
+    isResume ? checkProjectionClaim(lines, req.allowProjection === true) : na('projection_without_scenario_ask'),
+    isResume ? checkPmpRequested(lines, req.allowPmp === true) : na('pmp_not_requested'),
+    isResume ? checkSapBudgetConflation(lines) : na('sap_budget_conflation'),
     nameCheck,
   ];
   const ok = checks.every((c) => c.result !== 'fail');
