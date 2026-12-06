@@ -813,6 +813,54 @@ describe('accountStep: cookie and third-party controls on the profile page', () 
   }
 });
 
+// Park record of application 79: the account-mode read listed the page header navigation and the page text as controls.
+const NAV_LISTED = [
+  { idx: 0, role: 'checkbox', name: 'By checking this box, I have read and agree to the Consent and Privacy Policy*', host: '', labels: [], checked: false, required: true, disabled: false },
+  { idx: 1, role: 'button', name: 'Create account', host: '', labels: ['Create account'], disabled: false, chrome: false, text: false, scoped: true },
+  { idx: 2, role: 'link', name: 'Find Opportunities', host: '', labels: [], disabled: false, chrome: true, text: false, scoped: false },
+  { idx: 3, role: 'button', name: 'U.S. English', host: '', labels: [], disabled: false, chrome: true, text: false, scoped: false },
+  { idx: 4, role: 'link', name: 'Sign In', host: '', labels: [], disabled: false, chrome: true, text: false, scoped: false },
+  { idx: 5, role: 'button', name: 'Almost there!', host: '', labels: [], disabled: false, chrome: false, text: true, scoped: true },
+  { idx: 6, role: 'button', name: 'Please provide your name to set up your account', host: '', labels: [], disabled: false, chrome: false, text: true, scoped: true },
+  { idx: 7, role: 'button', name: 'First name', host: '', labels: [], disabled: false, chrome: false, text: true, scoped: true },
+  { idx: 8, role: 'button', name: 'Last name', host: '', labels: [], disabled: false, chrome: false, text: true, scoped: true },
+  { idx: 9, role: 'button', name: 'Phone number', host: '', labels: [], disabled: false, chrome: false, text: true, scoped: true },
+  { idx: 10, role: 'link', name: 'Consent and Privacy Policy*', host: '', labels: [], disabled: false, chrome: false, text: false, scoped: true },
+];
+
+describe('accountStep: page navigation is not part of the account form', () => {
+  test('header navigation and label text are dropped; Create account stays the only control', () => {
+    const m = mergeAccountControls(UKG.plain, NAV_LISTED, NONCE);
+    assert.deepEqual(m.forms[0].controls.map((/** @type {any} */ c) => c.text), ['Create account']);
+  });
+  test('without the in-page flags, labels, headings and the consent link are still dropped by text', () => {
+    const bare = NAV_LISTED.map(({ chrome, text, scoped, ...c }) => c).filter((c) => !/^(Find Opportunities|U\.S\. English|Sign In)$/.test(c.name));
+    const m = mergeAccountControls(UKG.plain, bare, NONCE);
+    assert.deepEqual(m.forms[0].controls.map((/** @type {any} */ c) => c.text), ['Create account', 'Please provide your name to set up your account']);
+  });
+  test('a header Sign In classifies the page as profile, picks Create account and ticks the consent box', async () => {
+    const s = site({ prof: { snap: UKG.plain, on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    let ticked = false;
+    const ctlClicks = /** @type {string[]} */ ([]);
+    s.cap.accountFormState = async () => (s.now() === 'prof'
+      ? mergeAccountControls(UKG.plain, NAV_LISTED.map((c) => (c.role === 'checkbox' ? { ...c, checked: ticked } : c)), NONCE)
+      : APP());
+    s.cap.click = async (/** @type {string} */ sel) => {
+      ctlClicks.push(sel);
+      if (sel === `[data-jobsearch-ctl="${NONCE}:0"]`) ticked = true;
+      if (sel === `[data-jobsearch-ctl="${NONCE}:1"]`) await s.cap.clickSingle('', { names: ['create account'] });
+    };
+    const r = await accountStep(s.cap, makeCtx().ctx, { source: 'account_wall', acct: { used: false } });
+    assert.deepEqual(r, { outcome: 'continue' });
+    assert.deepEqual(ctlClicks, [`[data-jobsearch-ctl="${NONCE}:0"]`, `[data-jobsearch-ctl="${NONCE}:1"]`]);
+  });
+  test('a Sign In link that is inside the form container still blocks the profile class', () => {
+    const inForm = [{ idx: 0, role: 'link', name: 'Sign In', host: '', labels: [], disabled: false, chrome: false, text: false, scoped: true }];
+    const m = mergeAccountControls(UKG.plain, inForm, NONCE);
+    assert.deepEqual(m.forms[0].controls.map((/** @type {any} */ c) => c.text), ['Sign In']);
+  });
+});
+
 describe('mergeAccountControls', () => {
   test('adds the custom checkbox as a field and the custom button as a control, each with its tag', () => {
     const m = mergeAccountControls(UKG.plain, UKG.listed, NONCE);

@@ -240,6 +240,8 @@ const PAGE_STATE_FN = (_root, req) => {
   };
 };
 
+const ACCOUNT_SIGN_IN_RE = /sign in|log in|login|reset|forgot|recover/i;
+
 /**
  * Fold the account-mode LIST_CONTROLS_FN read into an accountFormState snapshot. Only a single-form snapshot is
  * touched (more than one form stays unclear). A custom checkbox becomes a `checkbox` field; any other listed control
@@ -255,6 +257,10 @@ export function mergeAccountControls(state, listed, nonce) {
   const have = new Set((Array.isArray(f.controls) ? f.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '').replace(/\s+/g, ' ').trim().toLowerCase()));
   const controls = [...(Array.isArray(f.controls) ? f.controls : [])];
   const fields = [...(Array.isArray(f.fields) ? f.fields : [])];
+  const norm = (/** @type {unknown} */ t) => String(t ?? '').replace(/[\s*:]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const labelTexts = new Set([...fields.map((x) => norm(x?.label)), ...(Array.isArray(f.headings) ? f.headings : []).map(norm)].filter(Boolean));
+  // The words of a consent line ("Consent and Privacy Policy" link inside it) are part of that line, not a control.
+  const boxLabels = listed.filter((c) => c && c.role === 'checkbox').map((c) => norm(c.name));
   for (const c of listed) {
     if (!c || typeof c !== 'object') continue;
     const sel = `[data-jobsearch-ctl="${nonce}:${Number(c.idx)}"]`;
@@ -264,6 +270,12 @@ export function mergeAccountControls(state, listed, nonce) {
       continue;
     }
     if (!name || name.length > 80 || have.has(name.toLowerCase())) continue;
+    // Page chrome (header, nav, footer landmarks), labels, headings and plain text are not controls of the form.
+    if (c.chrome === true || c.text === true) continue;
+    // A field's own label or a heading of the form, read back as a control, is text too.
+    if (labelTexts.has(norm(name)) || boxLabels.some((b) => b.includes(norm(name)))) continue;
+    // A sign-in style link outside the form's own container is page navigation: it never blocks the profile class.
+    if (c.scoped === false && ACCOUNT_SIGN_IN_RE.test(name)) continue;
     have.add(name.toLowerCase());
     controls.push({ text: name, sel, disabled: c.disabled === true });
   }
@@ -402,7 +414,22 @@ export const LIST_CONTROLS_FN = (_root, req) => {
       const required = anyEl.required === true || el.getAttribute('aria-required') === 'true' || el.getAttribute('required') !== null || /\*\s*$/.test(name);
       return { idx, role: 'checkbox', name, host, labels: [name], checked, required, disabled: Boolean(anyEl.disabled) || el.getAttribute('aria-disabled') === 'true' };
     }
-    return { idx, role: el.getAttribute('role') || (tag === 'a' ? 'link' : 'button'), name: labels[0] || '', host, labels, disabled: Boolean(anyEl.disabled) || el.getAttribute('aria-disabled') === 'true' };
+    const out = { idx, role: el.getAttribute('role') || (tag === 'a' ? 'link' : 'button'), name: labels[0] || '', host, labels, disabled: Boolean(anyEl.disabled) || el.getAttribute('aria-disabled') === 'true' };
+    if (acct) {
+      // Account mode only: say where the control sits so mergeAccountControls can drop page chrome and plain text.
+      // chrome: inside a header, nav, footer or banner/navigation/contentinfo landmark. text: a label or heading, not a control.
+      // scoped: inside the same form or container as a name field.
+      const up = (/** @type {any} */ n) => n.parentNode || n.host;
+      let chrome = false;
+      let text = /^(label|h[1-6])$/.test(tag) || /^(heading|presentation|none|text)$/i.test(el.getAttribute('role') || '');
+      for (let n = /** @type {any} */ (el); n; n = up(n)) {
+        if (n.nodeType !== 1) continue;
+        if (n.matches('header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"]')) chrome = true;
+        if (n.matches('label, h1, h2, h3, h4, h5, h6, [role="heading"]')) text = true;
+      }
+      return { ...out, chrome, text, scoped: inScope(el) };
+    }
+    return out;
   });
 };
 
