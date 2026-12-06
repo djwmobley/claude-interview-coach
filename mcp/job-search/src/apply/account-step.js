@@ -287,6 +287,15 @@ async function drive(d) {
     const hit = uniqueMatch(texts, re);
     try { preSubmitExists = EXISTS_RE.exec(String((await cap.pageState()).text ?? ''))?.[0] ?? null; } catch { preSubmitExists = null; }
     triggerMs = now();
+    // A control the snapshot found as a custom element carries `sel`: click it by that tag (resolved through open shadow roots).
+    const tagged = (Array.isArray(form.controls) ? form.controls : []).filter((/** @type {any} */ c) => c && c.sel && String(c.text ?? '') === hit);
+    if (hit && tagged.length === 1) {
+      try {
+        await cap.click(String(tagged[0].sel));
+        if (typeof cap.settle === 'function') await cap.settle(5000);
+        return;
+      } catch { /* fall through to the text click, then Enter */ }
+    }
     if (hit) {
       const r = await cap.clickSingle(CLICKABLE_SEL, { names: [norm(hit)] });
       if (r && r.clicked) { if (typeof cap.settle === 'function') await cap.settle(5000); return; }
@@ -400,14 +409,17 @@ async function drive(d) {
     const unchecked = await cap.waitFor('input[type="checkbox"]:not(:checked)', { all: true, optional: true, state: 'attached', timeoutMs: 300 });
     const boxes = Array.isArray(unchecked) ? unchecked.length : 0;
     const toTick = /** @type {any[]} */ ([]);
-    if (boxes > 0) {
-      const cbs = fields.filter((/** @type {any} */ f) => f.type === 'checkbox');
+    // A custom checkbox (role=checkbox, a web component) is not matched by the native selector above; its snapshot field
+    // says whether it is checked and carries `sel`.
+    const customUnchecked = fields.filter((/** @type {any} */ f) => f.type === 'checkbox' && f.custom === true && f.checked !== true);
+    if (boxes > 0 || customUnchecked.length > 0) {
+      const cbs = fields.filter((/** @type {any} */ f) => f.type === 'checkbox' && (f.custom === true ? f.checked !== true : boxes > 0));
       if (cbs.length === 0) return incomplete('an unchecked checkbox is not identified');
       for (const f of cbs) {
         const t = checkboxTextOf(f);
         if (MARKETING_BOX_RE.test(t)) continue;
         const own = String(f.label ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim();
-        if (!isPureConsent(own || t) || !(f.id || f.name)) return incomplete('a checkbox is not identified as consent or marketing');
+        if (!isPureConsent(own || t) || !(f.id || f.name || f.sel)) return incomplete('a checkbox is not identified as consent or marketing');
         toTick.push(f);
       }
     }
@@ -420,10 +432,21 @@ async function drive(d) {
     await safeFill(cap, fieldSelector(last), parts.slice(1).join(' '), 'last name');
     if (phone && phoneVal) await safeFill(cap, fieldSelector(phone), phoneVal, 'phone');
     for (const f of toTick) {
-      try { await cap.click(`${fieldSelector(f)}:not(:checked)`); } catch { return incomplete('the consent box could not be ticked'); }
+      try { await cap.click(f.custom === true ? String(f.sel) : `${fieldSelector(f)}:not(:checked)`); } catch { return incomplete('the consent box could not be ticked'); }
+    }
+    let submitForm = form;
+    if (toTick.some((/** @type {any} */ f) => f.custom === true)) {
+      // A custom box is not trusted until the page reports it checked; the fresh read also refreshes every `sel`.
+      const after = formOf(await read());
+      const afterBoxes = (Array.isArray(after.fields) ? after.fields : []).filter((/** @type {any} */ f) => f.type === 'checkbox' && f.custom === true);
+      for (const f of toTick.filter((/** @type {any} */ t) => t.custom === true)) {
+        const same = afterBoxes.filter((/** @type {any} */ a) => a.label === f.label);
+        if (same.length !== 1 || same[0].checked !== true) return incomplete('the consent box did not show as ticked');
+      }
+      submitForm = after;
     }
     if (await detectCaptcha(cap, { sleep: ctx.sleep })) return captchaPark(cap, ctx);
-    await submit(form, PROFILE_SUBMIT_RE, fieldSelector(first));
+    await submit(submitForm, PROFILE_SUBMIT_RE, fieldSelector(first));
     const o = await observe('profile');
     if (o.cls === 'profile') {
       let shown = '';
@@ -479,7 +502,9 @@ async function drive(d) {
         ? { source, profile: false, formId: String(d.opts.formId ?? ''), path: formPath }
         : source === 'revealed_no_form'
           ? { source, profile: false, gated: d.opts.gate === true, formId: String(d.opts.formId ?? ''), path: formPath }
-          : { source: source ?? 'login_wall', profile: source === null });
+          // A profile page may be the first read: with a live sign-in session the account wall lands straight on it. A
+          // login or account wall is an account context; only an application form or a reveal may never be a profile.
+          : { source: source ?? 'login_wall', profile: source === null || source === 'login_wall' || source === 'account_wall' });
       snap = await read();
       cls = classifyFirst(snap);
       trace.attempt = 1;

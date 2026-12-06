@@ -240,6 +240,36 @@ const PAGE_STATE_FN = (_root, req) => {
   };
 };
 
+/**
+ * Fold the account-mode LIST_CONTROLS_FN read into an accountFormState snapshot. Only a single-form snapshot is
+ * touched (more than one form stays unclear). A custom checkbox becomes a `checkbox` field; any other listed control
+ * whose text the native read did not already report becomes a control. Each added item carries `sel`, a selector
+ * for the tag the in-page read set, which Playwright resolves through open shadow roots. Pure.
+ * @param {{ formCount: number, forms: any[], hasFileInput: boolean }} state
+ * @param {any[]} listed LIST_CONTROLS_FN result
+ * @param {string} nonce the nonce the read tagged with
+ */
+export function mergeAccountControls(state, listed, nonce) {
+  if (state.forms.length !== 1) return state;
+  const f = state.forms[0];
+  const have = new Set((Array.isArray(f.controls) ? f.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '').replace(/\s+/g, ' ').trim().toLowerCase()));
+  const controls = [...(Array.isArray(f.controls) ? f.controls : [])];
+  const fields = [...(Array.isArray(f.fields) ? f.fields : [])];
+  for (const c of listed) {
+    if (!c || typeof c !== 'object') continue;
+    const sel = `[data-jobsearch-ctl="${nonce}:${Number(c.idx)}"]`;
+    const name = String(c.name ?? '').replace(/\s+/g, ' ').trim();
+    if (c.role === 'checkbox') {
+      fields.push({ type: 'checkbox', custom: true, sel, autocomplete: '', name: '', id: '', label: name, placeholder: '', maxlength: null, inputmode: '', required: c.required === true, checked: c.checked === true });
+      continue;
+    }
+    if (!name || name.length > 80 || have.has(name.toLowerCase())) continue;
+    have.add(name.toLowerCase());
+    controls.push({ text: name, sel, disabled: c.disabled === true });
+  }
+  return { ...state, forms: [{ ...f, controls: controls.slice(0, 24), fields }] };
+}
+
 const LIST_CONTROLS_STABLE_MS = 5000;
 const LIST_CONTROLS_POLL_MS = 600;
 
@@ -247,7 +277,7 @@ const LIST_CONTROLS_POLL_MS = 600;
  * In-page half of listControls(): enumerate the visible, enabled links and buttons and tag each with the
  * caller's nonce plus its index. Reads and tags only. Self-contained.
  * @param {Element} _root unused (run through page.$eval('html', ...))
- * @param {{ nonce: string, max: number }} req
+ * @param {{ nonce: string, max: number, account?: boolean }} req
  */
 export const LIST_CONTROLS_FN = (_root, req) => {
   const clip = (/** @type {unknown} */ s, /** @type {number} */ n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -260,6 +290,12 @@ export const LIST_CONTROLS_FN = (_root, req) => {
   };
   for (const el of Array.from(document.querySelectorAll('[data-jobsearch-ctl]'))) el.removeAttribute('data-jobsearch-ctl');
   const STD_SEL = 'a[href], button, [role="button"], [role="link"], input[type="button"], input[type="submit"], input[type="image"]';
+  // Account-form mode (accountFormState): also list custom checkboxes (role=checkbox, aria-checked, or a native box
+  // inside a shadow root) and keep disabled or aria-disabled controls (a Create account that enables after the box).
+  const acct = req.account === true;
+  const CB_SEL = '[role="checkbox"], [aria-checked], input[type="checkbox"]';
+  /** @type {Set<Element>} */
+  const cbSet = new Set();
   // Beyond the standard controls: a custom element (hyphenated tag) with a short label, or any element that
   // advertises itself as clickable (onclick attribute, tabindex >= 0, a click-like role). Web-component
   // buttons (<some-button>Apply now</some-button>) carry none of the standard markers. Walks open shadow roots.
@@ -279,20 +315,32 @@ export const LIST_CONTROLS_FN = (_root, req) => {
   const extraSet = new Set();
   const collect = (/** @type {any} */ root, /** @type {number} */ depth) => {
     for (const el of Array.from(root.querySelectorAll(STD_SEL))) stdSet.add(/** @type {Element} */ (el));
+    if (acct) {
+      for (const el of Array.from(root.querySelectorAll(CB_SEL))) {
+        const a = /** @type {any} */ (el);
+        if (a.localName === 'input' && a.type !== 'checkbox') continue;
+        // A native light-DOM box is already a field of the form snapshot; only custom or shadow ones are added here.
+        if (a.localName === 'input' && a.getRootNode() === document) continue;
+        // A visually hidden native box inside a shadow root: the visible, clickable thing is its host.
+        const target = a.localName === 'input' && !isVisible(a) && a.getRootNode().host ? a.getRootNode().host : a;
+        cbSet.add(target);
+      }
+    }
     for (const el of Array.from(root.querySelectorAll('*'))) {
       const a = /** @type {any} */ (el);
-      if (!stdSet.has(a) && isExtra(a)) extraSet.add(a);
+      if (!stdSet.has(a) && !cbSet.has(a) && isExtra(a)) extraSet.add(a);
       if (a.shadowRoot && depth < 6) collect(a.shadowRoot, depth + 1);
     }
   };
   collect(document, 0);
   // A wrapper that contains a more specific candidate is dropped (the bridge around the button, not the button).
   // Only an inner candidate that is itself visible and enabled (so it will be listed) makes its container a wrapper.
-  const usable = (/** @type {Element} */ el) => isVisible(el) && !(/** @type {any} */ (el).disabled) && el.getAttribute('aria-disabled') !== 'true';
-  const extras = Array.from(extraSet).filter((e) => !stdSet.has(e)
+  const usable = (/** @type {Element} */ el) => isVisible(el) && (acct || (!(/** @type {any} */ (el).disabled) && el.getAttribute('aria-disabled') !== 'true'));
+  const extras = Array.from(extraSet).filter((e) => !stdSet.has(e) && !cbSet.has(e)
     && !Array.from(stdSet).some((o) => o !== e && e.contains(o) && usable(o))
+    && !Array.from(cbSet).some((o) => o !== e && e.contains(o) && usable(o))
     && !Array.from(extraSet).some((o) => o !== e && e.contains(o) && usable(o)));
-  const els = [...Array.from(stdSet), ...extras]
+  const els = [...Array.from(stdSet).filter((e) => !cbSet.has(e)), ...Array.from(cbSet), ...extras]
     .filter((el) => usable(el))
     .slice(0, req.max)
     .filter((el) => {
@@ -326,7 +374,17 @@ export const LIST_CONTROLS_FN = (_root, req) => {
     if (tag === 'a') {
       try { host = new URL(anyEl.href).hostname.toLowerCase(); } catch { host = ''; }
     }
-    return { idx, role: el.getAttribute('role') || (tag === 'a' ? 'link' : 'button'), name: labels[0] || '', host, labels };
+    if (cbSet.has(el)) {
+      // A checkbox's label is its own text, else the label or parent block around it. Its state is read, never set.
+      const wrap = el.closest('label') || el.parentElement;
+      const name = labels[0] || clip(wrap && /** @type {any} */ (wrap).innerText, 300);
+      const inner = /** @type {any} */ (anyEl.shadowRoot && anyEl.shadowRoot.querySelector('input[type="checkbox"]'));
+      const ac = el.getAttribute('aria-checked');
+      const checked = ac !== null ? ac === 'true' : (typeof anyEl.checked === 'boolean' ? anyEl.checked : Boolean(inner && inner.checked));
+      const required = anyEl.required === true || el.getAttribute('aria-required') === 'true' || el.getAttribute('required') !== null || /\*\s*$/.test(name);
+      return { idx, role: 'checkbox', name, host, labels: [name], checked, required, disabled: Boolean(anyEl.disabled) || el.getAttribute('aria-disabled') === 'true' };
+    }
+    return { idx, role: el.getAttribute('role') || (tag === 'a' ? 'link' : 'button'), name: labels[0] || '', host, labels, disabled: Boolean(anyEl.disabled) || el.getAttribute('aria-disabled') === 'true' };
   });
 };
 
@@ -594,7 +652,16 @@ export function makeApplyCapability(page, opts) {
       checkAbort();
       const s = await page.$eval('html', ACCOUNT_FORM_STATE_FN);
       if (!s || typeof s !== 'object' || !Array.isArray(s.forms)) return { formCount: 0, forms: [], hasFileInput: false };
-      return { formCount: Number(s.formCount) || 0, forms: s.forms, hasFileInput: Boolean(s.hasFileInput) };
+      const state = { formCount: Number(s.formCount) || 0, forms: s.forms, hasFileInput: Boolean(s.hasFileInput) };
+      // Custom-element buttons and custom checkboxes (UKG builds both as web components) come from the same reader
+      // as listControls(), in account mode. A failed read leaves the plain snapshot as it was.
+      const nonce = crypto.randomBytes(12).toString('hex');
+      try {
+        const extra = await page.$eval('html', LIST_CONTROLS_FN, { nonce, max: 80, account: true });
+        return mergeAccountControls(state, Array.isArray(extra) ? extra : [], nonce);
+      } catch {
+        return state;
+      }
     },
     async listControls() {
       checkAbort();

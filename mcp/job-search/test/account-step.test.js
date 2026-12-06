@@ -5,7 +5,9 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { accountStep } from '../src/apply/account-step.js';
+import { mergeAccountControls } from '../src/apply/apply-capability.js';
 
 const HOST = 'careers.acme-hr.com';
 const URL_ = `https://${HOST}/login`;
@@ -734,5 +736,75 @@ describe('accountStep: park evidence', () => {
     assert.equal(reason(r), 'account_form_unclear');
     assert.equal(evOf(r).classification, 'unclear');
     assert.equal(evOf(r).attempt, 5);
+  });
+});
+
+// UKG Register page: a live sign-in session lands the account wall on the profile page at the first read, and its
+// consent box and Create account button are custom elements the plain snapshot does not list.
+const UKG = JSON.parse(readFileSync(new URL('./fixtures/account-form/ukg-register-profile.json', import.meta.url), 'utf8'));
+const NONCE = 'zz';
+
+describe('accountStep: UKG Register page as the first read', () => {
+  /** A site whose custom box flips to checked when its sel is clicked, and whose Create account click moves on. */
+  const ukgSite = (/** @type {{ stickyBox?: boolean }} */ o = {}) => {
+    const s = site({ prof: { snap: UKG.plain, on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    let ticked = false;
+    const ctlClicks = /** @type {string[]} */ ([]);
+    s.cap.accountFormState = async () => (s.now() === 'prof'
+      ? mergeAccountControls(UKG.plain, UKG.listed.map((/** @type {any} */ c) => (c.role === 'checkbox' ? { ...c, checked: ticked } : c)), NONCE)
+      : APP());
+    s.cap.click = async (/** @type {string} */ sel) => {
+      ctlClicks.push(sel);
+      if (sel === `[data-jobsearch-ctl="${NONCE}:0"]`) ticked = o.stickyBox ? false : true;
+      if (sel === `[data-jobsearch-ctl="${NONCE}:1"]`) await s.cap.clickSingle('', { names: ['create account'] });
+    };
+    return { s, ctlClicks };
+  };
+  const first = (/** @type {any} */ s, /** @type {any} */ source) => accountStep(s.cap, makeCtx().ctx, { source, acct: { used: false } });
+
+  for (const source of ['account_wall', 'login_wall']) {
+    test(`${source}: ticks the custom consent box, clicks the custom Create account, continues`, async () => {
+      const { s, ctlClicks } = ukgSite();
+      assert.deepEqual(await first(s, source), { outcome: 'continue' });
+      assert.deepEqual(ctlClicks, [`[data-jobsearch-ctl="${NONCE}:0"]`, `[data-jobsearch-ctl="${NONCE}:1"]`]);
+      assert.deepEqual(s.fills.filter((f) => f.value !== '').map((f) => f.value), ['Pat', 'Q Example', '5551230000']);
+    });
+  }
+  test('a box that does not show as ticked parks before any submit', async () => {
+    const { s, ctlClicks } = ukgSite({ stickyBox: true });
+    assert.equal(reason(await first(s, 'account_wall')), 'account_profile_incomplete');
+    assert.equal(ctlClicks.length, 1);
+  });
+  test('an application source never reads the page as a profile form', async () => {
+    for (const source of ['apply_form_no_file', 'revealed_no_form']) {
+      const { s, ctlClicks } = ukgSite();
+      const r = await first(s, source);
+      assert.notDeepEqual(r, { outcome: 'continue' }, source);
+      assert.equal(ctlClicks.length, 0, source);
+    }
+  });
+  test('a custom consent box whose label is marketing is never ticked', async () => {
+    const { s, ctlClicks } = ukgSite();
+    s.cap.accountFormState = async () => mergeAccountControls(UKG.plain, [{ ...UKG.listed[0], name: 'I agree to receive marketing offers' }, UKG.listed[1]], NONCE);
+    await first(s, 'account_wall');
+    assert.equal(ctlClicks.includes(`[data-jobsearch-ctl="${NONCE}:0"]`), false);
+  });
+});
+
+describe('mergeAccountControls', () => {
+  test('adds the custom checkbox as a field and the custom button as a control, each with its tag', () => {
+    const m = mergeAccountControls(UKG.plain, UKG.listed, NONCE);
+    const f = m.forms[0];
+    const box = f.fields.find((/** @type {any} */ x) => x.type === 'checkbox');
+    assert.equal(box.custom, true);
+    assert.equal(box.checked, false);
+    assert.equal(box.sel, `[data-jobsearch-ctl="${NONCE}:0"]`);
+    assert.deepEqual(f.controls.map((/** @type {any} */ c) => c.text), ['Create account']);
+  });
+  test('a control the native read already has is not added twice; two forms are left alone', () => {
+    const plain = { ...UKG.plain, forms: [{ ...UKG.plain.forms[0], controls: [{ text: 'Create account' }] }] };
+    assert.equal(mergeAccountControls(plain, UKG.listed, NONCE).forms[0].controls.length, 1);
+    const two = { formCount: 2, forms: [UKG.plain.forms[0], UKG.plain.forms[0]], hasFileInput: false };
+    assert.equal(mergeAccountControls(two, UKG.listed, NONCE), two);
   });
 });

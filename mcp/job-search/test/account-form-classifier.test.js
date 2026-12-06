@@ -167,12 +167,14 @@ function fakePage(/** @type {any} */ state) {
 }
 
 describe('cap.accountFormState', () => {
-  test('returns the in-page snapshot with the url, via one page.$eval on html', async () => {
+  test('returns the in-page snapshot, via the native read plus the shared account-mode controls read, both on html', async () => {
     const page = fakePage({ formCount: 1, forms: [form()], hasFileInput: false });
     const cap = makeApplyCapability(/** @type {any} */ (page), { signal: new AbortController().signal, applicationId: 1, outputRoot: '/tmp' });
     const out = await cap.accountFormState();
-    assert.equal(page.calls.length, 1);
+    assert.equal(page.calls.length, 2);
     assert.equal(page.calls[0].sel, 'html');
+    assert.equal(page.calls[1].sel, 'html');
+    assert.match(page.calls[1].fnSource, /data-jobsearch-ctl/, 'the second read is LIST_CONTROLS_FN, not a second selector list');
     assert.equal(out.formCount, 1);
     assert.equal(classifyAccountForm(out, { source: 'login_wall' }), 'identifier');
   });
