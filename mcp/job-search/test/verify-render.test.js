@@ -1,7 +1,6 @@
 // @ts-check
 /**
- * Verification walls render with styles: scan-mode resource blocking is lifted live for the owner's wait and
- * restored afterwards; apply mode never blocks. Fakes only, no DB, no browser.
+ * Verification walls render with styles: no mode blocks any resource type. Fakes only, no DB, no browser.
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,16 +11,9 @@ import { createVerifyCoordinator } from '../src/core/detail-verify.js';
 const css = { method: 'GET', resourceType: 'stylesheet', url: 'https://challenges.cloudflare.com/c.css' };
 
 describe('routeDecision resource blocking', () => {
-  test('apply-mode policy never aborts a stylesheet', () => {
+  test('neither mode aborts a stylesheet', () => {
     assert.equal(routeDecision(css, { mode: 'apply', tenantHost: 'x.test', blockedCount: 0 }).allow, true);
-  });
-  test('scan-mode aborts until allowResources is set, then allows live on the same object', () => {
-    const policy = { mode: 'scan', blockedCount: 0, allowResources: false };
-    assert.equal(routeDecision(css, policy).allow, false);
-    policy.allowResources = true;
-    assert.equal(routeDecision(css, policy).allow, true);
-    policy.allowResources = false;
-    assert.equal(routeDecision(css, policy).allow, false);
+    assert.equal(routeDecision(css, { mode: 'scan', blockedCount: 0 }).allow, true);
   });
 });
 
@@ -44,14 +36,6 @@ function fakePage({ widget = false, navMethod = null } = {}) {
 }
 
 describe('render controls', () => {
-  test('setResourceBlock flips the live policy flag', async () => {
-    const policy = { mode: 'scan', allowResources: false };
-    const c = makeRenderControls(fakePage(), () => policy);
-    await c.setResourceBlock(false);
-    assert.equal(policy.allowResources, true);
-    await c.setResourceBlock(true);
-    assert.equal(policy.allowResources, false);
-  });
   test('reloads a GET-reached page once', async () => {
     const page = fakePage();
     const c = makeRenderControls(page, () => ({}));
@@ -74,12 +58,10 @@ describe('render controls', () => {
   });
 });
 
-describe('coordinator restores the resource block', () => {
+describe('coordinator waits on the page as it is', () => {
   function setup({ clear, notify } = {}) {
     const calls = [];
     const cap = {
-      setResourceBlock: async (b) => { calls.push(['block', b]); },
-      reload: async () => { calls.push(['reload']); },
       bringToFront: async () => { calls.push(['front']); },
       readJson: async (k) => (k === 'bodyText' ? (clear ? 'Software Engineer job description with plenty of real content '.repeat(30) : 'Additional verification required') : null),
     };
@@ -87,35 +69,21 @@ describe('coordinator restores the resource block', () => {
       capFor: async () => cap, notify: notify ?? (async () => { calls.push(['notify']); }),
       sleep: async () => {}, pollMs: 10, totalCapMs: 30,
     });
-    return { calls, v, cap };
+    return { calls, v };
   }
-  const lastBlock = (calls) => calls.filter((c) => c[0] === 'block').at(-1);
 
-  test('lifts, reloads, fronts, notifies in order, restores on timeout', async () => {
+  test('fronts then notifies, defers on timeout, never touches resource blocking', async () => {
     const { calls, v } = setup();
     const out = await v.onBlocked('cf', { url: 'https://example.test/wall', reason: 'captcha' });
     assert.equal(out, 'deferred');
-    assert.deepEqual(calls.slice(0, 4).map((c) => c.join(':')), ['block:false', 'reload', 'front', 'notify']);
-    assert.deepEqual(lastBlock(calls), ['block', true]);
+    assert.deepEqual(calls.slice(0, 2).map((c) => c.join(':')), ['front', 'notify']);
   });
-  test('restores on cleared', async () => {
-    const { calls, v } = setup({ clear: true });
-    const out = await v.onBlocked('cf', { url: 'https://example.test/wall', reason: 'captcha' });
-    assert.equal(out, 'cleared');
-    assert.deepEqual(lastBlock(calls), ['block', true]);
+  test('cleared when the wall text goes away', async () => {
+    const { v } = setup({ clear: true });
+    assert.equal(await v.onBlocked('cf', { url: 'https://example.test/wall', reason: 'captcha' }), 'cleared');
   });
-  test('restores when notify throws, and rethrows', async () => {
-    const { calls, v } = setup({ notify: async () => { throw new Error('notify down'); } });
+  test('rethrows when notify throws', async () => {
+    const { v } = setup({ notify: async () => { throw new Error('notify down'); } });
     await assert.rejects(v.onBlocked('cf', { url: 'https://example.test/wall', reason: 'captcha' }), /notify down/);
-    assert.deepEqual(lastBlock(calls), ['block', true]);
-  });
-  test('restores on abort', async () => {
-    const ac = new AbortController();
-    ac.abort();
-    const calls = [];
-    const cap = { setResourceBlock: async (b) => { calls.push(b); }, readJson: async () => 'x' };
-    const v = createVerifyCoordinator({ capFor: async () => cap, notify: async () => {}, sleep: async () => {}, pollMs: 10, totalCapMs: 30, signal: ac.signal });
-    await v.onBlocked('cf', { reason: 'captcha' });
-    assert.equal(calls.at(-1), true);
   });
 });

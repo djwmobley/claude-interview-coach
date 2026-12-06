@@ -1,8 +1,7 @@
 // @ts-check
 /**
- * Render controls for a page the owner must act on (a verification wall). Backs cap.setResourceBlock and
- * cap.reload for the apply capability and the LinkedIn prepare capability. The block flag lives on the
- * page's own policy object (session.policyFor(page)); session.js's route handler reads it live.
+ * Render controls for a page the owner must act on (a verification wall). Backs cap.reload and
+ * cap.bringToFront for the apply capability and the LinkedIn prepare capability.
  */
 
 const TURNSTILE_SELECTOR = 'iframe[src*="challenges.cloudflare.com"]';
@@ -30,11 +29,6 @@ export function makeRenderControls(page, policyFor) {
   }
 
   return {
-    /** @param {boolean} block */
-    async setResourceBlock(block) {
-      const policy = policyFor(page);
-      if (policy) policy.allowResources = !block;
-    },
     /** @returns {Promise<{ reloaded: boolean, reason?: string }>} */
     async reload() {
       if (lastNavMethod && lastNavMethod !== 'GET') return { reloaded: false, reason: 'non_get' };

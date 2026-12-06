@@ -78,7 +78,6 @@ import { dismissConsentOverlays } from './consent-dismiss.js';
  * @property {(o?: { budgetMs?: number, waitMs?: number }) => Promise<{ found: boolean, clicked: string|null, ms: number, error: string|null }>} dismissConsent
  *   click a cookie or consent banner's accept button (src/apply/consent-dismiss.js); never throws, at most 3 clicks per capability
  * @property {AbortSignal} signal
- * @property {(block: boolean) => Promise<void>} setResourceBlock lift or restore resource-type blocking on this page's policy
  * @property {() => Promise<{ reloaded: boolean, reason?: string }>} reload reload once (GET-reached pages without a styled widget only)
  * @property {() => Promise<void>} bringToFront
  * @property {number} applicationId
@@ -434,7 +433,6 @@ export function makeApplyCapability(page, opts) {
   const cap = {
     signal,
     applicationId,
-    setResourceBlock: (block) => render.setResourceBlock(block),
     reload: () => render.reload(),
     bringToFront: () => render.bringToFront(),
     async fill(selector, value) {

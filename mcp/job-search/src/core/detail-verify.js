@@ -65,33 +65,13 @@ export function createVerifyCoordinator(deps) {
       return 'deferred';
     }
     const label = source.charAt(0).toUpperCase() + source.slice(1);
-    // The owner must see the challenge rendered (Turnstile needs its stylesheet): lift the scan resource
-    // block for the whole wait, reload once so the page loads with styles, and ALWAYS restore the block.
+    // Pages render fully in every mode, so the owner sees the challenge as a normal tab would show it.
     try {
-      try {
-        if (typeof cap.setResourceBlock === 'function') {
-          await cap.setResourceBlock(false);
-          if (typeof cap.reload === 'function') await cap.reload();
-        } else {
-          log({ evt: 'detail_verify_no_resource_block', source });
-        }
-      } catch (err) {
-        log({ evt: 'detail_verify_render_lift_failed', source, error: String(/** @type {any} */ (err)?.message ?? err).slice(0, 120) });
-        /* best effort: the wait still proceeds on the page as it is */
-      }
-      try {
-        if (typeof cap.bringToFront === 'function') await cap.bringToFront();
-      } catch {
-        /* best effort: the page is still open in the scan Chrome window */
-      }
-      return await waitForOwner(source, label, info, cap);
-    } finally {
-      try {
-        if (typeof cap.setResourceBlock === 'function') await cap.setResourceBlock(true);
-      } catch {
-        /* the page may be closed */
-      }
+      if (typeof cap.bringToFront === 'function') await cap.bringToFront();
+    } catch {
+      /* best effort: the page is still open in the scan Chrome window */
     }
+    return await waitForOwner(source, label, info, cap);
   }
 
   /**
