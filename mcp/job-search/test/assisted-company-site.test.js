@@ -22,7 +22,7 @@ const FORM_REAL = { id: 'apply', text: 'First name Last name Email Resume Upload
 const NEWSLETTER = { id: 'news', text: 'Subscribe to our newsletter Email Subscribe', hasFile: false };
 
 /**
- * @param {{ url?: string, text?: string, fields?: any[], forms?: Array<{ id: string, text: string, hasFile: boolean }>, captcha?: boolean }} o
+ * @param {{ url?: string, text?: string, fields?: any[], forms?: Array<{ id: string, text: string, hasFile: boolean }>, captcha?: boolean, passwordFields?: number }} o
  */
 function fakeCap(o = {}) {
   const forms = o.forms ?? [FORM_REAL];
@@ -30,7 +30,7 @@ function fakeCap(o = {}) {
     signal: new AbortController().signal,
     applicationId: 1,
     async pageState() {
-      return { url: o.url ?? 'https://careers.acme.example/jobs/123/apply', text: o.text ?? 'Apply for Director', fields: o.fields ?? [] };
+      return { url: o.url ?? 'https://careers.acme.example/jobs/123/apply', text: o.text ?? 'Apply for Director', fields: o.fields ?? [], passwordFields: o.passwordFields ?? 0 };
     },
     /** @param {string} sel @param {any} opts */
     async waitFor(sel, opts = {}) {
@@ -59,13 +59,13 @@ describe('company_site prepare: park rules', () => {
   });
 
   test('login wall (password field, then identity-provider host) parks before any fill', async () => {
-    const a = await companySite.prepare(/** @type {any} */ (fakeCap({ fields: [{ type: 'password', visible: true }] })), makeCtx());
+    const a = await companySite.prepare(/** @type {any} */ (fakeCap({ passwordFields: 1 })), makeCtx());
     assert.equal(a.outcome, 'needs_human');
     assert.equal(/** @type {any} */ (a).pendingQuestion.assisted_reason, 'login_wall');
     const b = await companySite.prepare(/** @type {any} */ (fakeCap({ url: 'https://acme.okta.com/login/login.htm' })), makeCtx());
     assert.equal(/** @type {any} */ (b).pendingQuestion.assisted_reason, 'login_wall');
     const ctx = makeCtx();
-    await companySite.prepare(/** @type {any} */ (fakeCap({ fields: [{ type: 'password', visible: true }] })), ctx);
+    await companySite.prepare(/** @type {any} */ (fakeCap({ passwordFields: 1 })), ctx);
     assert.deepEqual(ctx.rescoped, []);
   });
 

@@ -48,7 +48,7 @@ export function isIdentityProviderHost(host) {
 
 /**
  * Pure classification of a landed page. First match wins; anything not recognized as a wall is 'form_candidate'.
- * @param {{ url: string, text: string, fields: Array<{ type?: string, visible?: boolean }> }} state
+ * @param {{ url: string, text: string, passwordFields?: number }} state
  * @returns {{ kind: 'login'|'applied'|'form_candidate' }}
  */
 export function classifyLanding(state) {
@@ -57,7 +57,7 @@ export function classifyLanding(state) {
   if (host && isIdentityProviderHost(host)) return { kind: 'login' };
   const text = String(state.text || '');
   if (APPLIED_TEXT_RE.test(text)) return { kind: 'applied' };
-  const hasPassword = (state.fields || []).some((f) => f && f.type === 'password' && f.visible !== false);
+  const hasPassword = Number(state.passwordFields) > 0;
   if (hasPassword || LOGIN_TEXT_RE.test(text)) return { kind: 'login' };
   return { kind: 'form_candidate' };
 }
@@ -191,8 +191,8 @@ const TALENT_LABEL ='This is a talent community, general application, job alert,
  * @param {import('../apply-capability.js').ApplyCapability} cap
  */
 async function pickForm(cap) {
-  const formEls = /** @type {any[]} */ (await cap.waitFor('form', { all: true, state: 'visible', timeoutMs: 15000 }));
-  const fileFormEls = /** @type {any[]} */ (await cap.waitFor(COMPANY_SITE_FORM_SELECTOR, { all: true, state: 'visible', timeoutMs: 1000 }));
+  const formEls = /** @type {any[]} */ (await cap.waitFor('form', { all: true, state: 'visible', timeoutMs: 15000, visibleOnly: true }));
+  const fileFormEls = /** @type {any[]} */ (await cap.waitFor(COMPANY_SITE_FORM_SELECTOR, { all: true, state: 'visible', timeoutMs: 1000, visibleOnly: true }));
   const fileTexts = new Set((fileFormEls || []).map((f) => `${f.id || ''}|${f.text}`));
   const forms = (formEls || []).map((f) => ({ id: f.id || null, text: String(f.text || ''), hasFile: fileTexts.has(`${f.id || ''}|${f.text}`) }));
   return { picked: selectApplicationForm(forms), fileFormEls };
@@ -216,16 +216,41 @@ async function prepare(cap0, ctx) {
   }
 }
 
+/** How long a click waits for a file chooser to open before it counts as none. */
+const FILE_CHOOSER_MS = 1500;
+
+/** URL key: the URL without its #fragment, or the raw string when it does not parse. Exact comparison, no case folding. */
+function urlKey(/** @type {unknown} */ u) {
+  const raw = String(u ?? '');
+  try { const x = new URL(raw); x.hash = ''; return x.href; } catch { return raw; }
+}
+/** Control key: role|name|host, compared with exact ===. */
+function controlKey(/** @type {any} */ c) { return `${c.role}|${c.name}|${c.host}`; }
+/** Field key: tag|type|name|label, compared with exact ===. */
+function fieldKey(/** @type {any} */ f) { return `${f.tag}|${f.type}|${f.name}|${f.label}`; }
+/** @returns {Set<string>} keys of the visible fields */
+function visibleFieldKeys(/** @type {any} */ state, /** @type {boolean} */ formOnly) {
+  const out = new Set();
+  for (const f of Array.isArray(state && state.fields) ? state.fields : []) {
+    if (f && f.visible === true && (!formOnly || f.inForm === true)) out.add(fieldKey(f));
+  }
+  return out;
+}
+
 /**
  * @param {import('../apply-capability.js').ApplyCapability} cap0
  * @param {any} ctx
- * @param {Array<{ step: number, class: string, idx: number|null, reason: string, control?: string }>} trail
+ * @param {Array<{ step: number, class: string, idx: number|null, reason: string, control?: string, outcome?: string }>} trail
  * @param {{ stage: string }} st the stage the loop is in, read by prepare's catch
  * @returns {Promise<{ outcome: 'ok', landedUrl: string } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 async function pageStepLoop(cap0, ctx, trail, st) {
   let cap = cap0;
   let clicks = 0;
+  /** Set when the last click revealed fields in place or opened a file chooser: the next pick decides, never the model. */
+  let revealed = false;
+  /** (URL key, control key) pairs already clicked: the same control is never clicked twice on the same page. */
+  const clicked = new Set();
   for (;;) {
     st.stage = 'classify';
     const lc = await landingChecks(cap, ctx);
@@ -254,6 +279,9 @@ async function pageStepLoop(cap0, ctx, trail, st) {
       return { outcome: 'ok', landedUrl: state.url };
     }
     const trailExtra = trail.length ? { page_steps: trail } : {};
+    // The last click revealed fields in place (or opened a file chooser) and the pick still finds no application form:
+    // park. No further model call and no further click.
+    if (revealed) return park(ctx, 'unrecognized_page', 'The Apply control revealed fields in place, but they are not an application form this flow can fill; apply by hand.', { assisted_reason: 'revealed_no_form', pick_reason: picked.reason, ...trailExtra });
     // Today's park: the pick found no form (or a tie) and the model cannot help.
     const plain = () => (picked.reason === 'no_form' && isTalentCommunityPage(state)
       ? park(ctx, 'unrecognized_page', TALENT_LABEL, { assisted_reason: 'talent_community', ...trailExtra })
@@ -292,21 +320,50 @@ async function pageStepLoop(cap0, ctx, trail, st) {
     if (refuseControl([control.name, ...(control.labels ?? [])])) {
       return park(ctx, 'unrecognized_page', `The control "${String(control.name).slice(0, 80)}" looks like a submit control; it was not clicked. Apply by hand.`, { assisted_reason: 'click_refused', ...modelNote });
     }
+    // The baseline: re-read the page just before the click (a failed read parks outcome_failed, see prepare).
+    st.stage = 'outcome';
+    const before = /** @type {any} */ (await cap.pageState());
+    const beforeUrl = urlKey(before.url);
+    const clickKey = `${beforeUrl}\n${controlKey(control)}`;
+    if (clicked.has(clickKey)) {
+      return park(ctx, 'unrecognized_page', 'The same control was already clicked on this page and nothing came of it; apply by hand.', { assisted_reason: 'repeat_click', ...modelNote });
+    }
+    clicked.add(clickKey);
     st.stage = 'click';
-    const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${control.idx}"]`);
+    const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${control.idx}"]`, { fileChooserMs: FILE_CHOOSER_MS });
     if (!r.clicked) return park(ctx, 'unrecognized_page', 'The Apply control could not be clicked; apply by hand.', { assisted_reason: 'no_form', ...modelNote });
     clicks += 1;
     st.stage = 'settle';
     if (typeof cap.settle === 'function') await cap.settle(5000);
     st.stage = 'popup';
+    let popped = false;
     if (typeof ctx.takePopup === 'function') {
       const pop = await ctx.takePopup();
       if (pop && pop.park) return park(ctx, 'unrecognized_page', 'The Apply control opened a new tab that is not an allowed employer page; apply by hand.', { assisted_reason: 'popup_not_allowed', ...modelNote });
       if (pop && pop.cap) {
         cap = pop.cap;
+        popped = true;
         if (typeof cap.settle === 'function') await cap.settle(5000);
       }
     }
+    // What the click did; the first match wins: popup, filechooser, url_changed, new_visible_fields, none.
+    st.stage = 'outcome';
+    let outcome = 'none';
+    let n = 0;
+    if (popped) outcome = 'popup';
+    else if (r.fileChooser === true) outcome = 'filechooser';
+    else {
+      const after = /** @type {any} */ (await cap.pageState());
+      if (urlKey(after.url) !== beforeUrl) outcome = 'url_changed';
+      else {
+        const base = visibleFieldKeys(before, false);
+        for (const k of visibleFieldKeys(after, true)) if (!base.has(k)) n += 1;
+        if (n > 0) outcome = 'new_visible_fields';
+      }
+    }
+    revealed = outcome === 'filechooser' || outcome === 'new_visible_fields';
+    trail[trail.length - 1].outcome = outcome;
+    if (typeof ctx.log === 'function') ctx.log({ evt: 'page_step_click', application_id: cap.applicationId, step: trail.length, control: String(control.name).slice(0, 80), outcome, n });
   }
 }
 
