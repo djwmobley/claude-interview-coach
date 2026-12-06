@@ -344,6 +344,97 @@ export function stepTextProgress(texts) {
 }
 
 /**
+ * PR-S (company_site, profile progress.ariaStepBar): read an ARIA step bar (aria-current="step" inside a
+ * list of step items) and turn it into the progress value stepBarProgress yields. A SAFETY GATE; the
+ * default is refuse ([]). It uses only DOM reads (no clicks) and must stay self-contained: it is shipped
+ * into the page as source text. Rules:
+ *   - candidates: visible elements whose aria-current, trimmed and lowercased, is "step", with no
+ *     aria-hidden="true" on themselves or any ancestor; EXACTLY ONE is required, else [];
+ *   - veto first: a current label that names a submit-like step (review, submit, confirm, complete,
+ *     finish, done, summary, sign, attest, certify, acknowledg, authoriz, preview, verif, finaliz, send;
+ *     word starts) yields [100] even if the rest of the bar is malformed;
+ *   - list: the nearest ul, ol, [role=list] or [role=tablist] ancestor (its own role=presentation is
+ *     ignored). It must contain no <p> (not a prose instruction list). Items: its li descendants (plus
+ *     [role=tab] for a tablist), minus aria-hidden="true" elements and elements under an aria-hidden
+ *     ancestor; the current element is always kept;
+ *   - [] when: fewer than 3 items, an empty label, two items with the same folded text (carousel
+ *     clones), or the current element is not among the items;
+ *   - [100] when the item AFTER the current one names a confirmation or completion step;
+ *   - otherwise stepBarProgress({labels, active: <integer index>, headerTexts: []}), which is below 100 for
+ *     any non-last item.
+ * @param {any} doc  document-like: querySelectorAll
+ * @param {(el: any) => boolean} isVisible
+ * @returns {number[]}
+ */
+export function gatherAriaStepBar(doc, isVisible) {
+  try {
+    if (!doc || typeof doc.querySelectorAll !== 'function' || typeof isVisible !== 'function') return [];
+    const fold = (/** @type {unknown} */ s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
+    const attr = (/** @type {any} */ el, /** @type {string} */ k) => fold(el.getAttribute(k));
+    const hiddenUp = (/** @type {any} */ el) => {
+      for (let n = el.parentElement; n; n = n.parentElement) if (attr(n, 'aria-hidden') === 'true') return true;
+      return false;
+    };
+    const terminalNow = /\b(?:review|submit|confirm|complete|finish|done|summary|sign|attest|certify|acknowledg|authori[sz]|preview|verif|finali[sz]|send)/i;
+    const terminalNext = /\b(?:confirm|complete|thank|done|submitted|finish|finali[sz]|send|attest|certify|acknowledg|authori[sz])/i;
+    const cands = Array.from(doc.querySelectorAll('[aria-current]')).filter((/** @type {any} */ el) =>
+      attr(el, 'aria-current') === 'step' && attr(el, 'aria-hidden') !== 'true' && !hiddenUp(el) && isVisible(el));
+    if (cands.length !== 1) return [];
+    const cur = /** @type {any} */ (cands[0]);
+    if (terminalNow.test(fold(cur.textContent))) return [100];
+    /** @type {any} */
+    let list = null;
+    for (let n = cur.parentElement; n; n = n.parentElement) {
+      const tag = String(n.tagName || '').toLowerCase();
+      const role = attr(n, 'role');
+      if (tag === 'ul' || tag === 'ol' || role === 'list' || role === 'tablist') { list = n; break; }
+    }
+    if (!list) return [];
+    if (list.querySelectorAll('p').length > 0) return [];
+    const tabs = attr(list, 'role') === 'tablist';
+    const items = Array.from(list.querySelectorAll(tabs ? 'li,[role="tab"]' : 'li')).filter((/** @type {any} */ el) =>
+      el === cur || (attr(el, 'aria-hidden') !== 'true' && !hiddenUp(el)));
+    if (items.length < 3) return [];
+    const texts = items.map((/** @type {any} */ el) => fold(el.textContent));
+    if (texts.some((t) => t === '')) return [];
+    if (new Set(texts).size !== texts.length) return [];
+    const idx = items.indexOf(cur);
+    if (!Number.isInteger(idx) || idx < 0) return [];
+    if (idx + 1 < texts.length && terminalNext.test(texts[idx + 1])) return [100];
+    return stepBarProgress({ labels: texts, active: idx, headerTexts: [] });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * PR-S: combine the textual and the ARIA step signals for company_site. Total; the default is refuse ([]):
+ *   - bad input -> [];
+ *   - any bar value at or above 100 (or not a finite number) is a VETO -> [100], even when "step N of M"
+ *     text gives a lower value;
+ *   - "step N of M" text present but stepTextProgress returns [] -> [];
+ *   - the text gives a value -> that value (the text wins over the bar);
+ *   - the bar is exactly one finite value in [0, 100) -> that value;
+ *   - otherwise -> [] (a percentage progress bar alone never counts).
+ * @param {{ texts: string[], bar: number[] }} input
+ * @returns {number[]}
+ */
+export function companyStepProgress(input) {
+  if (!input || typeof input !== 'object' || !Array.isArray(input.texts) || !Array.isArray(input.bar)) return [];
+  const bar = input.bar;
+  if (bar.length > 1) return [];
+  if (bar.length === 1) {
+    const b = bar[0];
+    if (typeof b !== 'number' || !Number.isFinite(b) || b >= 100 || b < 0) return [100];
+  }
+  const textual = stepTextProgress(input.texts);
+  if (textual.length > 0) return textual;
+  const hasStepText = input.texts.some((t) => typeof t === 'string' && /\bstep\s+\d{1,3}\s+of\s+\d{1,3}\b/i.test(t.normalize('NFKC')));
+  if (hasStepText) return [];
+  return bar.length === 1 ? [bar[0]] : [];
+}
+
+/**
  * Fingerprint fallback for the value-setting ops ONLY (fill_text, select, radio, checkbox). Called when the
  * element at the ref's index lacks the ref's fingerprint (hidden controls come and go between snapshots and
  * shift positional indexes). `entries` is the scope list in order: { fp, visible }. Exactly one entry with
@@ -442,4 +533,4 @@ export function pickResumeFileInput(candidates, strict) {
 }
 
 /** The functions the driver injects into the page by source text (see the module doc comment). */
-export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, pickFingerprintMatch, pickBodyFallbackScope, hasLeadingRequiredStar, pickResumeFileInput]);
+export const PAGE_GUARD_FUNCTIONS = Object.freeze([normalizeName, isSubmitMarked, classifyAdvanceButton, checkNotLastStep, classifyStep, verifyResumeCards, stepBarProgress, stepTextProgress, gatherAriaStepBar, companyStepProgress, pickFingerprintMatch, pickBodyFallbackScope, hasLeadingRequiredStar, pickResumeFileInput]);
