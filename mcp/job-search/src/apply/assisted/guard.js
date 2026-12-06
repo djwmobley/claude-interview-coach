@@ -493,7 +493,7 @@ export function hasLeadingRequiredStar(label) {
  *   - parent: the input's parent element text (capped at 200 by the page), used ONLY when own is empty or
  *     generic (only the words upload, choose, select, browse, attach, file(s), drop, drag, here, or, and, a, your);
  *   - heading: the nearest preceding heading;
- *   - headingAdjacent: false when another visible file input lies between that heading and this input, in which case the
+ *   - headingAdjacent: false when another file input (visible or hidden) lies between that heading and this input, in which case the
  *     heading may not supply "resume" (it still counts for the other test).
  * other: the effective own text matches additional|attachments?|cover letter|supporting|portfolio|transcript, or the
  * heading matches additional (attachments|documents|files)|cover letter|supporting|portfolio|transcript (a bare

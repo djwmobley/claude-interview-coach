@@ -86,6 +86,20 @@ describe('L-C: the heading never reaches past another visible file input', () =>
   test('the page gather computes headingAdjacent', () => {
     assert.match(PAGE_FUNCTION, /headingAdjacent/);
   });
+  test('a hidden resume input under the heading makes the later generic dropzone non-adjacent: nothing is uploaded', () => {
+    // <h3>Resume</h3>, a hidden real resume input (not a candidate), then a visible "Upload" dropzone whose parent holds several inputs.
+    const r = pickResumeFileInput([k('Upload', 'Resume', false)], true);
+    assert.deepEqual(r.classes, ['unknown']);
+    assert.equal(r.index, -1);
+    assert.equal(r.reason, 'no_resume_upload');
+  });
+  test('the gather counts every file input in scope, visible or hidden, between the heading and the candidate', () => {
+    const src = PAGE_FUNCTION.slice(PAGE_FUNCTION.indexOf('const headingAdjacent'));
+    const line = src.slice(0, src.indexOf('\n'));
+    assert.match(PAGE_FUNCTION, /allFiles = dialog \? Array\.from\(dialog\.querySelectorAll\('input\[type="file"\]'\)\)/);
+    assert.match(line, /allFiles\.some\(/);
+    assert.doesNotMatch(line, /\bfiles\.some\(/);
+  });
 });
 
 describe('company_site (strict): exactly one resume candidate', () => {
