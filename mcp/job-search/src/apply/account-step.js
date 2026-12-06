@@ -226,7 +226,9 @@ async function drive(d) {
   const toggleTo = async (want) => {
     const re = want === 'sign_in' ? SIGN_IN_TOGGLE_RE : CREATE_TOGGLE_RE;
     const listed = await cap.listControls();
-    const hits = (listed.controls ?? []).filter((/** @type {any} */ c) => re.test(String(c.name)) && !THIRD_PARTY_RE.test(String(c.name)) && !RECOVERY_RE.test(String(c.name)));
+    const base = (listed.controls ?? []).filter((/** @type {any} */ c) => re.test(String(c.name)) && !THIRD_PARTY_RE.test(String(c.name)));
+    const nonRecovery = base.filter((/** @type {any} */ c) => !RECOVERY_RE.test(String(c.name)));
+    const hits = nonRecovery.length ? nonRecovery : base;
     if (hits.length !== 1) {
       return park(ctx, 'account_toggle_missing', `The page shows the ${want === 'sign_in' ? 'create-account' : 'sign-in'} form and has no single control for the other one; nothing was filled. Apply by hand.`);
     }

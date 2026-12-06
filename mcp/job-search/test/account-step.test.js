@@ -301,11 +301,23 @@ describe('accountStep: sign in and the toggle', () => {
     assert.deepEqual(await run(s, c), { outcome: 'continue' });
     assert.ok(s.clicks.includes('log in'));
   });
-  test('a recovery link alone is never a toggle: park account_toggle_missing', async () => {
-    const s = site({ login: { snap: SIGN_IN(), links: ['Create or reset your password'] } }, 'login');
+  test('a sole recovery-looking "Create or reset your password" link is still clicked as the toggle', async () => {
+    const s = site({
+      login: { snap: SIGN_IN(), links: ['Create or reset your password'], on: { 'create or reset your password': 'create' } },
+      create: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() },
+    }, 'login');
     const c = makeCtx({});
-    assert.equal(reason(await run(s, c)), 'account_toggle_missing');
-    assert.equal(s.clicks.length, 0);
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.ok(s.clicks.includes('create or reset your password'));
+  });
+  test('a sole "Create a password" control is clicked as the toggle', async () => {
+    const s = site({
+      login: { snap: SIGN_IN(), links: ['Create a password'], on: { 'create a password': 'create' } },
+      create: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() },
+    }, 'login');
+    const c = makeCtx({});
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.ok(s.clicks.includes('create a password'));
   });
   test('sign-in panel with NO saved credential: toggles to create, saves first, then creates', async () => {
     const order = /** @type {string[]} */ ([]);
