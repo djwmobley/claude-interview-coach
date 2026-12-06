@@ -10,20 +10,27 @@
  * through the driver, issues the lease, detaches, and runs the headless session
  * (src/apply/easy-apply-runner.js). Afterwards it reads the lease row and maps it to exactly one outcome:
  *
- *   finish_result.ok                                -> awaiting_submit (tab left open for Damian)
- *   stop uncertain_last_step and every field verified -> awaiting_submit (G2; tab left open)
+ *   finish_result.ok                                -> dashboard trigger: awaiting_submit (tab left open for Damian);
+ *                                                      morning trigger: the scripted Submit (submitAtReview), then
+ *                                                      submitted only on LinkedIn's own sent confirmation
+ *   stop uncertain_last_step and every field verified -> dashboard: awaiting_submit (G2; tab left open);
+ *                                                      morning: parked needs_human (uncertainty never submits)
  *   stop parked                                     -> needs_human kind 'question' (the field's text)
  *   stop unexpected_submit                          -> needs_human kind 'easy_apply_unexpected_submit',
  *                                                      error event; tab left open as evidence
  *   stop challenge                                  -> needs_human kind 'easy_apply_challenge'
  *   anything else (no finish, finish_failed, a refusal, a timeout, a crash) -> needs_human kind
  *                                                      'easy_apply_stopped'
- * The model's exit code never decides anything (G8). Every outcome except the two awaiting_submit ones
- * and unexpected_submit closes the tab it opened. The tab id is never written to the apply target marker
+ * The model's exit code never decides anything (G8). The model itself never submits: the easy_apply tool has
+ * no submit action. Owner decision 2026-12-06: the morning run clicks Submit through a scripted step after
+ * the verified finish, so awaiting_submit is unreachable for the morning trigger. Every outcome except the
+ * dashboard awaiting_submit ones, unexpected_submit and an unconfirmed submit closes the tab it opened. The tab id is never written to the apply target marker
  * file, so no later reconcile can close it.
  */
 import { breakerStatus, tripBreaker, lastAttemptAt, hasEasyApplyInFlight, reserveEasyApplyAttempt, refundEasyApplyAttempt, issueLease, getLease, closeLease, demoteAbandonedTabs } from '../core/easy-apply-state.js';
-import { recordApplicationEvent } from '../core/applications.js';
+import { recordApplicationEvent, recordSubmitRequestSent, hasSubmitRequestSentEver, submitUnconfirmedQuestion } from '../core/applications.js';
+import { normalizeName } from './assisted/guard.js';
+import { SUBMIT_ERROR_KIND } from './submit-gate.js';
 import { buildRegistry, guardUrl } from '../core/urlguard.js';
 import { checkStartGate, EASY_APPLY_DEFAULTS } from './easy-apply-policy.js';
 import { createEasyApplyDriver } from './easy-apply-driver.js';
@@ -41,6 +48,7 @@ import { LINKEDIN_PROFILE } from './assisted/profiles/linkedin.js';
  * @property {{ run: (input: { applicationId: number, leaseToken: string }) => Promise<any> }} [runner]
  * @property {{ source?: string, dailyPages: number, dailyDetails: number }} [linkedinCaps]
  * @property {(ms: number) => Promise<void>} [sleep]
+ * @property {{ pollMs?: number, maxPolls?: number, settleMs?: number }} [submitTiming] post-click confirmation cadence (test seam)
  */
 
 /**
@@ -88,9 +96,101 @@ export async function refundEasyApplyCharge(client, charge) {
   await refundEasyApplyAttempt(client, { linkedinSource: charge.linkedinSource, now: charge.now });
 }
 
+/** Poll cadence after the Submit click (EasyApplyDeps.submitTiming overrides it in tests). */
+const SUBMIT_POLL_MS = 1000;
+const SUBMIT_MAX_POLLS = 20;
+const SUBMIT_SETTLE_MS = 3000;
+
+/**
+ * The morning run's scripted Submit, after the model's verified finish left the tab on LinkedIn's Review
+ * screen. Total: it returns 'submitted' only when LinkedIn's own application-sent text (the profile's
+ * `sent` rule, surfaced as step 'sent') shows after the click and still shows, or the job page shows the
+ * Applied badge, after a settle. Before the click it re-reads the page: step 'review', no alert, exactly
+ * one "Submit application" button. The permanent submit marker is written before the click, so a click is
+ * never repeated for one application. Every other result parks needs_human; nothing is retried.
+ * @param {{ client: import('pg').ClientBase, app: any, driver: any, targetId: string, cfg: any, now: () => Date, sleep: (ms: number) => Promise<void>, log: (f: any) => void, timing?: { pollMs?: number, maxPolls?: number, settleMs?: number }, park: (kind: string, label: string, extra?: Record<string, unknown>) => any }} p
+ * @returns {Promise<{ outcome: 'submitted', confirmationRef: null } | { outcome: 'needs_human', pendingQuestion: any, keepTab: boolean }>}
+ */
+async function submitAtReview(p) {
+  const { client, app, driver, log } = p;
+  const pageUrl = app.apply_url ?? null;
+  /** @param {string} why */
+  const unconfirmed = (why) => ({ outcome: /** @type {const} */ ('needs_human'), pendingQuestion: submitUnconfirmedQuestion(pageUrl, why), keepTab: true });
+  if (await hasSubmitRequestSentEver(client, app.id)) {
+    return unconfirmed('a submit request was already sent for this application on an earlier attempt, so it is never submitted again');
+  }
+  await driver.attach();
+  try {
+    const snap = await driver.snapshot();
+    const submits = Array.isArray(snap.buttons) ? snap.buttons.filter((/** @type {any} */ b) => normalizeName(String(b?.name ?? '')) === 'submit application') : [];
+    if (snap.step?.kind !== 'review' || (Array.isArray(snap.alerts) && snap.alerts.length > 0) || submits.length !== 1) {
+      log({ evt: 'easy_apply_submit_not_ready', application_id: app.id, step: snap.step?.kind ?? null, submit_controls: submits.length });
+      return { ...p.park('easy_apply_stopped', `The Review screen did not match the expected shape right before Submit (step ${String(snap.step?.kind)}). Nothing was submitted. Retry, or apply by hand.`), keepTab: false };
+    }
+    // The permanent marker commits before the click: a crash after this line never leads to a second click.
+    await recordSubmitRequestSent(client, app.id);
+    log({ evt: 'apply_submit_request_sent', application_id: app.id, ats: 'linkedin_easy' });
+    /** @type {{ clicked?: boolean, reason?: string|null }} */
+    let click;
+    try {
+      click = await driver.submitReview(submits[0].ref);
+    } catch (err) {
+      log({ evt: 'submit_click_threw', application_id: app.id, err_message: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) });
+      return unconfirmed('the click itself failed after the submit marker; it may or may not have reached LinkedIn');
+    }
+    if (!click?.clicked) {
+      log({ evt: 'submit_click_refused', application_id: app.id, reason: click?.reason ?? null });
+      return unconfirmed(`the Submit control changed between the check and the click (${String(click?.reason ?? 'refused')}); nothing was clicked, but the marker is permanent`);
+    }
+    log({ evt: 'submit_clicked', application_id: app.id, ats: 'linkedin_easy' });
+    const pollMs = p.timing?.pollMs ?? SUBMIT_POLL_MS;
+    const maxPolls = p.timing?.maxPolls ?? SUBMIT_MAX_POLLS;
+    const settleMs = p.timing?.settleMs ?? SUBMIT_SETTLE_MS;
+    let sent = false;
+    for (let i = 0; i < maxPolls && !sent; i++) {
+      await p.sleep(pollMs);
+      /** @type {any} */
+      let s = null;
+      try {
+        s = await driver.snapshot();
+      } catch {
+        s = null;
+      }
+      if (s?.step?.kind === 'sent') sent = true;
+      else if (s?.step?.kind === 'challenge') {
+        await tripBreaker(client, { reason: 'challenge', applicationId: app.id, hours: p.cfg.breakerHours, now: p.now() });
+        return unconfirmed('LinkedIn showed a security check after the click; Easy Apply is paused for 24 hours');
+      } else if (Array.isArray(s?.alerts) && s.alerts.length > 0) {
+        return { outcome: 'needs_human', keepTab: true, pendingQuestion: { kind: SUBMIT_ERROR_KIND, page_url: pageUrl, label: `The final Submit was clicked and LinkedIn then showed an error (${String(s.alerts[0]).slice(0, 200)}). It is never retried automatically; check LinkedIn before doing anything else.` } };
+      }
+    }
+    if (!sent) {
+      log({ evt: 'submit_unconfirmed', application_id: app.id, why: 'no_signal' });
+      return unconfirmed("LinkedIn's application-sent confirmation did not appear after the click");
+    }
+    await p.sleep(settleMs);
+    let settledOk = false;
+    try {
+      const settled = await driver.snapshot();
+      settledOk = settled?.step?.kind === 'sent' || (settled?.step?.kind === 'no_dialog' && (await driver.appliedBadge()).state === 'applied');
+    } catch {
+      settledOk = false;
+    }
+    log({ evt: 'submit_confirmation', application_id: app.id, verdict: settledOk ? 'confirmed' : 'unconfirmed' });
+    if (!settledOk) return unconfirmed("LinkedIn's sent confirmation did not hold on a settled page");
+    return { outcome: 'submitted', confirmationRef: null };
+  } finally {
+    try {
+      await driver.detach();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 /**
  * @param {{ client: import('pg').ClientBase, app: any, config: any, env: any, outputRoot: string, lookup?: any, log: (f: any) => void, easyApply: EasyApplyDeps }} p
- * @returns {Promise<{ outcome: 'awaiting_submit', targetId: string, ledger: any[], screenshotRelPath: string|null, reason: string } | { outcome: 'needs_human', pendingQuestion: any }>}
+ * @returns {Promise<{ outcome: 'submitted', confirmationRef: null } | { outcome: 'awaiting_submit', targetId: string, ledger: any[], screenshotRelPath: string|null, reason: string } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 export async function runAssistedEasyApply(p) {
   const { client, app, config, env, log } = p;
@@ -163,11 +263,20 @@ export async function runAssistedEasyApply(p) {
     const ledger = Array.isArray(row.ledger) ? row.ledger : [];
     const fr = row.finish_result ?? {};
 
+    const morning = (ea.trigger ?? 'dashboard') === 'morning';
+    if (row.stop_reason === 'finished' && fr.ok === true && morning) {
+      // The scripted Submit. Its parks keep the tab only when a click may have happened (evidence).
+      const make = ea.createDriver ?? ((c, t) => createEasyApplyDriver({ cdp: c, targetId: t }));
+      const sub = await submitAtReview({ client, app, driver: make(cdp, targetId), targetId, cfg, now, sleep, log, timing: ea.submitTiming, park });
+      if (sub.outcome === 'submitted') return sub;
+      keepTab = sub.keepTab;
+      return { outcome: sub.outcome, pendingQuestion: sub.pendingQuestion };
+    }
     if (row.stop_reason === 'finished' && fr.ok === true) {
       keepTab = true;
       return { outcome: 'awaiting_submit', targetId, ledger, screenshotRelPath: typeof fr.screenshot_rel_path === 'string' ? fr.screenshot_rel_path : null, reason: 'finish_verified' };
     }
-    if (row.stop_reason === 'uncertain_last_step' && row.state && row.state.allVerified === true) {
+    if (row.stop_reason === 'uncertain_last_step' && row.state && row.state.allVerified === true && !morning) {
       keepTab = true;
       /** @type {string|null} */
       let shot = null;

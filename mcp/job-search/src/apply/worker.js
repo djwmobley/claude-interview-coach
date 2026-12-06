@@ -604,6 +604,11 @@ export async function runApplyWorker(applicationId, deps = {}) {
       log({ evt: 'apply_submitted', application_id: applicationId });
       return { ok: true, status: 'submitted' };
     }
+    if (result.outcome === 'awaiting_submit' && assistedKind === 'linkedin' && easyApplyDeps.trigger === 'morning') {
+      // Owner decision 2026-12-06: the unattended LinkedIn run never hands off to a human click. The flow
+      // cannot return this for the morning trigger; this keeps the invariant total if it ever does.
+      result = { outcome: 'needs_human', pendingQuestion: { kind: 'easy_apply_stopped', label: 'The morning Easy Apply run ended without submitting. Nothing was submitted; retry or apply by hand.', page_url: app.apply_url ?? null } };
+    }
     if (result.outcome === 'awaiting_submit') {
       // Spec G12: the tab stays open, its CDP target id is stored, and nothing here (or anywhere else) ever
       // clicks Submit. Damian submits in the scan Chrome and confirms with "I submitted".
