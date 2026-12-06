@@ -40,7 +40,8 @@
       "icims": true,
       "dayforce": true,
       "workday": true,
-      "linkedin": true
+      "linkedin": true,
+      "company_site": true
     },
     "dailySubmitCap": 15
   },

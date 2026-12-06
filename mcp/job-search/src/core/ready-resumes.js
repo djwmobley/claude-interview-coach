@@ -7,8 +7,9 @@
  * display, so no lock is written here), then walks the ready rows highest fit first:
  *   1. skip rows whose resume is ready, gave_up, running, or skipped_no_description;
  *   2. reuse: a resume document already linked to the listing whose file is on disk is used as is (no
- *      model call, no cap slot); reuseDecision() gates it: any FAIL in the ledger
- *      or an application blocks, and a generated or unknown-origin document needs a PASS;
+ *      model call, no cap slot); reuseDecision() gates it: a FAIL is advisory (a PASS resume is preferred,
+ *      and a FAIL-only resume is a fallback when no PASS resume exists), and a generated or unknown-origin
+ *      document needs a PASS;
  *   3. otherwise reserve one slot of the daily cap (budget source 'ready_resume', America/Chicago day,
  *      min(config, READY_RESUME_HARD_CEILING)); refused -> stop ('daily_cap'), the rest stay 'queued';
  *   4. take the shared cross-process spawn lock (bounded wait); not obtained -> refund, stop ('spawn_busy');
