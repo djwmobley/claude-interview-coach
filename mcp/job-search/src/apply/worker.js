@@ -36,7 +36,7 @@ import { log as defaultLog } from '../core/logger.js';
 import {
   getApplication, transition, transitionUnwrapped, markSubmitted, hasSubmitRequestSentEver,
   hasAssistedNextClickEver, assistedPartialQuestion, submitUnconfirmedQuestion, APPLICATION_LOCK_NAMESPACE,
-  recordDeferral, withdrawApplication,
+  recordDeferral, withdrawApplication, recordApplicationEvent,
 } from '../core/applications.js';
 import { runGuardedSubmit, clickTimeExclusionCheck } from './unattended-submit.js';
 import { SUBMIT_GATE_KIND } from './submit-gate.js';
@@ -47,6 +47,7 @@ import { hostsForAts, greenhouseEmbedUrl } from './ats-detect.js';
 import { parseAnswerBank, matchQuestion } from './answers.js';
 import { buildRegistry } from '../core/urlguard.js';
 import { guardApplyTarget } from './company-site-guard.js';
+import { normalizeName } from './assisted/guard.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
 import { makeApplyCapability } from './apply-capability.js';
 import { runConsentDismiss } from './consent-dismiss.js';
@@ -892,12 +893,14 @@ export async function runApplyWorker(applicationId, deps = {}) {
     const gt = await guardApplyTarget(app, buildRegistry(cfg), { source: app.ats_type, lookup: p.lookup });
     if ('parked' in gt) return fail(gt.parked.pendingQuestion);
     const guarded = gt.guarded;
-    await page.goto(guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
 
     const capFor = (/** @type {any} */ pg) => makeApplyCapability(pg, { signal: controller.signal, applicationId: app.id, outputRoot: outRoot, policyFor: (/** @type {any} */ pg2) => session?.policyFor(pg2) });
     const cap = capFor(page);
-    // H0: a consent overlay never decides the outcome (runs once per landing; never throws, always logs).
-    await runConsentDismiss(cap, { at: 'worker_prepare', log: (/** @type {any} */ f) => lg({ application_id: app.id, ...f }), waitMs: 2500 });
+    /** Today's landing: the guarded apply URL, then the consent overlay (H0: never decides the outcome; runs once per landing). */
+    const gotoApplyUrl = async () => {
+      await page.goto(guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await runConsentDismiss(cap, { at: 'worker_prepare', log: (/** @type {any} */ f) => lg({ application_id: app.id, ...f }), waitMs: 2500 });
+    };
     // Kept for the worker's own scripted post-finish submit step (workdaySubmitStep), never handed to
     // prepare() or to the model.
     preludeCap = cap;
@@ -965,7 +968,47 @@ export async function runApplyWorker(applicationId, deps = {}) {
         return { cap: newCap };
       },
     };
-    const prep = await adapter.prepare(cap, ctx);
+    // PR-M: a company_site run that reached a form at another URL recorded it; resume there with NO click, NO
+    // model call and NO reroute. Any doubt (a guard park, a throw, a non-ok result, a title mismatch) falls back
+    // ONCE to today's path from apply_url, unchanged. A form_url run that fails records no event.
+    /** @type {string|null} */
+    let formUrl = null;
+    if (app.ats_type === 'company_site') {
+      try { formUrl = await readFormUrl(c, app); } catch (err) { lg({ evt: 'company_site_resume_read_failed', application_id: app.id, ...errFields(err) }); }
+    }
+    /** @type {any} */
+    let prep = null;
+    if (formUrl) {
+      const reason = await (async () => {
+        try {
+          const gf = await guardApplyTarget({ ...app, apply_url: formUrl }, buildRegistry(cfg), { source: 'company_site', lookup: p.lookup });
+          if ('parked' in gf) return 'guard_parked';
+          await page.goto(gf.guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
+          await runConsentDismiss(cap, { at: 'worker_prepare', log: (/** @type {any} */ f) => lg({ application_id: app.id, ...f }), waitMs: 2500 });
+          // classifyPage undefined, reroute null, verify null: prepare cannot click, call the model or reroute.
+          const r = await adapter.prepare(cap, { ...ctx, classifyPage: undefined, reroute: null, verify: null });
+          if (!r || r.outcome !== 'ok') return 'not_ok';
+          const want = normalizeName(listing.title);
+          if (!want || !normalizeName(r.landedText).includes(want)) return 'form_title_mismatch';
+          prep = r;
+          return null;
+        } catch (err) {
+          if (controller.signal.aborted) throw err;
+          return 'threw';
+        }
+      })();
+      lg({ evt: 'company_site_resume', application_id: app.id, resumed: reason === null, reason });
+      if (reason !== null) {
+        // Back to a clean start: the route policy to the apply host, then today's path.
+        ctx.rescope(tenantHost);
+        prep = null;
+      }
+    }
+    const resumed = prep !== null;
+    if (!resumed) {
+      await gotoApplyUrl();
+      prep = await adapter.prepare(cap, ctx);
+    }
     if (!prep || prep.outcome !== 'ok') {
       // Best-effort evidence for the dashboard card: the page is still open here (release closes it later).
       // Same outputRoot as the dashboard's screenshot route (repoRoot()/output).
@@ -979,6 +1022,65 @@ export async function runApplyWorker(applicationId, deps = {}) {
     const targetId = await session.targetIdOf(page);
     if (!targetId) return fail({ kind: 'assisted_stopped', label: 'The Workday tab could not be identified; apply by hand.', page_url: app.apply_url, assisted_reason: 'target_id_unknown' });
     if (p.targetMarkerFile) await session.writeTargetMarker(p.targetMarkerFile);
+    // PR-M: remember where the form was reached (best effort: a failed write never fails the run). A clean
+    // resume that landed where it started adds nothing new.
+    if (app.ats_type === 'company_site') {
+      const stored = storableFormUrl(prep.landedUrl, app.apply_url);
+      if (stored && !(resumed && formUrl && urlKey(stored) === urlKey(formUrl))) {
+        try {
+          await recordApplicationEvent(c, { applicationId: app.id, kind: 'progress', actor: 'apply', note: FORM_REACHED_NOTE, meta: { form_url: stored, apply_url: app.apply_url } });
+        } catch (err) { lg({ evt: 'company_site_form_event_failed', application_id: app.id, ...errFields(err) }); }
+      }
+    }
     return { ok: true, targetId, release };
   }
+}
+
+/** The progress-event note PR-M writes when a company_site run reached its application form. */
+export const FORM_REACHED_NOTE = 'company_site_form_reached';
+/** The longest form URL PR-M stores. */
+const FORM_URL_MAX = 2000;
+
+/** URL key: the URL without its #fragment, or the raw string when it does not parse. Exact comparison, no case folding. */
+function urlKey(/** @type {unknown} */ u) {
+  const raw = String(u ?? '');
+  try { const x = new URL(raw); x.hash = ''; return x.href; } catch { return raw; }
+}
+
+/**
+ * The URL to store for a landing, or null: it differs from the apply URL (fragment aside), passes the URL gate
+ * as a company_site target, and is at most 2000 characters once its fragment is stripped. Total.
+ * @param {unknown} landedUrl
+ * @param {unknown} applyUrl
+ * @returns {string|null}
+ */
+export function storableFormUrl(landedUrl, applyUrl) {
+  if (typeof landedUrl !== 'string' || !landedUrl) return null;
+  let key;
+  try { key = urlKey(new URL(landedUrl).href); } catch { return null; }
+  if (key === urlKey(applyUrl) || key.length > FORM_URL_MAX) return null;
+  const g = gateApplyUrl(key, { allowChase: false });
+  return g.verdict === 'target' && g.ats === 'company_site' ? key : null;
+}
+
+/**
+ * The stored form URL to resume at, or null (every condition required): a newest company_site_form_reached
+ * event whose apply_url is the application's CURRENT apply_url, a form_url that differs from the apply URL,
+ * and no submit request ever sent. Any doubt is null (today's path).
+ * @param {import('pg').ClientBase} client
+ * @param {{ id: number, apply_url?: unknown }} app
+ * @returns {Promise<string|null>}
+ */
+async function readFormUrl(client, app) {
+  if (typeof app.apply_url !== 'string' || !app.apply_url) return null;
+  if (await hasSubmitRequestSentEver(client, app.id)) return null;
+  const r = await client.query(
+    `SELECT meta->>'form_url' AS form_url FROM ic_job_application_events
+      WHERE application_id = $1 AND kind = 'progress' AND note = $2 AND meta->>'apply_url' = $3
+      ORDER BY id DESC LIMIT 1`,
+    [app.id, FORM_REACHED_NOTE, app.apply_url],
+  );
+  const u = r.rows[0]?.form_url;
+  if (typeof u !== 'string' || !u || urlKey(u) === urlKey(app.apply_url)) return null;
+  return u;
 }
