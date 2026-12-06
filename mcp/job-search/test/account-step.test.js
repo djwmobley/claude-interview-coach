@@ -674,3 +674,39 @@ describe('accountStep: first read of a page still rendering', () => {
     assert.equal(s.clicks.length, 0);
   });
 });
+
+describe('accountStep: park evidence', () => {
+  const evOf = (/** @type {any} */ r) => r.pendingQuestion.evidence;
+  test('a park carries an evidence object with shapes only, and no value, password or query string', async () => {
+    const FIELD_VALUE = 'typed-secret-value-9';
+    const snap = snapOf({ passwordCount: 1, controls: [{ text: 'Sign in' }, { text: 'x'.repeat(80) }], fields: [emailField({ value: FIELD_VALUE, label: 'L'.repeat(100) })] });
+    const s = site({ login: { url: `https://${HOST}/login/step?token=SECRETTOKEN&e=${EMAIL}`, snap, error: true } }, 'login');
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_sign_in_rejected');
+    const ev = evOf(r);
+    assert.equal(ev.step, 'park');
+    assert.equal(ev.reason, 'account_sign_in_rejected');
+    assert.equal(ev.source, 'login_wall');
+    assert.equal(ev.host, HOST);
+    assert.equal(ev.path, '/login/step');
+    assert.equal(ev.formCount, 1);
+    assert.equal(ev.passwordCount, 1);
+    assert.equal(ev.fields[0].type, 'email');
+    assert.equal(ev.fields[0].label.length, 60);
+    assert.equal(ev.controls.every((/** @type {string} */ t) => t.length <= 40), true);
+    assert.ok(ev.attempt >= 1);
+    for (const h of [JSON.stringify(ev), JSON.stringify(c.logs)]) {
+      for (const bad of [STORED_PW, GEN_PW, FIELD_VALUE, 'SECRETTOKEN', '?token', EMAIL]) assert.equal(h.includes(bad), false, `leaked ${bad}`);
+    }
+    assert.ok(c.logs.some((l) => l.evt === 'account_step' && l.outcome === 'evidence' && l.step === 'park'));
+    assert.ok(c.logs.some((l) => l.evt === 'account_step' && l.outcome === 'evidence' && l.step === 'classify'));
+  });
+  test('an unclear form parks with the number of reads in the evidence', async () => {
+    const s = site({ login: { snap: snapOf({ passwordCount: 0, controls: [{ text: 'Sign in' }], headings: ['Welcome'] }) } }, 'login');
+    const r = await run(s, makeCtx({ stored: { username: EMAIL, password: STORED_PW } }));
+    assert.equal(reason(r), 'account_form_unclear');
+    assert.equal(evOf(r).classification, 'unclear');
+    assert.equal(evOf(r).attempt, 5);
+  });
+});

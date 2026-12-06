@@ -83,6 +83,41 @@ const isPureConsent = (t) => {
   return m !== null && PURE_TAIL_RE.test(t.slice(m.index + m[0].length));
 };
 
+/** @param {unknown} v @param {number} n */
+const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+/**
+ * Evidence of what the account step saw: shapes only. Field summaries carry type, autocomplete, a label clipped to 60
+ * characters and required; control names are clipped to 40. Never a field value, typed text, credential or query string.
+ * @param {any} snap
+ */
+function summarizeSnap(snap) {
+  const forms = snap && Array.isArray(snap.forms) ? snap.forms : [];
+  /** @type {Array<{ type: string, autocomplete: string, label: string, required: boolean }>} */
+  const fields = [];
+  /** @type {string[]} */
+  const controls = [];
+  let passwordCount = 0;
+  for (const f of forms) {
+    passwordCount += Number(f?.passwordCount) || 0;
+    for (const fl of Array.isArray(f?.fields) ? f.fields : []) {
+      if (fields.length < 20) fields.push({ type: clip(fl?.type, 20), autocomplete: clip(fl?.autocomplete, 30), label: clip(fl?.label, 60), required: fl?.required === true });
+    }
+    for (const c of Array.isArray(f?.controls) ? f.controls : []) {
+      if (controls.length < 12) controls.push(clip(c?.text, 40));
+    }
+  }
+  return { formCount: forms.length, passwordCount, fields, controls };
+}
+
+/**
+ * @param {{ source: string, attempt: number, cls: string|null, snap: any, host: string, path: string }} trace
+ * @param {string} step @param {Record<string, unknown>} [extra]
+ */
+function evidenceOf(trace, step, extra = {}) {
+  return { step, classification: trace.cls, source: trace.source, attempt: trace.attempt, host: trace.host, path: clip(trace.path, 80), ...summarizeSnap(trace.snap), ...extra };
+}
+
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
 /** CSS attribute value escape. @param {string} v */
@@ -145,6 +180,19 @@ async function clearPasswords(cap) {
  * @returns {Promise<null | { outcome: 'continue' } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 export async function accountStep(cap, ctx, opts) {
+  const trace = { source: String(opts?.source ?? ''), attempt: 0, cls: /** @type {string|null} */ (null), snap: /** @type {any} */ (null), host: '', path: '', emit: /** @type {(step: string, extra?: Record<string, unknown>) => void} */ (() => {}) };
+  const r = await accountStepInner(cap, ctx, opts, trace);
+  // Every park carries its evidence in the pending question (persisted with the park) and in the run log.
+  if (r && r.outcome === 'needs_human' && r.pendingQuestion && typeof r.pendingQuestion === 'object') {
+    const ev = evidenceOf(trace, 'park', { reason: String(r.pendingQuestion.assisted_reason ?? '') });
+    r.pendingQuestion.evidence = ev;
+    if (typeof ctx?.log === 'function') ctx.log({ evt: 'account_step', outcome: 'evidence', ...ev });
+  }
+  return r;
+}
+
+/** @param {any} cap @param {any} ctx @param {any} opts @param {any} trace */
+async function accountStepInner(cap, ctx, opts, trace) {
   const email = typeof ctx?.profile?.email === 'string' ? ctx.profile.email.trim() : '';
   if (!email.includes('@') || typeof ctx.credentialsFor !== 'function' || typeof ctx.gmailCodeFor !== 'function') return null;
   if (opts.source === 'apply_form_no_file' && opts.gate !== true) return null;
@@ -154,13 +202,14 @@ export async function accountStep(cap, ctx, opts) {
   }
   /** @param {Record<string, unknown>} f */
   const log = (f) => { if (typeof ctx.log === 'function') ctx.log({ evt: 'account_step', ...f }); };
+  trace.emit = (step, extra = {}) => log({ outcome: 'evidence', ...evidenceOf(trace, step, extra) });
   const now = typeof ctx.nowMs === 'function' ? ctx.nowMs : Date.now;
   const sleep = typeof ctx.sleep === 'function' ? ctx.sleep : (/** @type {number} */ ms) => new Promise((r) => { setTimeout(r, ms); });
 
   const state = await cap.pageState();
   let formHost = '';
   let formPath = '';
-  try { const u = new URL(String(state.url)); formHost = u.hostname.toLowerCase(); formPath = u.pathname; } catch { formHost = ''; }
+  try { const u = new URL(String(state.url)); formHost = u.hostname.toLowerCase(); formPath = u.pathname; trace.host = formHost; trace.path = formPath; } catch { formHost = ''; }
   if (!formHost) return park(ctx, 'account_form_unclear', 'The page address could not be read; the account form was not touched. Apply by hand.');
   if (typeof opts.skipHost === 'function' && opts.skipHost(formHost)) return null;
 
@@ -184,17 +233,19 @@ export async function accountStep(cap, ctx, opts) {
   acct.used = true;
   log({ outcome: 'enter', source: opts.source, saved_credential: credential !== null });
   try {
-    return await drive({ cap, ctx, opts, email, formHost, formPath, creds, credential, log, now, sleep });
+    return await drive({ cap, ctx, opts, email, formHost, formPath, creds, credential, log, now, sleep, trace });
   } finally {
     await clearPasswords(cap);
   }
 }
 
 /**
- * @param {{ cap: any, ctx: any, opts: any, email: string, formHost: string, formPath: string, creds: any, credential: {username: string, password: string}|null, log: (f: Record<string, unknown>) => void, now: () => number, sleep: (ms: number) => Promise<void> }} d
+ * @param {{ cap: any, ctx: any, opts: any, email: string, formHost: string, formPath: string, creds: any, credential: {username: string, password: string}|null, log: (f: Record<string, unknown>) => void, now: () => number, sleep: (ms: number) => Promise<void>, trace: any }} d
  */
 async function drive(d) {
-  const { cap, ctx, creds, formHost, log, now, sleep } = d;
+  const { cap, ctx, creds, formHost, log, now, sleep, trace } = d;
+  /** Record one classification: it becomes the trace a later park reports, and is logged. @param {string} step @param {any} snap @param {string} cls */
+  const note = (step, snap, cls) => { trace.snap = snap; trace.cls = cls; trace.emit(step); };
   let credential = d.credential;
   let didIdentifier = false;
   let didSignIn = false;
@@ -267,7 +318,9 @@ async function drive(d) {
     const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${hits[0].idx}"]`, {});
     if (!r || !r.clicked) return park(ctx, 'account_toggle_missing', 'The sign-in or create-account control could not be clicked; nothing was filled. Apply by hand.');
     if (typeof cap.settle === 'function') await cap.settle(5000);
-    const again = classifyAccountForm(await read(), { source: 'login_wall', profile: true });
+    const againSnap = await read();
+    const again = classifyAccountForm(againSnap, { source: 'login_wall', profile: true });
+    note('toggle', againSnap, again);
     if (again !== want) return park(ctx, 'account_toggle_missing', 'The page did not switch to the expected form; nothing was filled. Apply by hand.');
     return null;
   };
@@ -282,6 +335,7 @@ async function drive(d) {
     const form = formOf(snap);
     const c = /** @type {{ username: string, password: string }} */ (credential);
     log({ action: 'sign_in' });
+    trace.emit('sign_in');
     await safeFill(cap, fieldSelector(emailOf(form)), c.username, 'email');
     await safeFill(cap, pwAt(0), c.password, 'password');
     didSignIn = true;
@@ -306,6 +360,7 @@ async function drive(d) {
     }
     credential = { username: d.email, password };
     log({ action: 'create' });
+    trace.emit('create');
     await safeFill(cap, fieldSelector(em), d.email, 'email');
     await safeFill(cap, pwAt(0), password, 'password');
     if ((Number(form.passwordCount) || 0) >= 2) await safeFill(cap, pwAt(1), password, 'password');
@@ -352,6 +407,7 @@ async function drive(d) {
     if (!uniqueMatch(texts, PROFILE_SUBMIT_RE)) return incomplete('no single submit control');
 
     log({ action: 'profile' });
+    trace.emit('profile');
     await safeFill(cap, fieldSelector(first), parts[0], 'first name');
     await safeFill(cap, fieldSelector(last), parts.slice(1).join(' '), 'last name');
     if (phone && phoneVal) await safeFill(cap, fieldSelector(phone), phoneVal, 'phone');
@@ -418,17 +474,22 @@ async function drive(d) {
           : { source: source ?? 'login_wall', profile: source === null });
       snap = await read();
       cls = classifyFirst(snap);
+      trace.attempt = 1;
       // A sign-in page that is still rendering (the password field or a second control not yet shown) reads as unclear.
       // Re-read a few times, read-only, before treating the form as unreadable; a stable unclear form still parks.
       for (let i = 0; cls === 'unclear' && i < FIRST_READ_RETRIES; i += 1) {
         await sleep(FIRST_READ_GAP_MS);
         snap = await read();
         cls = classifyFirst(snap);
+        trace.attempt = i + 2;
       }
+      note('classify', snap, cls);
     } else {
       const o = await observe(last);
       snap = o.snap;
       cls = o.cls;
+      trace.attempt += 1;
+      note('classify', snap, cls);
       if (o.exists && last === 'create') {
         // Never delete: anti-enumeration wording can appear even when the site created the account.
         log({ outcome: 'account_exists', credential_kept: true });
