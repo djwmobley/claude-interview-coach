@@ -49,7 +49,7 @@ describe('adapters.json gmail (F-G2, G3, B10)', () => {
   test('gmail dailyPages 600; detailRouting caps; gmail-detail source with exact host list', () => {
     const cfg = adaptersSchema.parse(read('adapters.json'));
     const g = /** @type {any} */ (cfg.adapters.gmail);
-    assert.equal(g.dailyPages, 600);
+    assert.equal(g.dailyPages, 3000);
     assert.equal(g.detailRouting.detailMaxAttempts, 3);
     assert.equal(g.detailRouting.maxHops, 5);
     assert.equal(g.detailRouting.unwrapPerDay, 300);

@@ -42,6 +42,32 @@ export const LIST_PAGE_SIZE = 50;
 const REAUTH_ELIGIBLE_STATES = new Set(['broken_invalid_grant', 'broken_no_refresh_token', 'broken_missing_scopes']);
 /** The mailbox window is decoupled from job freshness (R1): withinWindow on each listing does the real freshness filtering downstream. */
 export const MIN_MAILBOX_WINDOW_DAYS = 14;
+/**
+ * Page ceiling for the alert read (the profile maxPages is sized for browser boards and never applies here).
+ * 20 pages x 50 = 1000 emails. Observed volume is about 8 alert emails a day (a 30-day rescan read 5 pages),
+ * and the catch-up window below is capped at 60 days (about 500 emails), so the ceiling leaves 2x headroom.
+ */
+export const GMAIL_MAX_PAGES = 20;
+/** Longest catch-up window from the last complete read; older gaps are bounded here. */
+export const MAX_CATCHUP_DAYS = 60;
+/** Overlap before the last complete read's start, so mail arriving mid-read is never missed (dedup absorbs repeats). */
+export const CATCHUP_MARGIN_MS = 3600000;
+
+/**
+ * The messages.list query for the alert senders. With a last complete read (`since`) the window starts there
+ * (minus a margin, at most MAX_CATCHUP_DAYS back); a profile that explicitly widens its lookback beyond the
+ * minimum (a manual rescan) still reaches back at least that far. Without `since` it is the fixed lookback.
+ * @param {{ senderClause: string, windowDays: number, now: Date, since: Date|null, explicitLookback: boolean }} p
+ * @returns {string}
+ */
+export function gmailAlertQuery(p) {
+  if (!p.since || Number.isNaN(p.since.getTime())) return `newer_than:${p.windowDays}d (${p.senderClause})`;
+  const floor = p.now.getTime() - MAX_CATCHUP_DAYS * 86400000;
+  let start = p.since.getTime() - CATCHUP_MARGIN_MS;
+  if (p.explicitLookback) start = Math.min(start, p.now.getTime() - p.windowDays * 86400000);
+  start = Math.max(start, Math.min(floor, p.now.getTime() - p.windowDays * 86400000));
+  return `after:${Math.floor(start / 1000)} (${p.senderClause})`;
+}
 
 /**
  * Injectable auth seam. Tests overwrite these three functions with fakes;
@@ -177,7 +203,14 @@ export const gmail = defineAdapter({
     const senderMap = new Map(senders.map((s) => [s.address.toLowerCase(), s]));
     const senderClause = senders.map((s) => `from:${s.address}`).join(' OR ');
     const windowDays = Math.max(Number(profile.posted_within_days) || 0, MIN_MAILBOX_WINDOW_DAYS);
-    const q = `newer_than:${windowDays}d (${senderClause})`;
+    /** @type {Date|null} */
+    let since = null;
+    try {
+      since = typeof ctx.lastCompleteGmailRead === 'function' ? await ctx.lastCompleteGmailRead() : null;
+    } catch {
+      since = null; // a failed lookup falls back to the fixed lookback, never fails the read
+    }
+    const q = gmailAlertQuery({ senderClause, windowDays, now: ctx.now, since, explicitLookback: (Number(profile.posted_within_days) || 0) > MIN_MAILBOX_WINDOW_DAYS });
     const authHeader = { Authorization: `Bearer ${accessToken}` };
     const intake = ctx.config.alertIntake ?? null;
     const stats = newIntakeStats();

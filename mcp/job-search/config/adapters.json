@@ -222,7 +222,7 @@
         200,
         400
       ],
-      "dailyPages": 600,
+      "dailyPages": 3000,
       "dailyDetails": 0,
       "maxPagesPerQuery": 5,
       "detailRouting": {

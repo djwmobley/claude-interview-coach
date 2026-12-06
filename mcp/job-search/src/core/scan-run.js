@@ -63,6 +63,7 @@ import { createVerifyCoordinator, listWallVerify } from './detail-verify.js';
 import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '../browser/session.js';
 import { makeCapability } from '../browser/capability.js';
 import { ADAPTERS, getAdapter } from '../adapters/index.js';
+import { GMAIL_MAX_PAGES } from '../adapters/gmail.js';
 import { runTriage } from './triage.js';
 import { pingIndeedWaiting } from './indeed-ping.js';
 import { runTargetsStage } from '../targets/stage.js';
@@ -285,6 +286,26 @@ function errRecord(err, source = null) {
   const f = errFields(err);
   const details = err instanceof JobSearchError ? err.details : {};
   return { source, code: f.err_code, message: f.err_message, ...(details && typeof details === 'object' ? { details } : {}) };
+}
+
+/**
+ * Start time of this profile's latest run whose Gmail read was complete (finished, not a dry run, same profile
+ * revision, no list_truncated and not aborted), or null. The next run's Gmail window starts there.
+ * @param {any} client
+ * @param {{ name: string, rev: any }} profile
+ * @param {number} runId
+ * @returns {Promise<Date|null>}
+ */
+export async function lastCompleteGmailRead(client, profile, runId) {
+  const r = await client.query(
+    `SELECT started_at FROM ic_scan_runs
+      WHERE profile = $1 AND profile_rev IS NOT DISTINCT FROM $2 AND id < $3 AND dry_run = false AND finished_at IS NOT NULL
+        AND status IN ('ok','partial') AND stats->'gmail' IS NOT NULL AND stats->'gmail'->'list_truncated' IS NULL
+        AND coalesce((stats->'gmail'->>'aborted')::boolean, false) = false
+      ORDER BY id DESC LIMIT 1`,
+    [profile.name, profile.rev, runId],
+  );
+  return r.rowCount ? new Date(r.rows[0].started_at) : null;
 }
 
 /**
@@ -770,7 +791,8 @@ async function executeRun(p) {
       signal,
       now,
       windowStart,
-      maxPages: Math.max(1, Math.min(profile.max_pages, s.cfg.maxPagesPerQuery)),
+      // Gmail reads its whole window up to its own ceiling; the profile's browser-board maxPages never applies.
+      maxPages: s.name === 'gmail' ? GMAIL_MAX_PAGES : Math.max(1, Math.min(profile.max_pages, s.cfg.maxPagesPerQuery)),
       fetchText,
       async fetchJson(url, o = {}) {
         const r = await fetchText(url, { ...o, headers: { accept: 'application/json', ...(o.headers ?? {}) } });
@@ -802,6 +824,7 @@ async function executeRun(p) {
       env: { GOOGLE_TOKEN_FILE: env.GOOGLE_TOKEN_FILE },
       interactive,
       // Personal mail intake (sql/029): the ids the Gmail intake pass can skip. Gmail only.
+      ...(s.name === 'gmail' ? { lastCompleteGmailRead: () => lastCompleteGmailRead(client, profile, runId) } : {}),
       ...(s.name === 'gmail' ? { mailIntakeKnown: (/** @type {string} */ rulesVersion) => loadKnownMailIds(client, rulesVersion) } : {}),
       // LinkedIn diagnosability: a sanitized snapshot of any wall / unrecognized / end-of-results page,
       // under the gitignored logs tree, capped per run inside the saver.
