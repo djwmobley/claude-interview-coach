@@ -327,6 +327,12 @@ describe('gmail.search: list truncation is reported (G1, G9, G10, G11)', () => {
     assert.ok(onGet.warnings.some((w) => w.code === 'AUTH_UNAVAILABLE'));
   });
 
+  test('a messages.get failure skips the mail, so the run is flagged list_error and is not a complete-read anchor', async () => {
+    const { stats } = await drain(paged({ maxPages: 3, getStatus: { p1b: 500 }, pages: [{ ids: ['p1a', 'p1b', 'p1c'] }] }));
+    assert.equal(stats.messages.fetch_error, 1);
+    assert.deepEqual(stats.list_truncated, { emails_read: 2, pages: 1, reason: 'list_error' });
+  });
+
   test('a clean run to the end carries no flag', async () => {
     const { stats } = await drain(paged({ maxPages: 3, pages: [{ ids: ['p1a'] }] }));
     assert.equal(stats.list_truncated, undefined);

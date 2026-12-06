@@ -382,6 +382,8 @@ export const gmail = defineAdapter({
     // Page cap: the page index reached ctx.maxPages with a nextPageToken still pending, however the loop was
     // left (including the scheduler's stopQuery on that very page). An earlier stopQuery is not a truncation.
     if (!exitReason && pageToken && lastPageIndex === ctx.maxPages) exitReason = 'page_cap';
+    // A message that could not be fetched was skipped: the read is not complete, so the next window must not start after it.
+    if (!exitReason && stats.messages.fetch_error > 0) exitReason = 'list_error';
     flagTruncated();
 
     // Unhandled-sender discovery (Gmail intake addendum G2, B8): metadata only, nothing parsed or stored.
