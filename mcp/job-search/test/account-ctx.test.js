@@ -17,7 +17,6 @@ describe('credentialsFor', () => {
   const raw = (calls) => ({
     read: async (/** @type {string} */ h) => { calls.push(`read:${h}`); return null; },
     write: async (/** @type {string} */ h, /** @type {string} */ u) => { calls.push(`write:${h}:${u}`); },
-    delete: async (/** @type {string} */ h) => { calls.push(`delete:${h}`); },
     generatePassword: () => 'pw',
   });
   test('keys the credential by the host it was given, lowercased, never by the tenant host', async () => {
@@ -28,18 +27,14 @@ describe('credentialsFor', () => {
     assert.equal(c.target, 'ic-jobsearch/careers.acme-hr.com');
     await c.read();
     await c.write('me@example.com', 'pw');
-    await c.delete?.();
-    assert.deepEqual(calls, ['read:careers.acme-hr.com', 'write:careers.acme-hr.com:me@example.com', 'delete:careers.acme-hr.com']);
+    assert.equal('delete' in c, false);
+    assert.deepEqual(calls, ['read:careers.acme-hr.com', 'write:careers.acme-hr.com:me@example.com']);
   });
   test('an IP, a host with a port, or a non-string throws VALIDATION', () => {
     const cf = makeCredentialsFor(raw([]));
     for (const h of ['10.0.0.5', '[::1]', 'host.example:8443', '', 'nodot', /** @type {any} */ (null)]) {
       assert.throws(() => cf(h), (/** @type {any} */ e) => e.code === 'VALIDATION', String(h));
     }
-  });
-  test('a store without delete reports delete as unavailable', () => {
-    const cf = makeCredentialsFor({ read: async () => null, write: async () => {}, generatePassword: () => 'x' });
-    assert.equal(cf('a.example.com').delete, null);
   });
 });
 

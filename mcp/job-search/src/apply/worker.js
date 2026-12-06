@@ -52,7 +52,7 @@ import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '
 import { makeApplyCapability } from './apply-capability.js';
 import { runConsentDismiss } from './consent-dismiss.js';
 import { ADAPTERS } from './adapters/index.js';
-import { credentialTarget, readCredential, writeCredential, deleteCredential, generatePassword } from '../core/credentials.js';
+import { credentialTarget, readCredential, writeCredential, generatePassword } from '../core/credentials.js';
 import { findVerificationMessage, findGreenhouseCode, listRecentMessages } from './gmail-verify.js';
 import { makeCredentialsFor, makeGmailCodeFor } from './account-ctx.js';
 import { easyApplyStartGate, runAssistedEasyApply, easyApplyConfig, refundEasyApplyCharge } from './easy-apply-flow.js';
@@ -306,7 +306,6 @@ export async function runApplyWorker(applicationId, deps = {}) {
   const rawCredentials = deps.credentials ?? {
     read: (/** @type {string} */ tenantHost) => readCredential(credentialTarget(tenantHost)),
     write: (/** @type {string} */ tenantHost, /** @type {string} */ username, /** @type {string} */ password) => writeCredential(credentialTarget(tenantHost), username, password),
-    delete: (/** @type {string} */ tenantHost) => deleteCredential(credentialTarget(tenantHost)),
     generatePassword,
   };
   // A credential store read/write failure is an environment problem a human fixes (and then resumes), not an
@@ -319,9 +318,6 @@ export async function runApplyWorker(applicationId, deps = {}) {
     write: async (/** @type {string} */ tenantHost, /** @type {string} */ username, /** @type {string} */ password) => {
       try { return await rawCredentials.write(tenantHost, username, password); } catch (err) { throw new CredentialStoreError('write', tenantHost, err); }
     },
-    ...(typeof rawCredentials.delete === 'function' ? { delete: async (/** @type {string} */ tenantHost) => {
-      try { return await /** @type {any} */ (rawCredentials).delete(tenantHost); } catch (err) { throw new CredentialStoreError('write', tenantHost, err); }
-    } } : {}),
   };
   // PR C2 (A8, B7): the account step's credential and Gmail surfaces, keyed by the host the account FORM loaded on.
   const credentialsFor = makeCredentialsFor(/** @type {any} */ (credentials));

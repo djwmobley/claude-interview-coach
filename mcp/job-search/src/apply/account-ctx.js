@@ -18,7 +18,6 @@ import { JobSearchError } from '../core/errors.js';
  * @typedef {Object} CredentialStore
  * @property {(host: string) => Promise<{ username: string, password: string }|null>} read
  * @property {(host: string, username: string, password: string) => Promise<void>} write
- * @property {(host: string) => Promise<unknown>} [delete]
  * @property {() => string} generatePassword
  */
 
@@ -30,13 +29,11 @@ export function makeCredentialsFor(store) {
       throw new JobSearchError('VALIDATION', 'credential host must be a bare hostname', { details: { host: host.slice(0, 100) } });
     }
     const target = credentialTarget(host);
-    const del = store.delete;
     return {
       host,
       target,
       read: () => store.read(host),
       write: (/** @type {string} */ username, /** @type {string} */ password) => store.write(host, username, password),
-      delete: typeof del === 'function' ? () => del(host) : null,
       generatePassword: store.generatePassword,
     };
   };
