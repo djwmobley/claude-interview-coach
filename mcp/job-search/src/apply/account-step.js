@@ -40,7 +40,7 @@ const OBSERVE_POLLS = 4;
 const OBSERVE_GAP_MS = 1000;
 const MAX_STEPS = 8;
 
-const EXISTS_RE = /\b(?:account|user|e-?mail|address)\b[^.]{0,50}\b(?:already (?:exists?|registered|in use|taken|associated|been (?:registered|taken|used))|is taken)\b|\balready (?:registered|exists)\b/i;
+const EXISTS_RE = /\b(?:account|user|e-?mail|address)\b[^.]{0,50}\b(?:already (?:exists?|registered|in use|taken|associated|been (?:registered|taken|used))|is taken)\b/i;
 const SIGN_IN_TOGGLE_RE = /sign in|log in|login/i;
 const CREATE_TOGGLE_RE = /create|register|sign up/i;
 const THIRD_PARTY_RE = /\bwith\b|google|linkedin|microsoft|apple|facebook|github|sso/i;
@@ -184,10 +184,13 @@ async function drive(d) {
     const hits = texts.filter((t) => re.test(t.trim()));
     return hits.length === 1 ? hits[0] : null;
   };
+  /** The exists phrase already on the page at the last submit (null when none); only a different phrase afterward counts. @type {string|null} */
+  let preSubmitExists = null;
   /** Submit the form: the one matching control, else Enter in `enterSel`. @param {any} form @param {RegExp} re @param {string} enterSel */
   const submit = async (form, re, enterSel) => {
     const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? ''));
     const hit = uniqueMatch(texts, re);
+    try { preSubmitExists = EXISTS_RE.exec(String((await cap.pageState()).text ?? ''))?.[0] ?? null; } catch { preSubmitExists = null; }
     triggerMs = now();
     if (hit) {
       const r = await cap.clickSingle(CLICKABLE_SEL, { names: [norm(hit)] });
@@ -205,7 +208,8 @@ async function drive(d) {
       const snap = await read();
       const cls = classifyAccountForm(snap, { source: 'login_wall' });
       const text = String((await cap.pageState()).text ?? '');
-      const exists = EXISTS_RE.test(text);
+      const found = EXISTS_RE.exec(text)?.[0] ?? null;
+      const exists = found !== null && found !== preSubmitExists;
       const err = Boolean(await cap.waitFor(ERROR_SEL, { optional: true, state: 'visible', timeoutMs: 300 }));
       last = { snap, cls, error: err, exists };
       if (cls !== submitted || err || exists) break;
@@ -326,7 +330,10 @@ async function drive(d) {
         }
         log({ outcome: 'account_exists', credential_deleted: deleted });
         if (deleted) credential = null;
-        return parkCredential(ctx, 'account_exists_no_credential', 'The page says an account already exists for this email and no credential is saved for it. Save the existing password (it is keyed by this host), then resume.', creds.target, d.email);
+        const existsLabel = deleted
+          ? 'The page says an account already exists for this email and no credential is saved for it. Save the existing password (it is keyed by this host), then resume.'
+          : `The page says an account exists; the credential written this run could not be removed (saved as ${creds.target}). Replace it with the existing password, then resume.`;
+        return parkCredential(ctx, 'account_exists_no_credential', existsLabel, creds.target, d.email);
       }
       if (last === 'identifier') {
         if (o.cls === 'identifier' || o.cls === 'unclear') return unclear();

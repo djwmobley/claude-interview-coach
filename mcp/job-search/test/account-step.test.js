@@ -208,6 +208,38 @@ describe('accountStep: create', () => {
     assert.equal(c.saved(), null);
     assert.equal(r.pendingQuestion.kind, 'credential');
   });
+  test('"Already registered? Sign in" link text before and after the create submit is not an exists signal: credential kept, not account_exists_no_credential', async () => {
+    const T = 'Already registered? Sign in';
+    const s = site({ login: { snap: CREATE(), text: T, on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: T } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.notEqual(reason(r), 'account_exists_no_credential');
+    assert.equal(c.ops.includes('delete'), false);
+    assert.equal(c.saved()?.password, GEN_PW);
+  });
+  test('exists text already on the page before the submit is not new after it: credential kept', async () => {
+    const T = 'An account with this email already exists.';
+    const s = site({ login: { snap: CREATE(), text: T, on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: T } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.notEqual(reason(r), 'account_exists_no_credential');
+    assert.equal(c.ops.includes('delete'), false);
+  });
+  test('exists error new after the submit on a page that carried "Already registered?" before: deleted and parked', async () => {
+    const s = site({ login: { snap: CREATE(), text: 'Already registered? Sign in', on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'Already registered? Sign in. An account with this email already exists.' } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_exists_no_credential');
+    assert.equal(c.ops.includes('delete'), true);
+    assert.equal(c.saved(), null);
+  });
+  test('exists but the delete is null: the park wording says the credential written this run could not be removed', async () => {
+    const s = site({ login: { snap: CREATE(), on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'An account with this email already exists.' } }, 'login');
+    const c = makeCtx({ credentialsFor: (/** @type {string} */ host) => ({ host, target: `ic-jobsearch/${host}`, read: async () => null, write: async () => {}, delete: null, generatePassword: () => GEN_PW }) });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_exists_no_credential');
+    assert.match(r.pendingQuestion.label, /account exists; the credential written this run could not be removed/);
+  });
   test('"Already have an account?" on the create panel is not an exists signal', async () => {
     const s = site({ login: { snap: CREATE(), text: 'Already have an account? Sign in', on: { 'create account': 'app' } }, app: { snap: APP() } }, 'login');
     const c = makeCtx();
