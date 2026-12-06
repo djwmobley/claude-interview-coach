@@ -45,6 +45,7 @@ function makeCtx(overrides = {}) {
   /** @type {any[]} */
   const credCalls = [];
   return {
+    sleep: async () => {},
     applicationId: 1,
     applyUrl: 'https://acme.dayforcehcm.com/CandidatePortal/en-US/acme/Posting/View/12345',
     profile: { fullName: 'Jordan Reyes', email: 'jordan@example.com', phone: '555-0100' },

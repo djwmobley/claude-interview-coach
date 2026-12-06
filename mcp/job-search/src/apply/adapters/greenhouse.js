@@ -148,7 +148,7 @@ export const greenhouse = {
     }
 
     // Captcha wall: frames and selectors via the shared detector, never solve.
-    if (await detectCaptcha(cap, { selector: SELECTORS.captcha })) return captchaPark(cap, ctx);
+    if (await detectCaptcha(cap, { selector: SELECTORS.captcha, sleep: ctx.sleep })) return captchaPark(cap, ctx);
     if (typeof formInfo.text === 'string' && detectRecaptchaV3Script(formInfo.text)) {
       return captchaPark(cap, ctx, 'A reCAPTCHA v3 script is present on this page; this is never solved automatically.');
     }
