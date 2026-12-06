@@ -16,7 +16,7 @@
  * `fields` excludes password and file inputs.
  */
 
-/** @typedef {'identifier'|'sign_in'|'create'|'code'|'unclear'} AccountFormClass */
+/** @typedef {'identifier'|'sign_in'|'create'|'code'|'profile'|'unclear'} AccountFormClass */
 
 const CODE_MARKER_RE = /one-time|(?<![a-z])otp(?![a-z])|verification|security code|passcode/i;
 const CREATE_TEXT_RE = /create|register|sign up|join/i;
@@ -26,8 +26,16 @@ const NOT_IDENTIFIER_RE = /alert|newsletter|subscribe|talent|community|notify/i;
 const EMAIL_RE = /e-?mail/i;
 const IDENTIFIER_SOURCES = new Set(['login_wall', 'account_wall', 'apply_form_no_file']);
 
+/** A third-party sign-in control ("Continue with Google", "Sign in with Microsoft"): never counted, never clicked. */
+export const THIRD_PARTY_RE = /\bwith\b|google|linkedin|microsoft|apple|facebook|github|sso/i;
+const SIGN_IN_MARK_RE = /sign in|log in|login|reset|forgot|recover/i;
+const FIRST_NAME_RE = /first[\s_-]*name|given[\s_-]*name|fname/i;
+const LAST_NAME_RE = /last[\s_-]*name|family[\s_-]*name|surname|lname/i;
+const PROFILE_FIELD_RE = /name|phone|mobile|tel\b|telephone/i;
+const CONSENT_RE = /consent|privacy|agree|terms/i;
+
 /** @param {any} f */
-const fieldText = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => String(s ?? '')).join(' ');
+const fieldText =(f) => [f.label, f.name, f.id, f.placeholder].map((s) => String(s ?? '')).join(' ');
 /** @param {any} f */
 export const isEmail = (f) => String(f.type ?? '').toLowerCase() === 'email' || String(f.autocomplete ?? '').toLowerCase() === 'email' || EMAIL_RE.test(fieldText(f));
 
@@ -62,10 +70,20 @@ export function classifyAccountForm(snap, opts = {}) {
     const passwords = Number(f.passwordCount) || 0;
     const newPasswords = Number(f.newPasswordCount) || 0;
     const emails = fields.filter(isEmail).length;
-    const controls = Array.isArray(f.controls) ? f.controls.map((c) => String(c?.text ?? '')) : [];
+    const allControls = Array.isArray(f.controls) ? f.controls.map((c) => String(c?.text ?? '')) : [];
+    // Third-party sign-in buttons beside the form are not part of it: they never count as a Next, a mark or a second form.
+    const controls = allControls.filter((t) => !THIRD_PARTY_RE.test(t));
     const headings = Array.isArray(f.headings) ? f.headings.map((h) => String(h ?? '')) : [];
 
     if (fields.some(isCodeField)) return 'code';
+
+    // A follow-on profile form: name and phone fields, a consent line, no email and no password. It is an application-style
+    // form, not a credential form: the account step hands it back to the page loop (it never fills or submits it).
+    if (emails === 0 && passwords === 0 && newPasswords === 0 && !s.hasFileInput && fields.length >= 2
+      && fields.some((x) => FIRST_NAME_RE.test(fieldText(x))) && fields.some((x) => LAST_NAME_RE.test(fieldText(x)))
+      && fields.every((x) => x.type === 'tel' || PROFILE_FIELD_RE.test(fieldText(x)))
+      && CONSENT_RE.test(String(f.text ?? ''))
+      && !controls.some((t) => SIGN_IN_MARK_RE.test(t))) return 'profile';
 
     // D2: sign_in and create each need exactly one visible email input.
     const createShaped = (emails === 1 && passwords === 2) || newPasswords >= 1;
@@ -81,7 +99,9 @@ export function classifyAccountForm(snap, opts = {}) {
 
     if (emails === 1 && passwords === 0 && fields.length === 1 && (IDENTIFIER_SOURCES.has(String(opts.source)) || (opts.source === 'revealed_no_form' && opts.gated === true))) {
       if (s.hasFileInput) return 'unclear';
-      if (controls.filter((t) => NEXT_RE.test(t.trim())).length !== 1) return 'unclear';
+      // One Next, or no control at all (a Next that stays hidden until an email is typed); any other control is not an identifier form.
+      const nexts = controls.filter((t) => NEXT_RE.test(t.trim())).length;
+      if (!(nexts === 1 || (nexts === 0 && controls.length === 0))) return 'unclear';
       if (NOT_IDENTIFIER_RE.test(String(f.action ?? '')) || NOT_IDENTIFIER_RE.test(String(opts.formId ?? '')) || NOT_IDENTIFIER_RE.test(String(opts.path ?? '')) ||fields.some((x) => NOT_IDENTIFIER_RE.test(fieldText(x)))) return 'unclear';
       return 'identifier';
     }

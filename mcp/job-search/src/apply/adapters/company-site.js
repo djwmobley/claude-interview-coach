@@ -176,6 +176,42 @@ async function landingChecks(cap, ctx) {
   return { state, landedHost: landedHost ?? null };
 }
 
+export const BLANK_WAIT_MS = 20000;
+const BLANK_POLL_MS = 1000;
+
+/** A page with no title, no visible text and no controls: still loading (a loaded PC is slow), not yet a page to classify. @param {any} state @param {{ controls?: any[] }} listed */
+export function isBlankPage(state, listed) {
+  return !String(state?.title ?? '').trim() && !String(state?.text ?? '').trim() && (listed?.controls ?? []).length === 0;
+}
+
+/**
+ * Before a blank page is classified (the model would call it `other`), wait up to BLANK_WAIT_MS for content,
+ * re-reading the page state and controls once a poll. Returns the last read; still blank means it really is.
+ * @param {any} cap @param {any} ctx @param {any} state @param {{ nonce: string, controls: any[] }} listed
+ * @returns {Promise<{ state: any, listed: any }>}
+ */
+export async function waitForContent(cap, ctx, state, listed) {
+  if (!isBlankPage(state, listed)) return { state, listed };
+  const sleep = typeof ctx.sleep === 'function' ? ctx.sleep : (/** @type {number} */ ms) => new Promise((r) => { setTimeout(r, ms); });
+  const budget = Number.isFinite(ctx.blankWaitMs) ? Number(ctx.blankWaitMs) : BLANK_WAIT_MS;
+  let cur = { state, listed };
+  for (let waited = 0; waited < budget; waited += BLANK_POLL_MS) {
+    if (cap.signal && cap.signal.aborted) break;
+    await sleep(BLANK_POLL_MS);
+    try {
+      const s = /** @type {any} */ (await cap.pageState());
+      const l = await cap.listControls();
+      cur = { state: s, listed: l };
+      if (!isBlankPage(s, l)) break;
+    } catch (err) {
+      if (cap.signal && cap.signal.aborted) throw err;
+      break;
+    }
+  }
+  if (typeof ctx.log === 'function') ctx.log({ evt: 'blank_wait', application_id: cap.applicationId, still_blank: isBlankPage(cur.state, cur.listed) });
+  return cur;
+}
+
 /** The classifier input, one shape for the no-form step and the talent-community check. */
 function pageInput(/** @type {any} */ state, /** @type {any} */ landedHost, /** @type {any[]} */ controls, /** @type {any} */ ctx) {
   return {
@@ -442,7 +478,9 @@ ${controlKey(cvc)}`;
     let cls;
     try {
       listed = await cap.listControls();
-      cls = validatePageClass(await ctx.classifyPage(pageInput(state, landedHost, listed.controls, ctx)), listed.controls);
+      const waited = await waitForContent(cap, ctx, state, listed);
+      listed = waited.listed;
+      cls = validatePageClass(await ctx.classifyPage(pageInput(waited.state, landedHost, listed.controls, ctx)), listed.controls);
     } catch (err) {
       if (cap.signal && cap.signal.aborted) throw err;
       return plain();
@@ -470,9 +508,11 @@ ${controlKey(cvc)}`;
       let again = null;
       try {
         const st2 = /** @type {any} */ (await cap.pageState());
-        const l2 = await cap.listControls();
-        const c2 = validatePageClass(await ctx.classifyPage(pageInput(st2, landedHost, l2.controls, ctx)), l2.controls);
-        again = { state: st2, listed: l2, cls: c2 };
+        const l1 = await cap.listControls();
+        const w2 = await waitForContent(cap, ctx, st2, l1);
+        const l2 = w2.listed;
+        const c2 = validatePageClass(await ctx.classifyPage(pageInput(w2.state, landedHost, l2.controls, ctx)), l2.controls);
+        again = { state: w2.state, listed: l2, cls: c2 };
       } catch (err) {
         if (cap.signal && cap.signal.aborted) throw err;
       }

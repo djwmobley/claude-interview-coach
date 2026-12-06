@@ -102,9 +102,9 @@ describe('classifyAccountForm: A6 and B5 guards', () => {
   test('identifier: a visible file input anywhere on the page is unclear', () => {
     assert.equal(cls(snap([form()], { hasFileInput: true }), 'login_wall'), 'unclear');
   });
-  test('identifier: two Next-like controls or none is unclear', () => {
+  test('identifier: two Next-like controls, or another control and no Next, is unclear (no control at all is a hidden Next)', () => {
     assert.equal(cls(snap([form({ controls: [{ text: 'Next' }, { text: 'Continue' }] })]), 'login_wall'), 'unclear');
-    assert.equal(cls(snap([form({ controls: [] })]), 'login_wall'), 'unclear');
+    assert.equal(cls(snap([form({ controls: [] })]), 'login_wall'), 'identifier');
     assert.equal(cls(snap([form({ controls: [{ text: 'Go' }] })]), 'login_wall'), 'unclear');
   });
   test('identifier: an alert / newsletter / subscribe / talent / community / notify form is unclear', () => {

@@ -25,7 +25,7 @@
  *   - one account attempt per run: a second entry parks account_loop.
  * A captcha is never solved here: the landing checks detect and park it before this step is reached.
  */
-import { classifyAccountForm, isEmail, isCodeField } from './account-form.js';
+import { classifyAccountForm, isEmail, isCodeField, THIRD_PARTY_RE } from './account-form.js';
 import { pickCodeMessage } from './account-code.js';
 import { isGmailAuthReason } from './gmail-verify.js';
 
@@ -43,7 +43,6 @@ const MAX_STEPS = 8;
 const EXISTS_RE = /\b(?:account|user|e-?mail|address)\b[^.]{0,50}\b(?:already (?:exists?|registered|in use|taken|associated|been (?:registered|taken|used))|is taken)\b/i;
 const SIGN_IN_TOGGLE_RE = /sign in|log in|login/i;
 const CREATE_TOGGLE_RE = /create|register|sign up/i;
-const THIRD_PARTY_RE = /\bwith\b|google|linkedin|microsoft|apple|facebook|github|sso/i;
 // A password-recovery control is never the sign-in/create-account toggle, even when its text says "create"
 // ("Create or reset your password") or "sign in" ("Trouble signing in?").
 const RECOVERY_RE = /forgot|reset|recover|trouble|can'?t (?:sign|log)|unable to|need help|password/i;
@@ -192,7 +191,8 @@ async function drive(d) {
   let preSubmitExists = null;
   /** Submit the form: the one matching control, else Enter in `enterSel`. @param {any} form @param {RegExp} re @param {string} enterSel */
   const submit = async (form, re, enterSel) => {
-    const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? ''));
+    // A third-party sign-in button ("Continue with Google") is never the submit control, even when it matches `re`.
+    const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '')).filter((/** @type {string} */ t) => !THIRD_PARTY_RE.test(t));
     const hit = uniqueMatch(texts, re);
     try { preSubmitExists = EXISTS_RE.exec(String((await cap.pageState()).text ?? ''))?.[0] ?? null; } catch { preSubmitExists = null; }
     triggerMs = now();
@@ -351,6 +351,13 @@ async function drive(d) {
     }
     source = null;
 
+    // A follow-on profile form (name, phone, consent) is an application form, not a credential form: nothing is
+    // typed or clicked here; the page loop re-reads it and fills or parks it.
+    if (cls === 'profile') {
+      log({ outcome: 'profile_form' });
+      return { outcome: /** @type {const} */ ('continue') };
+    }
+
     if (cls === 'identifier') {
       if (didIdentifier || last !== null && last !== 'identifier') return unclear();
       const form = formOf(snap);
@@ -358,7 +365,14 @@ async function drive(d) {
       await safeFill(cap, fieldSelector(emailOf(form)), d.email, 'email');
       didIdentifier = true;
       triggerMs = now();
-      const next = form.controls.map((/** @type {any} */ c) => String(c?.text ?? '')).find((/** @type {string} */ t) => NEXT_RE.test(t.trim()));
+      const nextOf = (/** @type {any} */ fm) => (Array.isArray(fm?.controls) ? fm.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '')).find((/** @type {string} */ t) => NEXT_RE.test(t.trim()));
+      let next = nextOf(form);
+      // A Next that stays hidden until an email is typed: re-read the form after the fill, a few short polls.
+      for (let i = 0; !next && i < 4; i += 1) {
+        await sleep(500);
+        const again = await read();
+        next = nextOf(again && Array.isArray(again.forms) && again.forms.length === 1 ? again.forms[0] : null);
+      }
       const r = next ? await cap.clickSingle(CLICKABLE_SEL, { names: [norm(next)] }) : null;
       if (!r || !r.clicked) return unclear();
       if (typeof cap.settle === 'function') await cap.settle(5000);
