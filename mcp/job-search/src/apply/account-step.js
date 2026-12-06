@@ -86,6 +86,14 @@ const isPureConsent = (t) => {
 /** @param {unknown} v @param {number} n */
 const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
+// Evidence redaction. A path segment that looks like a token (16+ of [A-Za-z0-9_-], 6+ consecutive digits, or a hex/UUID
+// string) becomes <redacted>; labels and control names lose email addresses (<email>) and runs of 6+ digits (<digits>).
+const TOKEN_SEG_RE = /^(?:[A-Za-z0-9_-]{16,}|.*\d{6,}.*|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{8,})$/;
+/** @param {unknown} p */
+const redactPath = (p) => String(p ?? '').split('/').map((seg) => (TOKEN_SEG_RE.test(seg) ? '<redacted>' : seg)).join('/');
+/** @param {unknown} s */
+const redactText = (s) => String(s ?? '').replace(/[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+/g, '<email>').replace(/\d{6,}/g, '<digits>');
+
 /**
  * Evidence of what the account step saw: shapes only. Field summaries carry type, autocomplete, a label clipped to 60
  * characters and required; control names are clipped to 40. Never a field value, typed text, credential or query string.
@@ -101,10 +109,10 @@ function summarizeSnap(snap) {
   for (const f of forms) {
     passwordCount += Number(f?.passwordCount) || 0;
     for (const fl of Array.isArray(f?.fields) ? f.fields : []) {
-      if (fields.length < 20) fields.push({ type: clip(fl?.type, 20), autocomplete: clip(fl?.autocomplete, 30), label: clip(fl?.label, 60), required: fl?.required === true });
+      if (fields.length < 20) fields.push({ type: clip(fl?.type, 20), autocomplete: clip(fl?.autocomplete, 30), label: clip(redactText(fl?.label), 60), required: fl?.required === true });
     }
     for (const c of Array.isArray(f?.controls) ? f.controls : []) {
-      if (controls.length < 12) controls.push(clip(c?.text, 40));
+      if (controls.length < 12) controls.push(clip(redactText(c?.text), 40));
     }
   }
   return { formCount: forms.length, passwordCount, fields, controls };
@@ -115,7 +123,7 @@ function summarizeSnap(snap) {
  * @param {string} step @param {Record<string, unknown>} [extra]
  */
 function evidenceOf(trace, step, extra = {}) {
-  return { step, classification: trace.cls, source: trace.source, attempt: trace.attempt, host: trace.host, path: clip(trace.path, 80), ...summarizeSnap(trace.snap), ...extra };
+  return { step, classification: trace.cls, source: trace.source, attempt: trace.attempt, host: trace.host, path: clip(redactPath(trace.path), 80), ...summarizeSnap(trace.snap), ...extra };
 }
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */

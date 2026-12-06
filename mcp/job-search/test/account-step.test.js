@@ -702,6 +702,22 @@ describe('accountStep: park evidence', () => {
     assert.ok(c.logs.some((l) => l.evt === 'account_step' && l.outcome === 'evidence' && l.step === 'park'));
     assert.ok(c.logs.some((l) => l.evt === 'account_step' && l.outcome === 'evidence' && l.step === 'classify'));
   });
+  const pathEv = async (/** @type {string} */ p, /** @type {any} */ snap) => {
+    const s = site({ login: { url: `https://${HOST}${p}`, snap: snap || snapOf({ passwordCount: 1, controls: [{ text: 'Sign in' }] }), error: true } }, 'login');
+    return evOf(await run(s, makeCtx({ stored: { username: EMAIL, password: STORED_PW } })));
+  };
+  test('a token-like path segment is redacted, ordinary segments are kept', async () => {
+    assert.equal((await pathEv('/u/reset/abcDEF1234567890xyz')).path, '/u/reset/<redacted>');
+    assert.equal((await pathEv('/JobBoard/3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e/login')).path, '/JobBoard/<redacted>/login');
+    assert.equal((await pathEv('/verify/482913')).path, '/verify/<redacted>');
+    assert.equal((await pathEv('/u/login')).path, '/u/login');
+  });
+  test('labels and control names lose emails and long digit runs', async () => {
+    const snap = snapOf({ passwordCount: 1, controls: [{ text: 'Send code to me@x.com' }], fields: [emailField({ label: 'Email: me@x.com code 123456' })] });
+    const ev = await pathEv('/login', snap);
+    assert.equal(ev.fields[0].label, 'Email: <email> code <digits>');
+    assert.equal(ev.controls[0], 'Send code to <email>');
+  });
   test('an unclear form parks with the number of reads in the evidence', async () => {
     const s = site({ login: { snap: snapOf({ passwordCount: 0, controls: [{ text: 'Sign in' }], headings: ['Welcome'] }) } }, 'login');
     const r = await run(s, makeCtx({ stored: { username: EMAIL, password: STORED_PW } }));
