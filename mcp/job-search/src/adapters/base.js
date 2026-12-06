@@ -57,6 +57,7 @@ export const KEYWORD_RE = /^[\p{L}\p{N} .,+'/&-]{1,80}$/u;
  * @property {number} maxPages per-query page cap already clamped to the adapter's maxPagesPerQuery
  * @property {(url: string, opts?: { method?: 'GET'|'POST', headers?: Record<string, string>, body?: string, source?: string }) => Promise<FetchResult>} fetchText guarded, rate-limited fetch; `source` overrides the registry scope (exec boards)
  * @property {(url: string, opts?: { method?: 'GET'|'POST', headers?: Record<string, string>, body?: string, source?: string }) => Promise<{ status: number, url: string, json: unknown }>} fetchJson same, parsed as JSON (json is null when unparseable)
+ * @property {() => Promise<Date|null>} [lastCompleteGmailRead] Gmail only: start of this profile's last complete Gmail read
  * @property {() => Promise<void>} reservePage throws BUDGET_EXHAUSTED when the daily page cap is hit
  * @property {() => boolean|Promise<boolean>} [reserveReload] browser sources only: true when this run may still reload a page once (per-run cap, 3 for LinkedIn); a reload reserves no page budget
  * @property {() => Promise<void>} reserveDetail throws BUDGET_EXHAUSTED when the daily detail cap is hit
