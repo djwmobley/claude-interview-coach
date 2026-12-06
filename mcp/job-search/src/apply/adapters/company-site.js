@@ -277,6 +277,11 @@ export function soleSignInControl(controls, pageUrl) {
   if (c.host !== '' && c.host !== ph && !sameSiteAfterSignIn(pageUrl, `https://${c.host}/`)) return null;
   return c;
 }
+/** A chooser button whose whole label is a CV or resume upload; never the LinkedIn option. @param {any} c */
+function isCvChooserControl(c) {
+  const ok = (/** @type {unknown} */ t) => /^(?:apply with (?:cv|resume)|upload (?:cv|resume))$/i.test(String(t ?? '').trim());
+  return !!c && c.role === 'button' && ok(c.name) && (c.labels ?? []).every(ok);
+}
 /** Control key: role|name|host, compared with exact ===. */
 function controlKey(/** @type {any} */ c) { return `${c.role}|${c.name}|${c.host}`; }
 /** Field key: tag|type|name|label, compared with exact ===. */
@@ -322,6 +327,8 @@ async function pageStepLoop(cap0, ctx, trail, st) {
   };
   /** PR C2: one scripted account attempt per run (a second entry parks account_loop). */
   const acct = { used: false };
+  /** One CV chooser click per run. */
+  const cvChooser = { used: false };
   /** Run the account step at a park point: null = park as today, 'continue' = re-read the page, else the park. @param {'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file'} source @param {{ gate?: boolean, formId?: string|null }} [extra] */
   const tryAccount = async (source, extra = {}) => {
     st.stage = 'account';
@@ -342,6 +349,35 @@ async function pageStepLoop(cap0, ctx, trail, st) {
       return lc;
     }
     const { state, landedHost } = lc;
+    // A "How would you like to apply?" chooser: one CV/resume upload button, no visible required input. One click per run,
+    // with the file chooser armed and satisfied by the linked resume; then the loop re-reads the page.
+    if (!cvChooser.used && typeof ctx.resumePathFor === 'function' && typeof cap.listControls === 'function'
+      && !(Array.isArray(state.fields) && state.fields.some((/** @type {any} */ f) => f && f.visible === true && f.required === true))) {
+      const lcc = await cap.listControls();
+      const hits = lcc.controls.filter((c) => isCvChooserControl(c));
+      if (hits.length === 1 && lcc.controls.every((c) => c === hits[0] || !isCvChooserControl(c))) {
+        const cvc = hits[0];
+        const resumeRel = await ctx.resumePathFor();
+        if (resumeRel && !refuseControl([cvc.name, ...(cvc.labels ?? [])])) {
+          st.stage = 'outcome';
+          const cb = /** @type {any} */ (await cap.pageState());
+          const cvKey = `${urlKey(cb.url)}
+${controlKey(cvc)}`;
+          if (!clicked.has(cvKey)) {
+            clicked.add(cvKey);
+            cvChooser.used = true;
+            st.stage = 'click';
+            const cr = await cap.clickSingle(`[data-jobsearch-ctl="${lcc.nonce}:${cvc.idx}"]`, { fileChooserMs: FILE_CHOOSER_MS, fileChooserRelPath: resumeRel });
+            if (!cr.clicked) return park(ctx, 'unrecognized_page', 'The CV upload control could not be clicked; apply by hand.', { assisted_reason: 'no_form', ...(trail.length ? { page_steps: trail } : {}) });
+            clicks += 1;
+            if (cr.fileChooser !== true || cr.fileSet !== true) return park(ctx, 'unrecognized_page', 'The CV upload control opened no file picker the resume could be given to; apply by hand.', { assisted_reason: 'cv_chooser_no_picker', ...(trail.length ? { page_steps: trail } : {}) });
+            st.stage = 'settle';
+            if (typeof cap.settle === 'function') await cap.settle(5000);
+            continue;
+          }
+        }
+      }
+    }
     const { picked, fileFormEls } = await pickForm(cap);
     if (picked.ok) {
       // With a classifier the talent-community regex no longer parks by itself: a page that has a real form and

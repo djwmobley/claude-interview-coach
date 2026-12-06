@@ -962,6 +962,8 @@ export async function runApplyWorker(applicationId, deps = {}) {
       reroute: p.reroute ?? null,
       classifyPage,
       listing,
+      // The linked resume's rel path, read only when the company_site CV chooser step needs it.
+      resumePathFor: async () => (await loadLinkedDocuments(c, app)).resumePath,
       // A click that opened a new tab: take it only when its URL passes the gate (the opener tab is then
       // closed so the one-tab check below holds); otherwise the adapter parks.
       takePopup: async () => {
