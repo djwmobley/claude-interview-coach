@@ -791,17 +791,6 @@ export function defaultDriverDeps(o) {
   };
 }
 
-/** @param {unknown} err */
-function isReviewParkErr(err) {
-  return err instanceof JobSearchError && /** @type {any} */ (err).details?.reason === 'review_parked';
-}
-
-/** The review gate: true only for the exact string 'PASS'. Total: everything else is a park.
- * @param {unknown} verdict */
-export function isReviewPass(verdict) {
-  return verdict === 'PASS';
-}
-
 /**
  * The apply phase for ONE selected candidate: createApplication -> resume -> review (ADVISORY, never a
  * submit gate -- submit-on-resume spec section 1) -> approve (actor:'auto') -> runApplyWorker. Never
@@ -877,15 +866,10 @@ export async function applyOneCandidate(row, deps) {
     deps.log({ evt: 'auto_apply_review_advisory', application_id: app.id, ...errFields(err) });
   }
 
-  // Review gate (owner decision 2026-12): approve() runs it LAST, after every pre-existing refusal, so a row
-  // with a refusal reason reports that refusal. Anything but an exact 'PASS' parks at docs_ready (no cap slot).
+  // No review gate (owner ruling 2026-09-13, restored 2026-12-06): a FAIL or missing verdict is recorded and reported, never a park.
   try {
-    await deps.withClientFn((c) => approve(c, app.id, { outputRoot: deps.outputRoot, actor: 'auto', reviewGate: () => isReviewPass(reviewVerdict) }));
+    await deps.withClientFn((c) => approve(c, app.id, { outputRoot: deps.outputRoot, actor: 'auto' }));
   } catch (err) {
-    if (isReviewParkErr(err)) {
-      deps.log({ evt: 'auto_apply_review_parked', application_id: app.id, review_verdict: reviewVerdict, review_reason: reviewReason });
-      return { outcome: 'review_parked', listingId: row.listingId, applicationId: app.id, review_verdict: reviewVerdict, review_reason: reviewReason };
-    }
     deps.log({ evt: 'auto_apply_approve_failed', application_id: app.id, ...errFields(err) });
     return {
       outcome: 'approve_failed', listingId: row.listingId, applicationId: app.id, reason: errFields(err).err_code,
@@ -1185,20 +1169,15 @@ export async function runSingleApplication(id, deps) {
     }
   }
 
-  // Review gate on the 'auto' approve (owner-driven assistedRedrive stays ungated). approve() runs it after every
-  // other refusal. When review did not run here, only a persisted PASS on the current resume doc counts.
+  // Review is advisory: when review did not run here, report the persisted verdict on the current resume doc.
   const effectiveVerdict = ranResumeRunner ? reviewVerdict : (app.resume_doc_id ? (app.review_verdict ?? null) : null);
 
   if (!retriedFailed) {
     try {
-      await deps.withClientFn((c) => approve(c, id, { outputRoot: deps.outputRoot, actor: assistedRedrive ? 'apply' : 'auto', refuseIfPartialDraft: true, reviewGate: assistedRedrive ? undefined : () => isReviewPass(effectiveVerdict) }));
+      await deps.withClientFn((c) => approve(c, id, { outputRoot: deps.outputRoot, actor: assistedRedrive ? 'apply' : 'auto', refuseIfPartialDraft: true }));
       if (!assistedRedrive) reviewVerdict = effectiveVerdict; // reuse path: report the persisted PASS this approve relied on
     } catch (err) {
       if (isPartialDraftRefusal(err)) return partialDraftRefusal();
-      if (isReviewParkErr(err)) {
-        deps.log({ evt: 'auto_apply_single_review_parked', application_id: id, review_verdict: effectiveVerdict, review_reason: reviewReason });
-        return { outcome: 'review_parked', applicationId: id, listingId: app.listing_id, review_verdict: effectiveVerdict, review_reason: reviewReason };
-      }
       deps.log({ evt: 'auto_apply_single_approve_failed', application_id: id, ...errFields(err) });
       return {
         outcome: 'approve_failed', applicationId: id, listingId: app.listing_id, reason: errFields(err).err_code,

@@ -149,9 +149,14 @@ export async function findReusableResume(client, listingId, outputRoot) {
        FROM ic_job_documents d WHERE d.listing_id = $1 AND d.kind = 'resume' ORDER BY d.created_at DESC, d.id DESC`,
     [listingId],
   );
+  /** @type {{ docId: number, relPath: string, verdict: string, findings: null }|null} */
+  let failFallback = null;
   for (const d of r.rows) {
-    const dec = reuseDecision({ actor: d.actor, generatedLinked: Boolean(d.generated_linked), verdicts: [...d.ledger_verdicts, ...d.app_verdicts] });
-    if (dec.blocked) continue;
+    const verdicts = [...d.ledger_verdicts, ...d.app_verdicts];
+    const dec = reuseDecision({ actor: d.actor, generatedLinked: Boolean(d.generated_linked), verdicts });
+    // A FAIL no longer blocks reuse (owner ruling 2026-09-13: review is advisory); a PASS-bearing document is preferred.
+    const failOnly = dec.blocked && verdicts.includes('FAIL');
+    if (dec.blocked && !failOnly) continue;
     const abs = path.join(outputRoot, ...String(d.rel_path).split('/'));
     if (!abs.startsWith(path.resolve(outputRoot))) continue;
     let ok = false;
@@ -160,9 +165,14 @@ export async function findReusableResume(client, listingId, outputRoot) {
     } catch {
       ok = false;
     }
-    if (ok) return { docId: Number(d.id), relPath: String(d.rel_path), verdict: dec.verdict, findings: dec.verdict === 'PASS' ? (d.findings ?? null) : null };
+    if (!ok) continue;
+    if (failOnly) {
+      failFallback ??= { docId: Number(d.id), relPath: String(d.rel_path), verdict: 'FAIL', findings: null };
+      continue;
+    }
+    return { docId: Number(d.id), relPath: String(d.rel_path), verdict: dec.verdict, findings: dec.verdict === 'PASS' ? (d.findings ?? null) : null };
   }
-  return null;
+  return failFallback;
 }
 
 /**

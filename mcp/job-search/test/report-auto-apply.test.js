@@ -121,6 +121,22 @@ describe('collectAutoApply/renderers: advisory review counts (submit-on-resume s
     }
   });
 
+  test('each submitted application is listed with its review verdict in all three formats', async () => {
+    const client = {
+      async query(/** @type {string} */ sql) {
+        if (/a\.state IN \('submitted', 'confirmed'\)/.test(sql)) {
+          return { rows: [{ application_id: 7, listing_id: 70, ats_type: 'workday', state: 'submitted', submitted_at: null, review_verdict: 'FAIL', title: 'CTO', company: 'Acme' }] };
+        }
+        return { rows: [] };
+      },
+    };
+    const data = await collectAutoApply(client, { select: { results: [] }, applied: [] });
+    assert.equal(data.submittedDb[0].reviewVerdict, 'FAIL');
+    for (const render of [renderAutoApplyText, renderAutoApplyHtml, renderAutoApplyMarkdown]) {
+      assert.match(render(data), /review FAIL/);
+    }
+  });
+
   test('the advisory line renders in text/html/markdown only when at least one count is nonzero', async () => {
     const client = { async query() { return { rows: [] }; } };
     const clean = await collectAutoApply(client, { select: { results: [] }, applied: [{ listingId: 1, outcome: 'applied', review_verdict: 'PASS' }] });

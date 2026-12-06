@@ -21,8 +21,8 @@ import { WORKDAY_RULES } from './assisted/profiles/workday.js';
 /** ATS types that can ever submit unattended. LinkedIn and Indeed are never here (unchanged behavior). */
 export const UNATTENDED_ATS = Object.freeze(['greenhouse', 'lever', 'smartrecruiters', 'icims', 'dayforce', 'workday', 'company_site']);
 
-/** ATS types the morning driver may fill but whose Submit is never clicked by any scripted step (Damian submits). */
-export const NEVER_SUBMIT_ATS = Object.freeze(['company_site']);
+/** ATS types the morning driver may fill but never submits. Empty: company_site was removed (owner ruling 2026-12-06). */
+export const NEVER_SUBMIT_ATS = Object.freeze([]);
 
 /** pending_question.kind for a pre-click park (no click happened, no marker written). Resumable. */
 export const SUBMIT_GATE_KIND = 'submit_gate';

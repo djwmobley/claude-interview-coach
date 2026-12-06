@@ -152,57 +152,25 @@ function driverDeps(o = {}) {
   return { h, deps };
 }
 
-describe('resume review gate at submit (reuseDecision)', () => {
+describe('resume review is advisory at submit (owner ruling 2026-09-13)', () => {
   const ctx = { atsAllow: ATS_ALLOW };
-  test('classifyApproved parks resume_review_not_pass before any drive or Easy Apply branch', () => {
-    assert.equal(classifyApproved(facts({ resumeReviewBlocked: true }), ctx).reason, 'resume_review_not_pass');
-    assert.equal(classifyApproved(facts({ resumeReviewBlocked: true, ats_type: 'linkedin_easy', apply_easy_only: true }), ctx).reason, 'resume_review_not_pass');
+  test('classifyApproved has no review park: a drivable row drives', () => {
+    assert.equal(classifyApproved(facts(), ctx).branch, 'drive');
   });
-  test('generated doc with a FAIL parks and the worker never runs', async () => {
-    const a = await seed({ docActor: 'mcp', verdict: 'FAIL' });
-    const { h, deps } = driverDeps({ onlyId: a.id });
-    const out = await runApprovedDriver(deps);
-    assert.deepEqual(h.driven, []);
-    assert.deepEqual([out.results[0].outcome, out.results[0].reason], ['parked', 'resume_review_not_pass']);
-    const row = await getApplication(c, a.id);
-    assert.deepEqual([row.state, row.pending_question.reason], ['needs_human', 'resume_review_not_pass']);
-  });
-  test('unknown-origin doc (mcp actor) with no verdict anywhere parks', async () => {
-    const a = await seed({ docActor: 'mcp' });
-    const { h, deps } = driverDeps({ onlyId: a.id });
-    const out = await runApprovedDriver(deps);
-    assert.deepEqual(h.driven, []);
-    assert.equal(out.results[0].reason, 'resume_review_not_pass');
-  });
-  test('owner doc (dashboard actor) with no verdict submits as before', async () => {
-    const a = await seed({ docActor: 'dashboard' });
-    const { h, deps } = driverDeps({ onlyId: a.id });
-    const out = await runApprovedDriver(deps);
-    assert.deepEqual(h.driven, [a.id]);
-    assert.equal(out.results[0].outcome, 'drove_ok');
-  });
-  test('a FAIL honors an approval by cli whose note starts with "owner directed submit"', async () => {
-    const a = await seed({ docActor: 'mcp', verdict: 'FAIL', approvalActor: 'cli', approvalNote: 'owner directed submit 2026-12-06 despite networking-gap review FAIL' });
-    const { h, deps } = driverDeps({ onlyId: a.id });
-    await runApprovedDriver(deps);
-    assert.deepEqual(h.driven, [a.id]);
-  });
-  test('a FAIL still parks when the approval is not cli, or the note is not the owner phrase', async () => {
-    const wrongActor = await seed({ docActor: 'mcp', verdict: 'FAIL', approvalActor: 'dashboard', approvalNote: 'owner directed submit 2026-12-06' });
-    const wrongNote = await seed({ docActor: 'mcp', verdict: 'FAIL', approvalActor: 'cli', approvalNote: 'approved anyway' });
-    for (const a of [wrongActor, wrongNote]) {
+  for (const [label, o] of [
+    ['generated doc with a FAIL', { docActor: 'mcp', verdict: 'FAIL' }],
+    ['unknown-origin doc with no verdict', { docActor: 'mcp' }],
+    ['owner doc with no verdict', { docActor: 'dashboard' }],
+    ['generated doc with a PASS', { docActor: 'mcp', verdict: 'PASS' }],
+  ]) {
+    test(`${label} is driven, never parked for review`, async () => {
+      const a = await seed(o);
       const { h, deps } = driverDeps({ onlyId: a.id });
       const out = await runApprovedDriver(deps);
-      assert.deepEqual(h.driven, []);
-      assert.equal(out.results[0].reason, 'resume_review_not_pass');
-    }
-  });
-  test('a generated doc with a PASS submits', async () => {
-    const a = await seed({ docActor: 'mcp', verdict: 'PASS' });
-    const { h, deps } = driverDeps({ onlyId: a.id });
-    await runApprovedDriver(deps);
-    assert.deepEqual(h.driven, [a.id]);
-  });
+      assert.deepEqual(h.driven, [a.id]);
+      assert.equal(out.results[0].outcome, 'drove_ok');
+    });
+  }
 });
 
 describe('runApprovedDriver (real DB, stub worker)', () => {

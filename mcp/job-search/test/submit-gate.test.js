@@ -11,7 +11,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyPreSubmit, unattendedSubmitConfig, auditForm, auditReview, reviewSingleForm, reviewWorkday, thanksUrlMatches,
-  confirmationSignal, classifyConfirmation, sourceAllowed, isPlaceholder, PRE_SUBMIT_REASONS, UNATTENDED_ATS,
+  confirmationSignal, classifyConfirmation, sourceAllowed, isPlaceholder, PRE_SUBMIT_REASONS, UNATTENDED_ATS, NEVER_SUBMIT_ATS,
 } from '../src/apply/submit-gate.js';
 
 const CONFIG_ON = {
@@ -30,6 +30,12 @@ function okState(patch = {}) {
 }
 
 describe('classifyPreSubmit', () => {
+  test('company_site is not on the never-submit list (the list is empty)', () => {
+    assert.deepEqual([...NEVER_SUBMIT_ATS], []);
+    const r = /** @type {any} */ (classifyPreSubmit(okState({ ats: 'company_site' })));
+    assert.doesNotMatch(String(r.detail), /never submits unattended/);
+  });
+
   test('every check holding submits', () => {
     assert.deepEqual(classifyPreSubmit(okState()), { action: 'submit' });
     assert.deepEqual(classifyPreSubmit(okState({ ats: 'workday' })), { action: 'submit' });
