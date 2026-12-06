@@ -115,8 +115,14 @@ export function classifyPage(s) {
  * call directly on a fetched page's HTML: it looks for the v3 script-loader URL (`.../recaptcha/api.js?
  * render=<site-key>`, the shape v3 always uses, distinct from v2's checkbox widget) or a `grecaptcha.
  * execute(...)` call site (the v3 JS API invocation every v3 integration makes to obtain a token). Detect
- * only -- there is no solve path anywhere in this codebase; a true hit is the apply worker's own signal to
- * park the run in needs_human rather than attempt to submit past a live challenge.
+ * only -- there is no solve path anywhere in this codebase.
+ *
+ * Decision 2026-12-06: the greenhouse, lever and smartrecruiters adapters no longer park on this signal. The
+ * original premise (v3 presence means a live challenge) was wrong: v3 is score-only and never presents a
+ * challenge to a person. Real risks are handled after the click: a spam or verification error becomes a
+ * submit_error park, and a missing confirmation becomes submit_unconfirmed, which the Gmail confirm job
+ * resolves. Interactive challenges still park through detectCaptcha. The dayforce, icims and workday adapters
+ * still use this signal.
  * @param {unknown} html
  * @returns {boolean}
  */

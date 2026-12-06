@@ -119,6 +119,15 @@ for (const [name, adapter, SEL] of [['greenhouse', greenhouse, GH_SEL], ['lever'
       assert.equal(ctx._submits.length, 0);
     });
 
+    test('a page with only a reCAPTCHA v3 script does not park for captcha', async () => {
+      const text = '<script src="https://www.google.com/recaptcha/api.js?render=6LcKEY"></script><script>grecaptcha.execute("6LcKEY", {action: "submit"});</script>';
+      const cap = makeFakeCap({ waitFor: { [SEL.formProbe]: { tagName: 'form', text } } });
+      const ctx = makeCtx();
+      const result = await adapter.run(cap, ctx);
+      assert.equal(result.outcome, 'submitted');
+      assert.equal(ctx._submits.length, 1);
+    });
+
     test('an unmatched REQUIRED custom question parks with a screenshot + pendingQuestion, never guesses', async () => {
       const cap = makeFakeCap({
         waitFor: {
