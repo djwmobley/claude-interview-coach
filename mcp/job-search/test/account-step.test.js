@@ -647,3 +647,30 @@ describe('accountStep: password safety (A11, B9)', () => {
     assert.equal(JSON.stringify(r).includes(EMAIL), false);
   });
 });
+
+describe('accountStep: first read of a page still rendering', () => {
+  const HYDRATING = () => snapOf({ passwordCount: 0, controls: [{ text: 'Sign in' }], headings: ['Welcome, come on in!'] });
+  /** A scripted page whose accountFormState() returns the given snapshots in turn, then the last one for good. @param {any[]} snaps */
+  const rendering = (snaps) => {
+    const s = site({ login: { snap: snaps[0], on: { 'sign in': 'app' } }, app: { snap: APP() } }, 'login');
+    let n = 0;
+    s.cap.accountFormState = async () => (s.now() === 'login' ? snaps[Math.min(n++, snaps.length - 1)] : APP());
+    return s;
+  };
+  test('a sign-in form unclear on the first read, whole on the second, is signed in with the stored credential', async () => {
+    const s = rendering([HYDRATING(), SIGN_IN()]);
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    const r = await run(s, c);
+    assert.deepEqual(r, { outcome: 'continue' });
+    assert.ok(s.fills.some((f) => f.value === STORED_PW));
+    assert.ok(c.sleeps.length >= 1);
+  });
+  test('a form that stays unclear parks account_form_unclear after the re-reads, with nothing filled', async () => {
+    const s = rendering([HYDRATING()]);
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_form_unclear');
+    assert.equal(s.fills.filter((f) => f.value !== '').length, 0);
+    assert.equal(s.clicks.length, 0);
+  });
+});

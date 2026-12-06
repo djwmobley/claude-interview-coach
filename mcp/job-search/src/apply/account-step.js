@@ -39,6 +39,9 @@ const POLLS = 6;
 const POLL_GAP_MS = 15000;
 const OBSERVE_POLLS = 4;
 const OBSERVE_GAP_MS = 1000;
+/** Extra reads of the first account form when it reads unclear (a page still rendering), and the gap between them. */
+const FIRST_READ_RETRIES = 4;
+const FIRST_READ_GAP_MS = 750;
 const MAX_STEPS = 8;
 
 const EXISTS_RE = /\b(?:account|user|e-?mail|address)\b[^.]{0,50}\b(?:already (?:exists?|registered|in use|taken|associated|been (?:registered|taken|used))|is taken)\b/i;
@@ -408,12 +411,20 @@ async function drive(d) {
     let snap;
     let cls;
     if (last === null) {
-      snap = await read();
-      cls = classifyAccountForm(snap, source === 'apply_form_no_file'
+      const classifyFirst = (/** @type {any} */ sn) => classifyAccountForm(sn, source === 'apply_form_no_file'
         ? { source, profile: false, formId: String(d.opts.formId ?? ''), path: formPath }
         : source === 'revealed_no_form'
           ? { source, profile: false, gated: d.opts.gate === true, formId: String(d.opts.formId ?? ''), path: formPath }
           : { source: source ?? 'login_wall', profile: source === null });
+      snap = await read();
+      cls = classifyFirst(snap);
+      // A sign-in page that is still rendering (the password field or a second control not yet shown) reads as unclear.
+      // Re-read a few times, read-only, before treating the form as unreadable; a stable unclear form still parks.
+      for (let i = 0; cls === 'unclear' && i < FIRST_READ_RETRIES; i += 1) {
+        await sleep(FIRST_READ_GAP_MS);
+        snap = await read();
+        cls = classifyFirst(snap);
+      }
     } else {
       const o = await observe(last);
       snap = o.snap;
