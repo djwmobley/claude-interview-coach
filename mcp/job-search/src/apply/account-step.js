@@ -107,7 +107,7 @@ async function clearPasswords(cap) {
  * @param {any} cap
  * @param {any} ctx
  * @param {{ source: 'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file', acct: { used: boolean }, skipHost?: (host: string) => boolean, gate?: boolean, formId?: string|null }} opts
- *   gate: for apply_form_no_file only, the caller's "apply" signal (form id, URL path or form action); false returns null untouched.
+ *   gate: apply_form_no_file: the caller's "apply" signal (form id, URL path or form action), false returns null untouched. revealed_no_form: true (apply signal and same host as before the click) lets an identifier form through; otherwise it stays unclear.
  * @returns {Promise<null | { outcome: 'continue' } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 export async function accountStep(cap, ctx, opts) {
@@ -321,7 +321,9 @@ async function drive(d) {
       snap = await read();
       cls = classifyAccountForm(snap, source === 'apply_form_no_file'
         ? { source, formId: String(d.opts.formId ?? ''), path: formPath }
-        : { source: source ?? 'login_wall' });
+        : source === 'revealed_no_form'
+          ? { source, gated: d.opts.gate === true, formId: String(d.opts.formId ?? ''), path: formPath }
+          : { source: source ?? 'login_wall' });
     } else {
       const o = await observe(last);
       snap = o.snap;

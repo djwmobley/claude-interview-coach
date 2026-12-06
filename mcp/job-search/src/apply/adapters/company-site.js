@@ -246,6 +246,37 @@ function urlKey(/** @type {unknown} */ u) {
   const raw = String(u ?? '');
   try { const x = new URL(raw); x.hash = ''; return x.href; } catch { return raw; }
 }
+/** Lowercased hostname of a URL, or '' when it does not parse. */
+function hostOf(/** @type {unknown} */ u) {
+  try { return new URL(String(u ?? '')).hostname.toLowerCase(); } catch { return ''; }
+}
+/** S4: the one ATS page host suffix whose sign-in redirect lands on a fixed identity host (UKG Pro Recruiting). Exact suffix and exact host, no substring. */
+export const SIGN_IN_IDENTITY_HOSTS = Object.freeze({ 'rec.pro.ukg.net': 'signin-us.ukg.net' });
+/** S1 host equality after the Sign in click, plus the S4 map. @param {unknown} beforeUrl @param {unknown} afterUrl */
+export function sameSiteAfterSignIn(beforeUrl, afterUrl) {
+  const b = hostOf(beforeUrl);
+  const a = hostOf(afterUrl);
+  if (!b || !a) return false;
+  if (a === b) return true;
+  return Object.entries(SIGN_IN_IDENTITY_HOSTS).some(([suffix, idHost]) => hostIs(b, suffix) && a === idHost);
+}
+/**
+ * S1: the one control that is a bare "Sign in" / "Log in" (whole label, case-insensitive), or null. Same-host links
+ * (site navigation) are set aside; any other control, or a second candidate, or a candidate on another host, gives null.
+ * A button has no href, so its host is '' and counts as the page's own.
+ * @param {Array<{ idx: number, role: string, name: string, host: string, labels?: string[] }>} controls @param {unknown} pageUrl
+ */
+export function soleSignInControl(controls, pageUrl) {
+  const ph = hostOf(pageUrl);
+  if (!ph || !Array.isArray(controls)) return null;
+  const isSignIn = (/** @type {any} */ c) => /^(?:sign in|log in)$/i.test(String(c?.name ?? '').trim());
+  const rest = controls.filter((c) => !(c.role === 'link' && c.host === ph && !isSignIn(c)));
+  if (rest.length !== 1) return null;
+  const c = rest[0];
+  if (!isSignIn(c) || (c.labels ?? []).some((l) => !/^(?:sign in|log in)$/i.test(String(l).trim()))) return null;
+  if (c.host !== '' && c.host !== ph && !sameSiteAfterSignIn(pageUrl, `https://${c.host}/`)) return null;
+  return c;
+}
 /** Control key: role|name|host, compared with exact ===. */
 function controlKey(/** @type {any} */ c) { return `${c.role}|${c.name}|${c.host}`; }
 /** Field key: tag|type|name|label, compared with exact ===. */
@@ -273,6 +304,22 @@ async function pageStepLoop(cap0, ctx, trail, st) {
   let revealed = false;
   /** (URL key, control key) pairs already clicked: the same control is never clicked twice on the same page. */
   const clicked = new Set();
+  /** Host of the page the last Apply click was made on ('' before any click); an identifier form revealed on another host is never accepted. */
+  let preClickHost = '';
+  /** S2: gate and ids for an identifier form revealed after an Apply click: apply signal, same host as before the click. @param {any} state */
+  const revealedIdentifierExtra = async (state) => {
+    try {
+      let host = '';
+      try { host = new URL(String(state.url)).hostname.toLowerCase(); } catch { host = ''; }
+      if (!preClickHost || host !== preClickHost) return { gate: false };
+      const gate = await applyGate(cap, state, { id: null });
+      const els = /** @type {any[]} */ (await cap.waitFor('form', { all: true, state: 'visible', timeoutMs: 1000, visibleOnly: true }));
+      const formId = (els || []).map((f) => String(f.id || '')).join(' ');
+      return { gate, formId };
+    } catch {
+      return { gate: false };
+    }
+  };
   /** PR C2: one scripted account attempt per run (a second entry parks account_loop). */
   const acct = { used: false };
   /** Run the account step at a park point: null = park as today, 'continue' = re-read the page, else the park. @param {'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file'} source @param {{ gate?: boolean, formId?: string|null }} [extra] */
@@ -331,7 +378,7 @@ async function pageStepLoop(cap0, ctx, trail, st) {
     // park. No further model call and no further click.
     if (revealed) {
       // The second account park point: revealed fields that are an account form (sign in, create, or a code).
-      const a = await tryAccount('revealed_no_form');
+      const a = await tryAccount('revealed_no_form', await revealedIdentifierExtra(state));
       if (a === 'continue') continue;
       if (a) return a;
       return park(ctx, 'unrecognized_page', 'The Apply control revealed fields in place, but they are not an application form this flow can fill; apply by hand.', { assisted_reason: 'revealed_no_form', pick_reason: picked.reason, ...trailExtra });
@@ -370,6 +417,43 @@ async function pageStepLoop(cap0, ctx, trail, st) {
       if (a === 'continue') continue;
       if (a) return a;
     }
+    if (cls.class === 'other' && !acct.used && typeof ctx.credentialsFor === 'function') {
+      // S1: a page that is only a sign-in entry point. One re-classify after the page settles, then one narrow route.
+      st.stage = 'settle';
+      if (typeof cap.settle === 'function') await cap.settle(5000);
+      let again = null;
+      try {
+        const st2 = /** @type {any} */ (await cap.pageState());
+        const l2 = await cap.listControls();
+        const c2 = validatePageClass(await ctx.classifyPage(pageInput(st2, landedHost, l2.controls, ctx)), l2.controls);
+        again = { state: st2, listed: l2, cls: c2 };
+      } catch (err) {
+        if (cap.signal && cap.signal.aborted) throw err;
+      }
+      if (again && again.cls.class === 'other') {
+        const sole = soleSignInControl(again.listed.controls, again.state.url);
+        if (sole && !refuseControl([sole.name, ...(sole.labels ?? [])])) {
+          st.stage = 'outcome';
+          const b2 = /** @type {any} */ (await cap.pageState());
+          const key2 = `${urlKey(b2.url)}\n${controlKey(sole)}`;
+          if (!clicked.has(key2)) {
+            clicked.add(key2);
+            st.stage = 'click';
+            const r2 = await cap.clickSingle(`[data-jobsearch-ctl="${again.listed.nonce}:${sole.idx}"]`, { fileChooserMs: FILE_CHOOSER_MS });
+            if (r2.clicked) {
+              clicks += 1;
+              if (typeof cap.settle === 'function') await cap.settle(5000);
+              const after2 = /** @type {any} */ (await cap.pageState());
+              if (sameSiteAfterSignIn(b2.url, after2.url)) {
+                const a = await tryAccount('login_wall');
+                if (a === 'continue') continue;
+                if (a) return a;
+              }
+            }
+          }
+        }
+      }
+    }
     if (cls.class !== 'job_page_with_apply') {
       return park(ctx, 'unrecognized_page', `The page was classified ${cls.class}: ${cls.reason || 'no reason given'}. Nothing is filled; apply by hand.`, { assisted_reason: cls.class, ...modelNote });
     }
@@ -389,6 +473,7 @@ async function pageStepLoop(cap0, ctx, trail, st) {
       return park(ctx, 'unrecognized_page', 'The same control was already clicked on this page and nothing came of it; apply by hand.', { assisted_reason: 'repeat_click', ...modelNote });
     }
     clicked.add(clickKey);
+    try { preClickHost = new URL(String(before.url)).hostname.toLowerCase(); } catch { preClickHost = ''; }
     st.stage = 'click';
     const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${control.idx}"]`, { fileChooserMs: FILE_CHOOSER_MS });
     if (!r.clicked) return park(ctx, 'unrecognized_page', 'The Apply control could not be clicked; apply by hand.', { assisted_reason: 'no_form', ...modelNote });

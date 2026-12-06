@@ -48,7 +48,7 @@ export function isCodeField(f) {
 
 /**
  * @param {unknown} snap the cap.accountFormState() result
- * @param {{ source?: 'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file', formId?: string, path?: string }} [opts] the park point that called; formId and path (the picked form's id and the page URL path) also feed the not-identifier check
+ * @param {{ source?: 'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file', formId?: string, path?: string, gated?: boolean }} [opts] the park point that called; formId and path (the picked form's id and the page URL path) also feed the not-identifier check
  * @returns {AccountFormClass}
  */
 export function classifyAccountForm(snap, opts = {}) {
@@ -79,7 +79,7 @@ export function classifyAccountForm(snap, opts = {}) {
 
     if (emails === 1 && passwords === 1 && newPasswords === 0) return 'sign_in';
 
-    if (emails === 1 && passwords === 0 && fields.length === 1 && IDENTIFIER_SOURCES.has(String(opts.source))) {
+    if (emails === 1 && passwords === 0 && fields.length === 1 && (IDENTIFIER_SOURCES.has(String(opts.source)) || (opts.source === 'revealed_no_form' && opts.gated === true))) {
       if (s.hasFileInput) return 'unclear';
       if (controls.filter((t) => NEXT_RE.test(t.trim())).length !== 1) return 'unclear';
       if (NOT_IDENTIFIER_RE.test(String(f.action ?? '')) || NOT_IDENTIFIER_RE.test(String(opts.formId ?? '')) || NOT_IDENTIFIER_RE.test(String(opts.path ?? '')) ||fields.some((x) => NOT_IDENTIFIER_RE.test(fieldText(x)))) return 'unclear';
