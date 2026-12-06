@@ -282,6 +282,43 @@ describe('accountStep: sign in and the toggle', () => {
     const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
     assert.equal(reason(await run(s, c)), 'account_toggle_missing');
   });
+  test('sign-in panel with a password-recovery link that also says "Create": only the Sign up control is the toggle', async () => {
+    const s = site({
+      login: { snap: SIGN_IN(), links: ['Create or reset your password', 'Sign up', 'Forgot password?'], on: { 'sign up': 'create' } },
+      create: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() },
+    }, 'login');
+    const c = makeCtx({});
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.ok(s.clicks.includes('sign up'));
+    assert.equal(s.clicks.includes('create or reset your password'), false);
+  });
+  test('create panel with a "Sign in" toggle and a "Trouble signing in" recovery link: the toggle is clicked', async () => {
+    const s = site({
+      create: { snap: CREATE(), links: ['Trouble logging in?', 'Log in'], on: { 'log in': 'login' } },
+      login: { snap: SIGN_IN(), on: { 'sign in': 'app' } }, app: { snap: APP() },
+    }, 'create');
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.ok(s.clicks.includes('log in'));
+  });
+  test('a sole recovery-looking "Create or reset your password" link is still clicked as the toggle', async () => {
+    const s = site({
+      login: { snap: SIGN_IN(), links: ['Create or reset your password'], on: { 'create or reset your password': 'create' } },
+      create: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() },
+    }, 'login');
+    const c = makeCtx({});
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.ok(s.clicks.includes('create or reset your password'));
+  });
+  test('a sole "Create a password" control is clicked as the toggle', async () => {
+    const s = site({
+      login: { snap: SIGN_IN(), links: ['Create a password'], on: { 'create a password': 'create' } },
+      create: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() },
+    }, 'login');
+    const c = makeCtx({});
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.ok(s.clicks.includes('create a password'));
+  });
   test('sign-in panel with NO saved credential: toggles to create, saves first, then creates', async () => {
     const order = /** @type {string[]} */ ([]);
     const s = site({
