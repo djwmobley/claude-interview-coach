@@ -95,6 +95,7 @@ function makeCtx(overrides = {}) {
 
 /** A stepInfo/gate probe result shape (mirrors ApplyCapability.waitFor's ElementInfo). */
 const EL = { tagName: 'div', text: '' };
+const V3_TEXT = '<script src="https://www.google.com/recaptcha/api.js?render=6LcKEY"></script><script>grecaptcha.execute("6LcKEY", {action: "submit"});</script>';
 
 describe('workday adapter', () => {
   test('existing credential: signs in and stops at the wizard -> ok (no field filled, nothing uploaded, nothing submitted)', async () => {
@@ -244,6 +245,13 @@ describe('workday adapter', () => {
     assert.equal(result.outcome, 'needs_human');
     assert.equal(result.pendingQuestion.kind, 'captcha');
     assert.equal(ctx._credCalls.some((c) => c[0] === 'write'), false, 'never generates/writes a password before even knowing there is no captcha wall');
+  });
+
+  test('a reCAPTCHA v3 script alone at the auth gate does not park for captcha', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.authGate]: { tagName: 'div', text: V3_TEXT } } });
+    const ctx = makeCtx({ credential: null });
+    const result = await workday.prepare(cap, ctx);
+    assert.notEqual(result.pendingQuestion?.kind, 'captcha');
   });
 
   describe('entering the apply flow from the job-description page', () => {

@@ -66,6 +66,7 @@ function makeCtx(overrides = {}) {
 }
 
 const EL = { tagName: 'div', text: '' };
+const V3_TEXT = '<script src="https://www.google.com/recaptcha/api.js?render=6LcKEY"></script><script>grecaptcha.execute("6LcKEY", {action: "submit"});</script>';
 
 describe('icims adapter', () => {
   test('happy path: fills profile, uploads, no custom fields, hands Submit to ctx.submit -> submitted', async () => {
@@ -108,6 +109,12 @@ describe('icims adapter', () => {
     assert.equal(result.pendingQuestion.kind, 'captcha');
     assert.ok(result.pendingQuestion.screenshot);
     assert.equal(cap.calls.some((c) => c[0] === 'click' && c[1] === SELECTORS.submit), false);
+  });
+
+  test('a reCAPTCHA v3 script alone at the initial gate does not park for captcha', async () => {
+    const cap = makeFakeCap({ waitFor: { [SELECTORS.pageProbe]: { tagName: 'div', text: V3_TEXT } } });
+    const result = await icims.run(cap, makeCtx());
+    assert.notEqual(result.pendingQuestion?.kind, 'captcha');
   });
 
   test('an hCaptcha frame at the initial gate -> needs_human (captcha)', async () => {
