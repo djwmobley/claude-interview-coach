@@ -244,6 +244,16 @@ describe('accountStep: profile form', () => {
       assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1, label);
     }
   });
+  test('talent-pool and notification opt-ins that also say agree are left unticked', async () => {
+    const labels = ['I accept the terms and would like to be notified of similar roles', 'I agree to be added to the talent community per the privacy policy',
+      'I agree to the privacy policy and to be considered for future openings'];
+    for (const label of labels) {
+      const box = fld({ type: 'checkbox', name: 'm', id: 'm1', label, required: false });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      await run(s, makeCtx());
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0, label);
+    }
+  });
   test('defect 2: Submit, Save, Finish and Done are not profile submit controls', async () => {
     for (const name of ['Submit', 'Save', 'Finish', 'Done']) {
       const s = site({ prof: { snap: PROFILE({ controls: [{ text: name }] }), boxes: [{ tagName: 'input' }], on: { [name.toLowerCase()]: 'app' } }, app: { snap: APP() } }, 'prof');

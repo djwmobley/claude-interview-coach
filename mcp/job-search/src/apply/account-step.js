@@ -65,7 +65,7 @@ const checkboxTextOf = (f) => fieldTextOf(f).normalize('NFKC').replace(/\s+/g, '
 // in the same clause (no . ; : ! ? , or bracket between them, at most 80 characters apart). MARKETING_BOX_RE wins over it.
 // Both run on checkboxTextOf (NFKC, whitespace collapsed, lowercased). Anything else parks as account_profile_incomplete.
 const CONSENT_BOX_RE = /\b(?:agree|accept|acknowledge|have read|read and understood)\b[^.;:!?,()[\]]{0,80}?\b(?:terms(?: of (?:use|service))?|terms and conditions|privacy|policy)\b/i;
-const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news|\bsend\b|\bshare\b|\bsharing\b|posted|\bmatch|keep me|stay in touch|hear from|\bjobs? (?:alerts?|matches)\b/i;
+const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news|\bsend\b|\bshare\b|\bsharing\b|posted|\bmatch|keep me|stay in touch|hear from|notif|\btalent\b|\bsimilar\b|\bfuture\b|considered for|added to|\bjobs? (?:alerts?|matches)\b/i;
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
