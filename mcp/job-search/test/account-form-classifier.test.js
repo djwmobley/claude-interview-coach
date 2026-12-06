@@ -6,7 +6,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { classifyAccountForm } from '../src/apply/account-form.js';
+import { classifyAccountForm, THIRD_PARTY_RE } from '../src/apply/account-form.js';
 import { makeApplyCapability } from '../src/apply/apply-capability.js';
 
 const email = (/** @type {any} */ o = {}) => ({ type: 'email', autocomplete: 'email', name: 'email', id: 'email', label: 'Email address', placeholder: '', maxlength: null, inputmode: '', ...o });
@@ -167,12 +167,14 @@ function fakePage(/** @type {any} */ state) {
 }
 
 describe('cap.accountFormState', () => {
-  test('returns the in-page snapshot with the url, via one page.$eval on html', async () => {
+  test('returns the in-page snapshot, via the native read plus the shared account-mode controls read, both on html', async () => {
     const page = fakePage({ formCount: 1, forms: [form()], hasFileInput: false });
     const cap = makeApplyCapability(/** @type {any} */ (page), { signal: new AbortController().signal, applicationId: 1, outputRoot: '/tmp' });
     const out = await cap.accountFormState();
-    assert.equal(page.calls.length, 1);
+    assert.equal(page.calls.length, 2);
     assert.equal(page.calls[0].sel, 'html');
+    assert.equal(page.calls[1].sel, 'html');
+    assert.match(page.calls[1].fnSource, /data-jobsearch-ctl/, 'the second read is LIST_CONTROLS_FN, not a second selector list');
     assert.equal(out.formCount, 1);
     assert.equal(classifyAccountForm(out, { source: 'login_wall' }), 'identifier');
   });
@@ -309,6 +311,10 @@ describe('classifyAccountForm: UKG/Auth0 sign-in page (captured snapshot)', () =
   test('a Continue with Google, Sign up or recovery control inside the form does not change the class', () => {
     const f = { ...real.snap.forms[0], controls: [...real.snap.forms[0].controls, { text: 'Continue with Google' }, { text: 'Sign up' }, { text: 'Create or reset your password' }] };
     assert.equal(classifyAccountForm(snap([f]), { source: 'login_wall' }), 'sign_in');
+  });
+  test('THIRD_PARTY_RE is verb-agnostic and never matches a plain control', () => {
+    for (const t of ['Create account with Google', 'Create account using Microsoft', 'Next with SSO', 'Join with LinkedIn', 'Get started with Okta', 'Sign in with your Apple account', 'Google']) assert.equal(THIRD_PARTY_RE.test(t), true, t);
+    for (const t of ['Create account', 'Next', 'Submit with a resume', 'Continue']) assert.equal(THIRD_PARTY_RE.test(t), false, t);
   });
   test('the same page before its password field renders is unclear, never sign_in (passes only once the field is shown)', () => {
     const f = { ...real.snap.forms[0], passwordCount: 0 };

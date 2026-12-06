@@ -571,3 +571,44 @@ describe('page step: CV chooser', () => {
     assert.deepEqual(site.clicks, ['Apply with CV']);
   });
 });
+
+describe('listControls account mode: custom checkbox scope', () => {
+  test('a cookie toggle outside the form holding the name field is ignored; the one inside is listed', async () => {
+    const { LIST_CONTROLS_FN } = await import('../src/apply/apply-capability.js');
+    const mk = (/** @type {any} */ o) => {
+      const attrs = new Map(Object.entries(o.attrs ?? {}));
+      /** @type {any} */
+      const el = {
+        nodeType: 1, localName: 'div', tagName: 'DIV', parentNode: null, innerText: o.text ?? '', textContent: o.text ?? '', href: '', name: '', id: '', placeholder: '',
+        getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, top: 0 }),
+        closest: () => null, scrollIntoView() {}, contains(/** @type {any} */ n) { return n === el; }, matches: () => false, getRootNode: () => ({}),
+        getAttribute: (/** @type {string} */ k) => attrs.get(k) ?? null,
+        setAttribute: (/** @type {string} */ k, /** @type {string} */ v) => attrs.set(k, v),
+        removeAttribute: (/** @type {string} */ k) => attrs.delete(k),
+        ...o.props,
+      };
+      return el;
+    };
+    const form = mk({ props: { localName: 'form', tagName: 'FORM', matches: (/** @type {string} */ s) => s.includes('form') } });
+    const nameIn = mk({ props: { localName: 'input', tagName: 'INPUT', type: 'text', name: 'firstName', parentNode: form } });
+    const inBox = mk({ text: 'I agree to the terms', attrs: { role: 'checkbox', 'aria-checked': 'false' }, props: { parentNode: form } });
+    const bannerBox = mk({ text: 'Accept all cookies (see Privacy Policy)', attrs: { role: 'checkbox', 'aria-checked': 'false' } });
+    let last = /** @type {any} */ (null);
+    for (const e of [inBox, bannerBox]) e.scrollIntoView = () => { last = e; };
+    const g = /** @type {any} */ (globalThis);
+    const saved = { document: g.document, getComputedStyle: g.getComputedStyle };
+    g.getComputedStyle = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
+    g.document = {
+      querySelectorAll: (/** @type {string} */ s) => (s.includes('role="checkbox"') ? [inBox, bannerBox] : s === 'input' ? [nameIn] : []),
+      getElementById: () => null,
+      elementFromPoint: () => last,
+    };
+    try {
+      const out = LIST_CONTROLS_FN(/** @type {any} */ (null), { nonce: 'n', max: 80, account: true });
+      assert.deepEqual(out.map((/** @type {any} */ c) => c.name), ['I agree to the terms']);
+    } finally {
+      g.document = saved.document;
+      g.getComputedStyle = saved.getComputedStyle;
+    }
+  });
+});

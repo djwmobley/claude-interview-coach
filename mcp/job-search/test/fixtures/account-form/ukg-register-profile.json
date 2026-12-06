@@ -1,0 +1,26 @@
+{
+  "note": "UKG tenant /AuthCode/Register ('Almost there!') page. The plain snapshot is the stored park evidence of one real run (fields, formCount 1, controls empty). The listed controls are the account-mode LIST_CONTROLS_FN read shaped from the page screenshot: a custom consent checkbox and a greyed Create account web-component button. The live DOM probe could not be taken (sign-in session gone), so the shapes of the two custom controls are reconstructed, not captured. No values, no secrets.",
+  "plain": {
+    "formCount": 1,
+    "forms": [
+      {
+        "action": "",
+        "text": "Almost there! Please provide your name to set up your account First name * Last name * Phone number By checking this box, I have read and agree to the Consent and Privacy Policy* Create account",
+        "headings": ["Almost there!"],
+        "controls": [],
+        "fields": [
+          { "type": "text", "autocomplete": "", "name": "firstName", "id": "firstName", "label": "First name *", "placeholder": "", "maxlength": null, "inputmode": "", "required": true },
+          { "type": "text", "autocomplete": "", "name": "lastName", "id": "lastName", "label": "Last name *", "placeholder": "", "maxlength": null, "inputmode": "", "required": true },
+          { "type": "tel", "autocomplete": "", "name": "phoneNumber", "id": "phoneNumber", "label": "Phone number", "placeholder": "", "maxlength": null, "inputmode": "", "required": false }
+        ],
+        "passwordCount": 0,
+        "newPasswordCount": 0
+      }
+    ],
+    "hasFileInput": false
+  },
+  "listed": [
+    { "idx": 0, "role": "checkbox", "name": "By checking this box, I have read and agree to the Consent and Privacy Policy*", "host": "", "labels": ["By checking this box, I have read and agree to the Consent and Privacy Policy*"], "checked": false, "required": true, "disabled": false },
+    { "idx": 1, "role": "button", "name": "Create account", "host": "", "labels": ["Create account"], "disabled": true }
+  ]
+}
