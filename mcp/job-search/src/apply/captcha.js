@@ -46,26 +46,70 @@ export function classifyCaptchaHost(url) {
 
 /**
  * @param {import('./apply-capability.js').ApplyCapability} cap
- * @param {{ settleMs?: number, selector?: string, sleep?: (ms: number) => Promise<void> }} [opts]
+ * @param {{ settleMs?: number, solveWaitMs?: number, selector?: string, sleep?: (ms: number) => Promise<void> }} [opts]
  * @returns {Promise<{ kind: 'recaptcha'|'hcaptcha'|'turnstile'|'unknown', via: 'frame'|'selector' } | null>}
  */
 export async function detectCaptcha(cap, opts = {}) {
+  const sleep = opts.sleep ?? ((/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)));
   const settleMs = opts.settleMs ?? 0;
-  if (settleMs > 0) {
-    const sleep = opts.sleep ?? ((/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)));
-    await sleep(settleMs);
+  if (settleMs > 0) await sleep(settleMs);
+  const first = await probe(cap, opts);
+  if (!first.hit) return null;
+  // A widget that is already solved, or that solves itself (managed or invisible) within a bounded wait, needs no human.
+  const waitMs = opts.solveWaitMs ?? SOLVE_WAIT_MS;
+  let waited = 0;
+  let cur = first;
+  while (!cur.solved && waited < waitMs) {
+    await sleep(SOLVE_POLL_MS);
+    waited += SOLVE_POLL_MS;
+    cur = await probe(cap, opts);
+    if (!cur.hit) return null;
   }
+  return cur.solved ? null : cur.hit;
+}
+
+/** A solved widget reads "Success!" inside its frame. */
+const SUCCESS_TEXT_RE = /^\W*(?:success|verified|you are verified)\W*$/i;
+/** The response-token inputs every supported widget fills when solved. */
+const TOKEN_SELECTOR = '[name="cf-turnstile-response"], [name="g-recaptcha-response"], [name="h-captcha-response"], textarea[id^="g-recaptcha-response"]';
+export const SOLVE_WAIT_MS = 15000;
+const SOLVE_POLL_MS = 1000;
+
+/**
+ * One look at the page: the first captcha hit (frame, else selector) and whether the widget is solved: a
+ * non-empty response token, or every captcha frame reading Success.
+ * @param {import('./apply-capability.js').ApplyCapability} cap
+ * @param {{ selector?: string }} opts
+ * @returns {Promise<{ hit: { kind: 'recaptcha'|'hcaptcha'|'turnstile'|'unknown', via: 'frame'|'selector' } | null, solved: boolean }>}
+ */
+async function probe(cap, opts) {
+  /** @type {any} */
+  let hit = null;
+  /** @type {Array<{ url: string, text: string }>} */
+  const capFrames = [];
   if (typeof cap.pageState === 'function') {
     const state = await cap.pageState();
     const frames = Array.isArray(state?.frames) ? state.frames : [];
     for (const f of frames) {
       const kind = classifyCaptchaHost(f?.url);
-      if (kind) return { kind, via: 'frame' };
+      if (kind) {
+        capFrames.push(f);
+        if (!hit) hit = { kind, via: 'frame' };
+      }
     }
   }
-  const hit = await cap.waitFor(opts.selector ?? CAPTCHA_SELECTOR, { optional: true, timeoutMs: 2000 });
-  if (hit) return { kind: 'unknown', via: 'selector' };
-  return null;
+  if (!hit) {
+    const sel = await cap.waitFor(opts.selector ?? CAPTCHA_SELECTOR, { optional: true, timeoutMs: 2000 });
+    if (sel) hit = { kind: 'unknown', via: 'selector' };
+  }
+  if (!hit) return { hit: null, solved: false };
+  let token = false;
+  try {
+    const els = await cap.waitFor(TOKEN_SELECTOR, { all: true, optional: true, state: 'attached', timeoutMs: 300 });
+    token = Array.isArray(els) && els.some((e) => typeof e?.value === 'string' && e.value.trim() !== '');
+  } catch { token = false; }
+  const framesOk = capFrames.length > 0 && capFrames.every((f) => SUCCESS_TEXT_RE.test(String(f?.text ?? '').trim()));
+  return { hit, solved: token || framesOk };
 }
 
 /**

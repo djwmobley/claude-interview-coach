@@ -98,7 +98,7 @@ async function uploadDocumentsIfPresent(cap, ctx, uploaded, ledger) {
  * @param {any} probeResult a prior waitFor() result whose `.text` may carry inline script markup
  */
 async function checkCaptcha(cap, ctx, probeResult) {
-  const captchaHit = await detectCaptcha(cap, { selector: SELECTORS.captcha });
+  const captchaHit = await detectCaptcha(cap, { selector: SELECTORS.captcha, sleep: ctx.sleep });
   if (captchaHit || (probeResult && typeof probeResult.text === 'string' && detectRecaptchaV3Script(probeResult.text))) {
     return captchaPark(cap, ctx);
   }

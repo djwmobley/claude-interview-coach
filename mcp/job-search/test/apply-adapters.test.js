@@ -46,6 +46,7 @@ function makeCtx(overrides = {}) {
   /** @type {any[]} */
   const submits = [];
   return {
+    sleep: async () => {},
     applicationId: 1,
     applyUrl: 'https://boards.greenhouse.io/acme/jobs/12345',
     profile: { fullName: 'Jordan Reyes', email: 'jordan@example.com', phone: '555-0100' },

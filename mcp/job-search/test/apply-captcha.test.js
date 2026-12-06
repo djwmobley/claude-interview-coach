@@ -44,11 +44,11 @@ describe('Turnstile detection (PR C2, B10: detection only)', () => {
   });
   test('a Turnstile frame is detected through the frame check', async () => {
     const cap = fakeCap({ frames: () => [{ url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/x', text: '' }] });
-    assert.deepEqual(await detectCaptcha(/** @type {any} */ (cap)), { kind: 'turnstile', via: 'frame' });
+    assert.deepEqual(await detectCaptcha(/** @type {any} */ (cap), { settleMs: 0, solveWaitMs: 0 }), { kind: 'turnstile', via: 'frame' });
   });
   test('a .cf-turnstile element is detected through the selector probe', async () => {
     const cap = fakeCap({ waitFor: (/** @type {string} */ sel) => (sel.includes('.cf-turnstile') ? { tagName: 'div' } : null) });
-    assert.deepEqual(await detectCaptcha(/** @type {any} */ (cap)), { kind: 'unknown', via: 'selector' });
+    assert.deepEqual(await detectCaptcha(/** @type {any} */ (cap), { settleMs: 0, solveWaitMs: 0 }), { kind: 'unknown', via: 'selector' });
   });
   test('there is no wait helper: waitForCaptchaCleared is not exported', async () => {
     const mod = await import('../src/apply/captcha.js');
@@ -65,7 +65,7 @@ function fakeCap(o = {}) {
     calls,
     async waitFor(/** @type {string} */ sel, /** @type {any} */ opts) {
       calls.push(['waitFor', sel, opts]);
-      return o.waitFor ? o.waitFor(sel) : null;
+      return o.waitFor ? o.waitFor(sel, opts) : null;
     },
   };
   if (!o.noPageState) {
@@ -77,35 +77,76 @@ function fakeCap(o = {}) {
 describe('detectCaptcha', () => {
   test('an hCaptcha frame is detected', async () => {
     const cap = fakeCap({ frames: () => [{ url: 'https://newassets.hcaptcha.com/captcha/v1/a/hcaptcha.html', text: '' }] });
-    assert.deepEqual(await detectCaptcha(cap, { settleMs: 0 }), { kind: 'hcaptcha', via: 'frame' });
+    assert.deepEqual(await detectCaptcha(cap, { settleMs: 0, solveWaitMs: 0 }), { kind: 'hcaptcha', via: 'frame' });
   });
 
   test('a reCAPTCHA frame is detected', async () => {
     const cap = fakeCap({ frames: () => [{ url: 'https://www.google.com/recaptcha/api2/bframe', text: '' }] });
-    assert.deepEqual(await detectCaptcha(cap, { settleMs: 0 }), { kind: 'recaptcha', via: 'frame' });
+    assert.deepEqual(await detectCaptcha(cap, { settleMs: 0, solveWaitMs: 0 }), { kind: 'recaptcha', via: 'frame' });
   });
 
   test('a lookalike frame is not a captcha', async () => {
     const cap = fakeCap({ frames: () => [{ url: 'https://evilhcaptcha.com/x', text: '' }, { url: 'about:blank', text: '' }] });
-    assert.equal(await detectCaptcha(cap, { settleMs: 0 }), null);
+    assert.equal(await detectCaptcha(cap, { settleMs: 0, solveWaitMs: 0 }), null);
   });
 
   test('the .g-recaptcha and .h-captcha selectors are probed', async () => {
     const cap = fakeCap({ waitFor: (/** @type {string} */ sel) => (sel.includes('.h-captcha') && sel.includes('.g-recaptcha') ? { tagName: 'div', text: '' } : null) });
-    const hit = await detectCaptcha(cap, { settleMs: 0 });
+    const hit = await detectCaptcha(cap, { settleMs: 0, solveWaitMs: 0 });
     assert.equal(hit?.via, 'selector');
   });
 
   test('a capability without pageState does not throw', async () => {
-    assert.equal(await detectCaptcha(fakeCap({ noPageState: true }), { settleMs: 0 }), null);
+    assert.equal(await detectCaptcha(fakeCap({ noPageState: true }), { settleMs: 0, solveWaitMs: 0 }), null);
   });
 
   test('waits settleMs (via the injected sleep) BEFORE reading frames, so a late frame is caught', async () => {
     let settled = false;
     const cap = fakeCap({ frames: () => (settled ? [{ url: 'https://hcaptcha.com/x', text: '' }] : []) });
     const sleeps = [];
-    const hit = await detectCaptcha(cap, { settleMs: 1500, sleep: async (/** @type {number} */ ms) => { sleeps.push(ms); settled = true; } });
+    const hit = await detectCaptcha(cap, { settleMs: 1500, solveWaitMs: 0, sleep: async (/** @type {number} */ ms) => { sleeps.push(ms); settled = true; } });
     assert.deepEqual(sleeps, [1500]);
     assert.equal(hit?.kind, 'hcaptcha');
+  });
+});
+
+describe('solved widgets do not park', () => {
+  const tsUrl = 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/x';
+
+  test('a Turnstile frame reading Success! is not a captcha', async () => {
+    const cap = fakeCap({ frames: () => [{ url: tsUrl, text: 'Success!' }] });
+    assert.equal(await detectCaptcha(cap, { solveWaitMs: 0 }), null);
+  });
+
+  test('a non-empty response token is not a captcha (any provider)', async () => {
+    const cap = fakeCap({
+      frames: () => [{ url: 'https://newassets.hcaptcha.com/captcha/v1/a/hcaptcha.html', text: '' }],
+      waitFor: (/** @type {string} */ _sel, /** @type {any} */ o) => (o?.all ? [{ name: 'h-captcha-response', value: 'P0_abc' }] : null),
+    });
+    assert.equal(await detectCaptcha(cap, { solveWaitMs: 0 }), null);
+  });
+
+  test('an unsolved widget with an empty token still parks', async () => {
+    const cap = fakeCap({
+      frames: () => [{ url: tsUrl, text: 'Verify you are human' }],
+      waitFor: (/** @type {string} */ _sel, /** @type {any} */ o) => (o?.all ? [{ name: 'cf-turnstile-response', value: '' }] : null),
+    });
+    assert.deepEqual(await detectCaptcha(cap, { solveWaitMs: 0 }), { kind: 'turnstile', via: 'frame' });
+  });
+
+  test('a widget that reaches success within the bounded wait does not park', async () => {
+    let polls = 0;
+    const cap = fakeCap({ frames: () => [{ url: tsUrl, text: polls >= 3 ? 'Success!' : 'Verifying...' }] });
+    assert.equal(await detectCaptcha(cap, { sleep: async () => { polls += 1; } }), null);
+    assert.ok(polls >= 3);
+  });
+
+  test('a widget that never solves parks after the bounded wait, not before', async () => {
+    const cap = fakeCap({ frames: () => [{ url: tsUrl, text: 'Verifying...' }] });
+    /** @type {number[]} */
+    const sleeps = [];
+    const hit = await detectCaptcha(cap, { sleep: async (/** @type {number} */ ms) => { sleeps.push(ms); } });
+    assert.equal(hit?.kind, 'turnstile');
+    assert.equal(sleeps.reduce((a, b) => a + b, 0), 15000);
   });
 });

@@ -48,7 +48,7 @@ export const lever = {
       return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Could not find the Lever application form on this page.', page_url: ctx.applyUrl } };
     }
 
-    if (await detectCaptcha(cap, { selector: SELECTORS.captcha })) return captchaPark(cap, ctx);
+    if (await detectCaptcha(cap, { selector: SELECTORS.captcha, sleep: ctx.sleep })) return captchaPark(cap, ctx);
     if (typeof formInfo.text === 'string' && detectRecaptchaV3Script(formInfo.text)) {
       return captchaPark(cap, ctx, 'A reCAPTCHA v3 script is present on this page; this is never solved automatically.');
     }
