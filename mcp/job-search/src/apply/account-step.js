@@ -66,6 +66,15 @@ const checkboxTextOf = (f) => fieldTextOf(f).normalize('NFKC').replace(/\s+/g, '
 // Both run on checkboxTextOf (NFKC, whitespace collapsed, lowercased). Anything else parks as account_profile_incomplete.
 const CONSENT_BOX_RE = /\b(?:agree|accept|acknowledge|have read|read and understood)\b[^.;:!?,()[\]]{0,80}?\b(?:terms(?: of (?:use|service))?|terms and conditions|privacy|policy)\b/i;
 const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news|\bsend\b|\bshare\b|\bsharing\b|posted|\bmatch|keep me|stay in touch|hear from|notif|\btalent\b|\bsimilar\b|\bfuture\b|considered for|added to|\bjobs? (?:alerts?|matches)\b/i;
+// Bundled box: after the consent match, a further commitment clause ("and to join", "and would like", "and allow", "and be
+// bound"...) in the rest of the label parks the box. "terms and conditions", "terms of use and privacy policy" and
+// "of <organization>" are not commitments. Applied only to the text after the CONSENT_BOX_RE match.
+const BUNDLED_COMMITMENT_RE = /\b(?:and|&)\s+(?:to\s+(?!(?:the|our|its|my|this|these|terms|privacy|policy|conditions)\b)[a-z]|would\b|wish\b|want\b|allow\b|let\b|agree\b|consent\b|be\s+[a-z])/i;
+/** True when a label that matches CONSENT_BOX_RE stays pure consent (no second commitment after the match). @param {string} t */
+const isPureConsent = (t) => {
+  const m = CONSENT_BOX_RE.exec(t);
+  return m !== null && !BUNDLED_COMMITMENT_RE.test(t.slice(m.index + m[0].length));
+};
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
@@ -327,7 +336,7 @@ async function drive(d) {
       for (const f of cbs) {
         const t = checkboxTextOf(f);
         if (MARKETING_BOX_RE.test(t)) continue;
-        if (!CONSENT_BOX_RE.test(t) || !(f.id || f.name)) return incomplete('a checkbox is not identified as consent or marketing');
+        if (!isPureConsent(t) || !(f.id || f.name)) return incomplete('a checkbox is not identified as consent or marketing');
         toTick.push(f);
       }
     }
