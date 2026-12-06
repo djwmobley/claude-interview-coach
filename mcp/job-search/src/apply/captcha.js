@@ -72,6 +72,32 @@ export async function detectCaptcha(cap, opts = {}) {
 const SUCCESS_TEXT_RE = /^\W*(?:success|verified|you are verified)\W*$/i;
 /** The response-token inputs every supported widget fills when solved. */
 const TOKEN_SELECTOR = '[name="cf-turnstile-response"], [name="g-recaptcha-response"], [name="h-captcha-response"], textarea[id^="g-recaptcha-response"]';
+/** The corner badge an invisible or score-based reCAPTCHA leaves; it never asks a person anything. */
+const BADGE_SELECTOR = '.grecaptcha-badge';
+/** Widgets that are interactive whenever present (a Turnstile widget, an hCaptcha box). */
+const ALWAYS_INTERACTIVE_SELECTOR = '.h-captcha, iframe[title*="hcaptcha" i], .cf-turnstile';
+const MIN_VISIBLE_PX = 30;
+
+/** An anchor frame URL marked size=invisible. @param {unknown} url */
+function urlSaysInvisible(url) {
+  try {
+    return new URL(String(url).startsWith('//') ? `https:${url}` : String(url)).searchParams.get('size') === 'invisible';
+  } catch { return false; }
+}
+/**
+ * Frame geometry is optional (pageState may not report it): only an explicit hidden flag or a trivial size counts.
+ * @param {any} f
+ */
+function geometryHidden(f) {
+  if (f?.visible === false) return true;
+  const w = typeof f?.width === 'number' ? f.width : NaN;
+  const h = typeof f?.height === 'number' ? f.height : NaN;
+  return w < MIN_VISIBLE_PX || h < MIN_VISIBLE_PX;
+}
+/** @param {any} f */
+function geometryVisible(f) {
+  return f?.visible === true || (typeof f?.width === 'number' && typeof f?.height === 'number' && !geometryHidden(f));
+}
 export const SOLVE_WAIT_MS = 15000;
 const SOLVE_POLL_MS = 1000;
 
@@ -87,20 +113,33 @@ async function probe(cap, opts) {
   let hit = null;
   /** @type {Array<{ url: string, text: string }>} */
   const capFrames = [];
+  let invisibleSeen = false;
   if (typeof cap.pageState === 'function') {
     const state = await cap.pageState();
     const frames = Array.isArray(state?.frames) ? state.frames : [];
+    // An invisible reCAPTCHA anchor means its bframe (preloaded offscreen) is not a visible challenge either,
+    // unless the frame reports a real on-screen size.
+    const anchorInvisible = frames.some((f) => classifyCaptchaHost(f?.url) === 'recaptcha' && urlSaysInvisible(f?.url));
     for (const f of frames) {
       const kind = classifyCaptchaHost(f?.url);
-      if (kind) {
-        capFrames.push(f);
-        if (!hit) hit = { kind, via: 'frame' };
+      if (!kind) continue;
+      if (kind === 'recaptcha' && (urlSaysInvisible(f?.url) || geometryHidden(f) || (anchorInvisible && !geometryVisible(f)))) {
+        invisibleSeen = true;
+        continue;
       }
+      if (geometryHidden(f)) { invisibleSeen = true; continue; }
+      capFrames.push(f);
+      if (!hit) hit = { kind, via: 'frame' };
     }
   }
   if (!hit) {
     const sel = await cap.waitFor(opts.selector ?? CAPTCHA_SELECTOR, { optional: true, timeoutMs: 2000 });
-    if (sel) hit = { kind: 'unknown', via: 'selector' };
+    if (sel) {
+      // Only a badge or an invisible frame explains the hit: re-probe for the widgets that are always interactive.
+      const badge = invisibleSeen || await cap.waitFor(BADGE_SELECTOR, { optional: true, timeoutMs: 300 });
+      if (!badge) hit = { kind: 'unknown', via: 'selector' };
+      else if (await cap.waitFor(ALWAYS_INTERACTIVE_SELECTOR, { optional: true, timeoutMs: 2000 })) hit = { kind: 'unknown', via: 'selector' };
+    }
   }
   if (!hit) return { hit: null, solved: false };
   /** @type {any[]} */

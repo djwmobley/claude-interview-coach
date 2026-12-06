@@ -176,3 +176,50 @@ describe('solved widgets do not park', () => {
     assert.equal(sleeps.reduce((a, b) => a + b, 0), 15000);
   });
 });
+
+describe('invisible and score-based captchas do not park', () => {
+  const anchorInv = 'https://www.google.com/recaptcha/api2/anchor?ar=1&k=KEY&size=invisible&hl=en';
+  const anchorVis = 'https://www.google.com/recaptcha/api2/anchor?ar=1&k=KEY&size=normal&hl=en';
+  const bframe = 'https://www.google.com/recaptcha/api2/bframe?hl=en&k=KEY';
+  const tsUrl = 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/x';
+  const opts = { settleMs: 0, solveWaitMs: 0 };
+  /** The selector probe hits (.g-recaptcha or an iframe title) and the badge is present. */
+  const badgeWaitFor = (/** @type {string} */ sel) => (sel === '.grecaptcha-badge' || sel.includes('.g-recaptcha') ? { tagName: 'div' } : null);
+
+  test('an invisible anchor, its offscreen bframe and the badge do not park', async () => {
+    const cap = fakeCap({ frames: () => [{ url: anchorInv, text: '' }, { url: bframe, text: '' }], waitFor: badgeWaitFor });
+    assert.equal(await detectCaptcha(cap, opts), null);
+  });
+
+  test('a badge with no frames (v3) does not park', async () => {
+    assert.equal(await detectCaptcha(fakeCap({ waitFor: badgeWaitFor }), opts), null);
+  });
+
+  test('a visible checkbox anchor that is unsolved parks', async () => {
+    const cap = fakeCap({ frames: () => [{ url: anchorVis, text: '' }], waitFor: (/** @type {string} */ _sel, /** @type {any} */ o) => (o?.all ? [{ name: 'g-recaptcha-response', value: '' }] : null) });
+    assert.deepEqual(await detectCaptcha(cap, opts), { kind: 'recaptcha', via: 'frame' });
+  });
+
+  test('a visible bframe challenge (invisible anchor escalated, real size reported) parks', async () => {
+    const cap = fakeCap({ frames: () => [{ url: anchorInv, text: '' }, { url: bframe, text: '', width: 400, height: 580, visible: true }] });
+    assert.deepEqual(await detectCaptcha(cap, opts), { kind: 'recaptcha', via: 'frame' });
+  });
+
+  test('an invisible widget plus a visible unsolved Turnstile parks', async () => {
+    const cap = fakeCap({
+      frames: () => [{ url: anchorInv, text: '' }, { url: tsUrl, text: 'Verify you are human' }],
+      waitFor: (/** @type {string} */ sel, /** @type {any} */ o) => (o?.all ? [{ name: 'cf-turnstile-response', value: '' }] : badgeWaitFor(sel)),
+    });
+    assert.deepEqual(await detectCaptcha(cap, opts), { kind: 'turnstile', via: 'frame' });
+  });
+
+  test('a badge plus an unframed .cf-turnstile element still parks', async () => {
+    const cap = fakeCap({ waitFor: (/** @type {string} */ sel) => (sel === '.grecaptcha-badge' || sel.includes('.cf-turnstile') ? { tagName: 'div' } : null) });
+    assert.deepEqual(await detectCaptcha(cap, opts), { kind: 'unknown', via: 'selector' });
+  });
+
+  test('a zero-size or hidden reCAPTCHA frame does not park', async () => {
+    const cap = fakeCap({ frames: () => [{ url: anchorVis, text: '', width: 0, height: 0 }, { url: bframe, text: '', visible: false }], waitFor: badgeWaitFor });
+    assert.equal(await detectCaptcha(cap, opts), null);
+  });
+});
