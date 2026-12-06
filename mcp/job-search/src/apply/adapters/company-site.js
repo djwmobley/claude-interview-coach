@@ -13,6 +13,9 @@
  *   - a verification page (ctx.verify, createVerifyCoordinator, pops and waits; a deferral parks);
  *   - a talent community, talent network, general application, job alert, or newsletter page;
  *   - no single application form (selectApplicationForm: none or a tie parks).
+ * Three of those parks (a login wall, revealed fields that are not an application form, and a page the classifier
+ * calls account_wall) first try the scripted account step (src/apply/account-step.js, PR C2) when the worker
+ * supplies ctx.credentialsFor and ctx.gmailCodeFor; without them, or when the step returns null, they park as before.
  * It re-scopes the tab's route policy to the landed host (ctx.rescope) once the landing passes the gate.
  */
 import { gateApplyUrl } from '../apply-target.js';
@@ -22,6 +25,7 @@ import { runConsentDismiss } from '../consent-dismiss.js';
 import { COMPANY_SITE_FORM_SELECTOR } from '../assisted/profiles/company-site.js';
 import { MAX_PAGE_STEPS, refuseControl, scriptedClosedAgrees } from '../company-site-page.js';
 import { PAGE_TEXT_LIMIT, validatePageClass } from '../page-classifier.js';
+import { accountStep } from '../account-step.js';
 
 /** Hosts that are identity providers: a landing here is a sign-in wall, never a form to fill. */
 export const IDP_HOST_SUFFIXES = Object.freeze([
@@ -251,10 +255,27 @@ async function pageStepLoop(cap0, ctx, trail, st) {
   let revealed = false;
   /** (URL key, control key) pairs already clicked: the same control is never clicked twice on the same page. */
   const clicked = new Set();
+  /** PR C2: one scripted account attempt per run (a second entry parks account_loop). */
+  const acct = { used: false };
+  /** Run the account step at a park point: null = park as today, 'continue' = re-read the page, else the park. @param {'login_wall'|'revealed_no_form'|'account_wall'} source */
+  const tryAccount = async (source) => {
+    st.stage = 'account';
+    const r = await accountStep(cap, ctx, { source, acct, skipHost: isIdentityProviderHost });
+    if (r === null) return null;
+    return r.outcome === 'continue' ? 'continue' : r;
+  };
   for (;;) {
     st.stage = 'classify';
     const lc = await landingChecks(cap, ctx);
-    if ('outcome' in lc) return lc;
+    if ('outcome' in lc) {
+      // A login wall is the first account park point: the scripted account step may sign in or create the account.
+      if (lc.pendingQuestion && lc.pendingQuestion.assisted_reason === 'login_wall') {
+        const a = await tryAccount('login_wall');
+        if (a === 'continue') continue;
+        if (a) return a;
+      }
+      return lc;
+    }
     const { state, landedHost } = lc;
     const { picked, fileFormEls } = await pickForm(cap);
     if (picked.ok) {
@@ -281,7 +302,13 @@ async function pageStepLoop(cap0, ctx, trail, st) {
     const trailExtra = trail.length ? { page_steps: trail } : {};
     // The last click revealed fields in place (or opened a file chooser) and the pick still finds no application form:
     // park. No further model call and no further click.
-    if (revealed) return park(ctx, 'unrecognized_page', 'The Apply control revealed fields in place, but they are not an application form this flow can fill; apply by hand.', { assisted_reason: 'revealed_no_form', pick_reason: picked.reason, ...trailExtra });
+    if (revealed) {
+      // The second account park point: revealed fields that are an account form (sign in, create, or a code).
+      const a = await tryAccount('revealed_no_form');
+      if (a === 'continue') continue;
+      if (a) return a;
+      return park(ctx, 'unrecognized_page', 'The Apply control revealed fields in place, but they are not an application form this flow can fill; apply by hand.', { assisted_reason: 'revealed_no_form', pick_reason: picked.reason, ...trailExtra });
+    }
     // Today's park: the pick found no form (or a tie) and the model cannot help.
     const plain = () => (picked.reason === 'no_form' && isTalentCommunityPage(state)
       ? park(ctx, 'unrecognized_page', TALENT_LABEL, { assisted_reason: 'talent_community', ...trailExtra })
@@ -309,6 +336,12 @@ async function pageStepLoop(cap0, ctx, trail, st) {
       return agree
         ? { outcome: 'needs_human', pendingQuestion: { kind: 'posting_closed', label: 'The posting is closed (the page says so and offers no way to apply). The application was withdrawn and the listing marked dead.', page_url: ctx.applyUrl ?? null, assisted_reason: 'closed_posting', listing_dead: true, ...modelNote } }
         : park(ctx, 'unrecognized_page', cls.reason || 'The model read the page as closed; the page text or an Apply control does not confirm it.', { assisted_reason: 'job_closed_unconfirmed', ...modelNote });
+    }
+    if (cls.class === 'account_wall') {
+      // The third account park point (B11): branch BEFORE the generic park; no account context parks as today.
+      const a = await tryAccount('account_wall');
+      if (a === 'continue') continue;
+      if (a) return a;
     }
     if (cls.class !== 'job_page_with_apply') {
       return park(ctx, 'unrecognized_page', `The page was classified ${cls.class}: ${cls.reason || 'no reason given'}. Nothing is filled; apply by hand.`, { assisted_reason: cls.class, ...modelNote });

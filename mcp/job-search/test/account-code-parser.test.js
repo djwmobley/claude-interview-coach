@@ -83,31 +83,16 @@ describe('parseSiteCodeMessage: happy path and sender (A1)', () => {
     const m = msg({ from: 'noreply@vendor.example', text: 'Sign in to Careers.ACME-HR.com. Your verification code is 482913' });
     assert.deepEqual(parseSiteCodeMessage(m, OPTS), { code: '482913' });
   });
-  test('(c) another sender passes when the company name appears', () => {
+  test('D1 attack: another domain whose body names the listing company, not the form host, with a code, is null', () => {
+    // A planted listing says company "Chase"; the real Chase one-time code lands in the inbox and names Chase.
+    const m = msg({ from: 'no-reply@alerts.chase-bank.example', subject: 'Chase security code', text: 'Chase: your one-time code is 482913. Chase will never ask for it.' });
+    assert.equal(parseSiteCodeMessage(m, { sentAfterMs: 1_000_000, siteHost: 'careers.attacker-apply.example', company: 'Chase' }), null);
+    assert.equal(parseSiteCodeMessage(m, { sentAfterMs: 1_000_000, siteHost: 'careers.attacker-apply.example' }), null);
+  });
+  test('D1: the company option no longer widens eligibility (Acme Robotics named, host not named)', () => {
     const m = msg({ from: 'noreply@vendor.example', subject: 'Acme Robotics: verification code', text: 'Your code is 482913' });
-    assert.deepEqual(parseSiteCodeMessage(m, OPTS), { code: '482913' });
-  });
-  test('(c) uses normalizeCompany: legal suffix and punctuation fold', () => {
-    const m = msg({ from: 'noreply@vendor.example', text: 'ACME-ROBOTICS verification code 482913' });
-    assert.deepEqual(parseSiteCodeMessage(m, { ...OPTS, company: 'Acme Robotics, Inc.' }), { code: '482913' });
-  });
-  test('an empty company never matches', () => {
-    const m = msg({ from: 'noreply@vendor.example', text: 'Your verification code is 482913' });
-    assert.equal(parseSiteCodeMessage(m, { ...OPTS, company: '' }), null);
-    assert.equal(parseSiteCodeMessage(m, { ...OPTS, company: undefined }), null);
-    assert.equal(parseSiteCodeMessage(m, { ...OPTS, company: '   ' }), null);
-  });
-  test('a short company (under 4 normalized characters) does not match', () => {
-    const m = msg({ from: 'noreply@vendor.example', text: 'IBM sent your verification code 482913' });
-    assert.equal(parseSiteCodeMessage(m, { ...OPTS, company: 'IBM' }), null);
-  });
-  test('a company does not match as a substring of a longer word', () => {
-    const m = msg({ from: 'noreply@vendor.example', text: 'Your verification code is 482913 from Acmetron Systems' });
+    assert.equal(parseSiteCodeMessage(m, OPTS), null);
     assert.equal(parseSiteCodeMessage(m, { ...OPTS, company: 'Acme' }), null);
-  });
-  test('a company matches as a whole word', () => {
-    const m = msg({ from: 'noreply@vendor.example', text: 'Your verification code is 482913 from the Acme team' });
-    assert.deepEqual(parseSiteCodeMessage(m, { ...OPTS, company: 'Acme' }), { code: '482913' });
   });
   test('sender lookalike domain does not satisfy (a)', () => {
     const m = msg({ from: 'x@acme-hr.com.evil.test', text: 'Your verification code is 482913' });

@@ -257,3 +257,30 @@ describe('cap.accountFormState: control text of submit inputs, no other value re
     assert.doesNotMatch(JSON.stringify(out), /secret123/);
   });
 });
+
+describe('D2: sign_in and create need exactly one visible email input', () => {
+  test('create with no email input is unclear even with new-password', () => {
+    const f = form({ fields: [], passwordCount: 2, newPasswordCount: 2, controls: [{ text: 'Register' }] });
+    assert.equal(cls(snap([f]), 'login_wall'), 'unclear');
+  });
+  test('create with two email inputs is unclear', () => {
+    const f = form({ fields: [email(), email({ name: 'email2', id: 'email2', label: 'Confirm email' })], passwordCount: 2, newPasswordCount: 1, controls: [{ text: 'Sign up' }] });
+    assert.equal(cls(snap([f]), 'login_wall'), 'unclear');
+  });
+  test('sign_in with two email inputs is unclear', () => {
+    const f = form({ fields: [email(), email({ name: 'e2', id: 'e2', label: 'Email again' })], passwordCount: 1, controls: [{ text: 'Sign in' }] });
+    assert.equal(cls(snap([f]), 'login_wall'), 'unclear');
+  });
+  test('the snapshot reports a required flag per field (the extra-field check reads it)', async () => {
+    const out = await runInPage({
+      inputs: [
+        { type: 'email', attrs: { type: 'email', name: 'email', autocomplete: 'email' } },
+        { type: 'text', attrs: { type: 'text', name: 'phone', required: '' } },
+      ],
+      controls: [{ type: 'submit', attrs: { type: 'submit', value: 'Next' }, value: 'Next' }],
+    });
+    const byName = Object.fromEntries(out.forms[0].fields.map((/** @type {any} */ f) => [f.name, f.required]));
+    assert.equal(byName.email, false);
+    assert.equal(byName.phone, true);
+  });
+});

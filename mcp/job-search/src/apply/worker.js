@@ -52,8 +52,9 @@ import { connectSession as defaultConnectSession, applyTargetMarkerPath } from '
 import { makeApplyCapability } from './apply-capability.js';
 import { runConsentDismiss } from './consent-dismiss.js';
 import { ADAPTERS } from './adapters/index.js';
-import { credentialTarget, readCredential, writeCredential, generatePassword } from '../core/credentials.js';
-import { findVerificationMessage, findGreenhouseCode } from './gmail-verify.js';
+import { credentialTarget, readCredential, writeCredential, deleteCredential, generatePassword } from '../core/credentials.js';
+import { findVerificationMessage, findGreenhouseCode, listRecentMessages } from './gmail-verify.js';
+import { makeCredentialsFor, makeGmailCodeFor } from './account-ctx.js';
 import { easyApplyStartGate, runAssistedEasyApply, easyApplyConfig, refundEasyApplyCharge } from './easy-apply-flow.js';
 import { findManualLock } from '../core/manual-lock.js';
 import { createEasyApplyRunner } from './easy-apply-runner.js';
@@ -238,7 +239,7 @@ function checkLinkedResume(outputRoot, relPath) {
  *   (src/browser/session.js's reconcileTargets/writeTargetMarker) -- when present, a stale target left by
  *   a killed prior run is closed at the START of this run, and this run's own opened page is recorded for
  *   the NEXT run to reconcile in turn. Omitted entirely by tests that do not exercise this path.
- * @property {{ read: (tenantHost: string) => Promise<{username: string, password: string}|null>, write: (tenantHost: string, username: string, password: string) => Promise<void>, generatePassword: () => string }} [credentials]
+ * @property {{ read: (tenantHost: string) => Promise<{username: string, password: string}|null>, write: (tenantHost: string, username: string, password: string) => Promise<void>, delete?: (tenantHost: string) => Promise<unknown>, generatePassword: () => string }} [credentials]
  *   apply pipeline slice 6 test seam: override the whole per-tenant credential surface an adapter reaches
  *   through ctx.credentials (backed by src/core/credentials.js's Windows Credential Manager wrapper by
  *   default). Adapters that need an account (e.g. Workday) read/write through this, never import
@@ -247,6 +248,8 @@ function checkLinkedResume(outputRoot, relPath) {
  *   apply pipeline slice 6 test seam: override ctx.gmailVerify (backed by src/apply/gmail-verify.js's
  *   findVerificationMessage, reusing the SAME Gmail auth path src/adapters/gmail.js already uses, by
  *   default). An adapter never touches env.GOOGLE_TOKEN_FILE or google.js directly.
+ * @property {(o: { sentAfterMs: number }) => Promise<import('./gmail-verify.js').RecentMessagesResult>} [gmailMessages]
+ *   test seam: override the lister behind ctx.gmailCodeFor (listRecentMessages: recent full messages, no sender filter).
  * @property {(o: { sentAfterMs: number }) => Promise<import('./gmail-verify.js').GreenhouseCodeResult>} [gmailCode]
  *   test seam: override ctx.gmailCode (findGreenhouseCode, the Greenhouse emailed security code lookup).
  * @property {(input: any) => Promise<unknown>} [classifyPage] company_site page-step test seam: replaces the single-shot claude -p classifier (src/apply/page-classifier.js)
@@ -303,6 +306,7 @@ export async function runApplyWorker(applicationId, deps = {}) {
   const rawCredentials = deps.credentials ?? {
     read: (/** @type {string} */ tenantHost) => readCredential(credentialTarget(tenantHost)),
     write: (/** @type {string} */ tenantHost, /** @type {string} */ username, /** @type {string} */ password) => writeCredential(credentialTarget(tenantHost), username, password),
+    delete: (/** @type {string} */ tenantHost) => deleteCredential(credentialTarget(tenantHost)),
     generatePassword,
   };
   // A credential store read/write failure is an environment problem a human fixes (and then resumes), not an
@@ -315,7 +319,14 @@ export async function runApplyWorker(applicationId, deps = {}) {
     write: async (/** @type {string} */ tenantHost, /** @type {string} */ username, /** @type {string} */ password) => {
       try { return await rawCredentials.write(tenantHost, username, password); } catch (err) { throw new CredentialStoreError('write', tenantHost, err); }
     },
+    ...(typeof rawCredentials.delete === 'function' ? { delete: async (/** @type {string} */ tenantHost) => {
+      try { return await /** @type {any} */ (rawCredentials).delete(tenantHost); } catch (err) { throw new CredentialStoreError('write', tenantHost, err); }
+    } } : {}),
   };
+  // PR C2 (A8, B7): the account step's credential and Gmail surfaces, keyed by the host the account FORM loaded on.
+  const credentialsFor = makeCredentialsFor(/** @type {any} */ (credentials));
+  const gmailMessages = deps.gmailMessages ?? ((/** @type {{ sentAfterMs: number }} */ o) => listRecentMessages({ tokenFile: env.GOOGLE_TOKEN_FILE, sentAfterMs: o.sentAfterMs }));
+  const gmailCodeFor = makeGmailCodeFor({ listMessages: gmailMessages });
   const gmailVerify = deps.gmailVerify ?? ((/** @type {{ tenantHost: string, sentAfter: Date }} */ o) => findVerificationMessage({ tokenFile: env.GOOGLE_TOKEN_FILE, tenantHost: o.tenantHost, sentAfter: o.sentAfter }));
   const gmailCode = deps.gmailCode ?? ((/** @type {{ sentAfterMs: number }} */ o) => findGreenhouseCode({ tokenFile: env.GOOGLE_TOKEN_FILE, sentAfterMs: o.sentAfterMs }));
   const sleep = deps.sleep ?? ((/** @type {number} */ ms) => new Promise((resolve) => { setTimeout(resolve, ms); }));
@@ -936,6 +947,10 @@ export async function runApplyWorker(applicationId, deps = {}) {
         target: credentialTarget(tenantHost),
       },
       gmailVerify: (/** @type {{ sentAfter: Date }} */ o) => p.gmailVerify({ tenantHost, sentAfter: o.sentAfter }),
+      // PR C2: the company_site account step (src/apply/account-step.js) reaches credentials and Gmail ONLY
+      // through these two, keyed by the host the account form loaded on, never by tenantHost.
+      credentialsFor,
+      gmailCodeFor,
       sleep: p.sleep,
       // company_site seam (adapters/company-site.js): re-scope the route policy to the landed host after the
       // landing passes the URL gate, the other applications' target URLs, and the optional verify/reroute hooks.
@@ -986,7 +1001,8 @@ export async function runApplyWorker(applicationId, deps = {}) {
           await page.goto(gf.guarded.url.toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
           await runConsentDismiss(cap, { at: 'worker_prepare', log: (/** @type {any} */ f) => lg({ application_id: app.id, ...f }), waitMs: 2500 });
           // classifyPage undefined, reroute null, verify null: prepare cannot click, call the model or reroute.
-          const r = await adapter.prepare(cap, { ...ctx, classifyPage: undefined, reroute: null, verify: null });
+          // PR C2: no credentialsFor or gmailCodeFor either, so a resume at form_url never runs the account step.
+          const r = await adapter.prepare(cap, { ...ctx, classifyPage: undefined, reroute: null, verify: null, credentialsFor: undefined, gmailCodeFor: undefined });
           if (!r || r.outcome !== 'ok') return 'not_ok';
           const want = normalizeName(listing.title);
           if (!want || !normalizeName(r.landedText).includes(want)) return 'form_title_mismatch';

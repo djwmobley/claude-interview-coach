@@ -12,7 +12,7 @@
  *
  * Snapshot shape (see ACCOUNT_FORM_STATE_FN in apply-capability.js):
  *   { formCount, hasFileInput, forms: [{ action, text, headings[], controls: [{ text }], passwordCount,
- *     newPasswordCount, fields: [{ type, autocomplete, name, id, label, placeholder, maxlength, inputmode }] }] }
+ *     newPasswordCount, fields: [{ type, autocomplete, name, id, label, placeholder, maxlength, inputmode, required }] }] }
  * `fields` excludes password and file inputs.
  */
 
@@ -29,7 +29,7 @@ const IDENTIFIER_SOURCES = new Set(['login_wall', 'account_wall']);
 /** @param {any} f */
 const fieldText = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => String(s ?? '')).join(' ');
 /** @param {any} f */
-const isEmail = (f) => String(f.type ?? '').toLowerCase() === 'email' || String(f.autocomplete ?? '').toLowerCase() === 'email' || EMAIL_RE.test(fieldText(f));
+export const isEmail = (f) => String(f.type ?? '').toLowerCase() === 'email' || String(f.autocomplete ?? '').toLowerCase() === 'email' || EMAIL_RE.test(fieldText(f));
 
 /**
  * A code field: an explicit one-time marker (autocomplete=one-time-code, or one-time, otp, verification,
@@ -37,7 +37,7 @@ const isEmail = (f) => String(f.type ?? '').toLowerCase() === 'email' || String(
  * "code" (Zip code, Promo code) never qualifies.
  * @param {any} f
  */
-function isCodeField(f) {
+export function isCodeField(f) {
   if (String(f.type ?? '').toLowerCase() === 'email') return false;
   const marker = String(f.autocomplete ?? '').toLowerCase() === 'one-time-code' || CODE_MARKER_RE.test(fieldText(f));
   if (!marker) return false;
@@ -67,8 +67,10 @@ export function classifyAccountForm(snap, opts = {}) {
 
     if (fields.some(isCodeField)) return 'code';
 
+    // D2: sign_in and create each need exactly one visible email input.
     const createShaped = (emails === 1 && passwords === 2) || newPasswords >= 1;
     if (createShaped) {
+      if (emails !== 1) return 'unclear';
       const marks = [...headings, ...controls];
       const named = marks.some((t) => CREATE_TEXT_RE.test(t));
       const changing = [...marks, String(f.text ?? '')].some((t) => CHANGE_PASSWORD_RE.test(t));

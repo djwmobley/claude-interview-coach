@@ -1,0 +1,473 @@
+// @ts-check
+/**
+ * src/apply/account-step.js (PR C2): the scripted employer-site account step. A scripted fake page, a FAKE
+ * credential store and a FAKE Gmail: no browser, no network, no powershell, no real Gmail.
+ */
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { accountStep } from '../src/apply/account-step.js';
+
+const HOST = 'careers.acme-hr.com';
+const URL_ = `https://${HOST}/login`;
+const GEN_PW = 'Gen#Pass-24xYz!qq';
+const STORED_PW = 'Stored-Secret-77!';
+const EMAIL = 'me@example.com';
+
+const b64 = (/** @type {string} */ s) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+const emailField = (/** @type {any} */ o = {}) => ({ type: 'email', autocomplete: 'email', name: 'email', id: 'email', label: 'Email address', placeholder: '', maxlength: null, inputmode: '', required: true, ...o });
+const codeField = (/** @type {any} */ o = {}) => ({ type: 'text', autocomplete: 'one-time-code', name: 'otp', id: 'otp', label: 'Verification code', placeholder: '', maxlength: 6, inputmode: 'numeric', required: true, ...o });
+const textField = (/** @type {any} */ o = {}) => ({ type: 'text', autocomplete: '', name: 'phone', id: 'phone', label: 'Phone', placeholder: '', maxlength: null, inputmode: '', required: true, ...o });
+
+/** @param {any} o */
+function snapOf(o = {}) {
+  const f = { action: '/auth', text: '', headings: [], controls: [{ text: 'Next' }], fields: [emailField()], passwordCount: 0, newPasswordCount: 0, ...o };
+  return { formCount: 1, forms: [f], hasFileInput: false };
+}
+const SIGN_IN = () => snapOf({ passwordCount: 1, controls: [{ text: 'Sign in' }], headings: ['Sign in'] });
+const CREATE = (/** @type {any} */ o = {}) => snapOf({ passwordCount: 2, newPasswordCount: 1, controls: [{ text: 'Create account' }], headings: ['Create your account'], ...o });
+const IDENTIFIER = () => snapOf({ controls: [{ text: 'Next' }] });
+const CODE = () => snapOf({ fields: [codeField()], controls: [{ text: 'Verify' }] });
+const APP = () => ({ formCount: 1, forms: [{ action: '/apply', text: 'Resume', headings: ['Apply'], controls: [{ text: 'Submit application' }], fields: [textField({ name: 'first_name', id: 'fn', label: 'First name' })], passwordCount: 0, newPasswordCount: 0 }], hasFileInput: true });
+
+/**
+ * A scripted site. pages[key] = { url?, text?, snap, links?: string[], error?: boolean, on?: {name: key|fn} }.
+ * `on` is keyed by the normalized control name (or '__enter' for Enter). Page changes clear typed values.
+ * @param {Record<string, any>} pages
+ * @param {string} start
+ * @param {{ order?: string[], failFill?: (sel: string, value: string) => Error|null }} [o]
+ */
+function site(pages, start, o = {}) {
+  let cur = start;
+  /** @type {Record<string, string>} */
+  let values = {};
+  /** @type {string[]} */
+  const clicks = [];
+  /** @type {Array<{ sel: string, value: string }>} */
+  const fills = [];
+  /** @type {boolean[]} */
+  const shots = [];
+  const order = o.order ?? [];
+  const go = (/** @type {any} */ next) => {
+    if (!next) return;
+    const key = typeof next === 'function' ? next() : next;
+    if (key && key !== cur) { cur = key; values = {}; }
+  };
+  const pwFilled = () => Object.entries(values).some(([sel, v]) => sel.includes('password') && v !== '');
+  const cap = {
+    signal: new AbortController().signal,
+    applicationId: 7,
+    async pageState() { const p = pages[cur]; return { url: p.url ?? URL_, text: p.text ?? '' }; },
+    async accountFormState() { return pages[cur].snap; },
+    async listControls() { return { nonce: 'nn', controls: (pages[cur].links ?? []).map((/** @type {string} */ name, /** @type {number} */ idx) => ({ idx, role: 'link', name, host: '', labels: [name] })) }; },
+    /** @param {string} sel @param {any} opts */
+    async clickSingle(sel, opts = {}) {
+      const m = /"nn:(\d+)"/.exec(sel);
+      const name = m ? String(pages[cur].links[Number(m[1])]).toLowerCase() : String((opts.names ?? [''])[0]);
+      clicks.push(name);
+      order.push(`click:${name}`);
+      go(pages[cur].on?.[name]);
+      return { clicked: true, count: 1 };
+    },
+    /** @param {string} sel @param {string} value */
+    async fill(sel, value) {
+      const err = o.failFill ? o.failFill(sel, value) : null;
+      if (err) throw err;
+      values[sel] = value;
+      fills.push({ sel, value });
+      if (sel.includes('password') && value !== '') order.push('fill:password');
+    },
+    /** @param {string} sel @param {string} key */
+    async press(sel, key) { clicks.push(`press:${key}`); go(pages[cur].on?.__enter); },
+    /** @param {string} sel @param {any} opts */
+    async waitFor(sel, opts = {}) {
+      if (sel === 'input[type="password"]' && opts.all) return Array.from({ length: pages[cur].snap.forms[0]?.passwordCount ?? 0 }, () => ({ tagName: 'input' }));
+      if (/error|alert/i.test(sel)) return pages[cur].error ? { tagName: 'div', text: 'Something went wrong' } : null;
+      return null;
+    },
+    async settle() {},
+    async screenshot() { shots.push(pwFilled()); return { relPath: 'x', absPath: 'x' }; },
+  };
+  return { cap, clicks, fills, shots, now: () => cur, pwFilled, values: () => values };
+}
+
+/**
+ * @param {{ stored?: { username: string, password: string }|null, gmail?: (host: string, after: number, n: number) => any, order?: string[], credentialsFor?: any, email?: string|null, noGmail?: boolean, nowStart?: number }} [o]
+ */
+function makeCtx(o = {}) {
+  /** @type {any[]} */
+  const logs = [];
+  /** @type {number[]} */
+  const sleeps = [];
+  /** @type {string[]} */
+  const ops = o.order ?? [];
+  /** @type {string[]} */
+  const forHosts = [];
+  /** @type {{ username: string, password: string }|null} */
+  let saved = o.stored ?? null;
+  /** @type {Array<{ host: string, after: number }>} */
+  const gmailCalls = [];
+  let t = o.nowStart ?? 1_800_000_000_000;
+  const ctx = {
+    applyUrl: 'https://careers.acme-hr.com/jobs/1',
+    tenantHost: 'jobs.other-tenant.example',
+    profile: { email: o.email === undefined ? EMAIL : o.email },
+    listing: { title: 'Director', company: 'Acme' },
+    sleep: async (/** @type {number} */ ms) => { sleeps.push(ms); },
+    log: (/** @type {any} */ e) => logs.push(e),
+    nowMs: () => { t += 1000; return t; },
+    credentialsFor: o.credentialsFor ?? ((/** @type {string} */ host) => {
+      forHosts.push(host);
+      return {
+        host, target: `ic-jobsearch/${host}`,
+        read: async () => { ops.push('read'); return saved; },
+        write: async (/** @type {string} */ u, /** @type {string} */ p) => { ops.push('write'); saved = { username: u, password: p }; },
+        delete: async () => { ops.push('delete'); saved = null; },
+        generatePassword: () => GEN_PW,
+      };
+    }),
+    gmailCodeFor: o.noGmail ? undefined : async (/** @type {string} */ host, /** @type {number} */ after) => {
+      gmailCalls.push({ host, after });
+      return o.gmail ? o.gmail(host, after, gmailCalls.length) : { ok: true, messages: [] };
+    },
+  };
+  return { ctx, logs, sleeps, ops, forHosts, gmailCalls, saved: () => saved };
+}
+
+/** @param {{ id?: string, from?: string, text?: string, internalDate?: number }} o */
+function mail(o = {}) {
+  return {
+    id: o.id ?? 'g1', internalDate: String(o.internalDate ?? 1_800_000_999_000),
+    payload: { mimeType: 'multipart/alternative', headers: [{ name: 'From', value: o.from ?? `Acme <no-reply@mail.acme-hr.com>` }, { name: 'Subject', value: 'Your verification code' }], parts: [{ mimeType: 'text/plain', body: { data: b64(o.text ?? 'Your verification code is 482913') } }] },
+  };
+}
+
+const run = (/** @type {any} */ s, /** @type {any} */ c, /** @type {any} */ extra = {}) => accountStep(s.cap, c.ctx, { source: 'login_wall', acct: { used: false }, ...extra });
+const reason = (/** @type {any} */ r) => r?.pendingQuestion?.assisted_reason;
+
+describe('accountStep: create', () => {
+  test('the password is saved before it is filled; both password inputs and the email are filled; the page then moves on', async () => {
+    const order = /** @type {string[]} */ ([]);
+    const s = site({ login: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() } }, 'login', { order });
+    const c = makeCtx({ order });
+    const r = await run(s, c);
+    assert.deepEqual(r, { outcome: 'continue' });
+    assert.ok(order.indexOf('write') >= 0 && order.indexOf('write') < order.indexOf('fill:password'), JSON.stringify(order));
+    assert.equal(c.saved()?.password, GEN_PW);
+    assert.equal(c.saved()?.username, EMAIL);
+    const pwFills = s.fills.filter((f) => f.sel.includes('password'));
+    assert.deepEqual(pwFills.map((f) => f.value), [GEN_PW, GEN_PW]);
+    assert.ok(s.fills.some((f) => f.value === EMAIL));
+  });
+  test('the credential is keyed by the host the form loaded on, never the tenant or apply host', async () => {
+    const s = site({ login: { url: 'https://id.employer-sso.example.org/auth', snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() } }, 'login');
+    const c = makeCtx();
+    await run(s, c);
+    assert.deepEqual(c.forHosts, ['id.employer-sso.example.org']);
+  });
+  test('a credentialTarget VALIDATION (an IP host) parks account_form_unclear and touches nothing', async () => {
+    const s = site({ login: { url: 'https://10.1.2.3/login', snap: CREATE() } }, 'login');
+    const c = makeCtx({ credentialsFor: () => { const e = new Error('bad host'); /** @type {any} */ (e).code = 'VALIDATION'; throw e; } });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_form_unclear');
+    assert.equal(s.fills.length, 0);
+  });
+  test('a create form with an extra required field parks account_create_rejected WITHOUT saving or filling', async () => {
+    const s = site({ login: { snap: CREATE({ fields: [emailField(), textField()] }) } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_create_rejected');
+    assert.equal(c.ops.includes('write'), false);
+    assert.equal(c.saved(), null);
+    assert.equal(s.fills.filter((f) => f.value !== '').length, 0, 'only clears (empty fills) may follow');
+  });
+  test('an optional extra field does not block the create', async () => {
+    const s = site({ login: { snap: CREATE({ fields: [emailField(), textField({ required: false })] }), on: { 'create account': 'app' } }, app: { snap: APP() } }, 'login');
+    const c = makeCtx();
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+  });
+  test('create rejected: the credential is KEPT, the passwords are cleared before the park, and the note names the target', async () => {
+    const s = site({ login: { snap: CREATE(), error: true, on: {} } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_create_rejected');
+    assert.equal(r.pendingQuestion.kind, 'credential');
+    assert.equal(r.pendingQuestion.target, `ic-jobsearch/${HOST}`);
+    assert.match(r.pendingQuestion.label, /credential saved; account may not exist/);
+    assert.match(r.pendingQuestion.label, new RegExp(`ic-jobsearch/${HOST.replace(/\./g, '\\.')}`));
+    assert.equal(c.ops.includes('delete'), false);
+    assert.equal(c.saved()?.password, GEN_PW);
+    assert.equal(s.pwFilled(), false, 'password inputs are empty when the step returns');
+  });
+  test('the page says an account exists and this run just wrote the credential: it is deleted, park account_exists_no_credential', async () => {
+    const s = site({ login: { snap: CREATE(), on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'An account with this email already exists.' } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_exists_no_credential');
+    assert.equal(c.ops.includes('delete'), true);
+    assert.equal(c.saved(), null);
+    assert.equal(r.pendingQuestion.kind, 'credential');
+  });
+  test('"Already registered? Sign in" link text before and after the create submit is not an exists signal: credential kept, not account_exists_no_credential', async () => {
+    const T = 'Already registered? Sign in';
+    const s = site({ login: { snap: CREATE(), text: T, on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: T } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.notEqual(reason(r), 'account_exists_no_credential');
+    assert.equal(c.ops.includes('delete'), false);
+    assert.equal(c.saved()?.password, GEN_PW);
+  });
+  test('exists text already on the page before the submit is not new after it: credential kept', async () => {
+    const T = 'An account with this email already exists.';
+    const s = site({ login: { snap: CREATE(), text: T, on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: T } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.notEqual(reason(r), 'account_exists_no_credential');
+    assert.equal(c.ops.includes('delete'), false);
+  });
+  test('exists error new after the submit on a page that carried "Already registered?" before: deleted and parked', async () => {
+    const s = site({ login: { snap: CREATE(), text: 'Already registered? Sign in', on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'Already registered? Sign in. An account with this email already exists.' } }, 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_exists_no_credential');
+    assert.equal(c.ops.includes('delete'), true);
+    assert.equal(c.saved(), null);
+  });
+  test('exists but the delete is null: the park wording says the credential written this run could not be removed', async () => {
+    const s = site({ login: { snap: CREATE(), on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'An account with this email already exists.' } }, 'login');
+    const c = makeCtx({ credentialsFor: (/** @type {string} */ host) => ({ host, target: `ic-jobsearch/${host}`, read: async () => null, write: async () => {}, delete: null, generatePassword: () => GEN_PW }) });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_exists_no_credential');
+    assert.match(r.pendingQuestion.label, /account exists; the credential written this run could not be removed/);
+  });
+  test('"Already have an account?" on the create panel is not an exists signal', async () => {
+    const s = site({ login: { snap: CREATE(), text: 'Already have an account? Sign in', on: { 'create account': 'app' } }, app: { snap: APP() } }, 'login');
+    const c = makeCtx();
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.equal(c.ops.includes('delete'), false);
+  });
+});
+
+describe('accountStep: sign in and the toggle', () => {
+  test('a saved credential means sign_in: no second account is created, the saved password is typed', async () => {
+    const s = site({ login: { snap: SIGN_IN(), on: { 'sign in': 'app' } }, app: { snap: APP() } }, 'login');
+    const c = makeCtx({ stored: { username: 'saved@example.com', password: STORED_PW } });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.equal(c.ops.includes('write'), false);
+    assert.deepEqual(s.fills.filter((f) => f.sel.includes('password')).map((f) => f.value), [STORED_PW]);
+    assert.ok(s.fills.some((f) => f.value === 'saved@example.com'));
+  });
+  test('a rejected sign-in parks account_sign_in_rejected and never creates', async () => {
+    const s = site({ login: { snap: SIGN_IN(), error: true, links: ['Create account'], on: { 'create account': 'create' } }, create: { snap: CREATE() } }, 'login');
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_sign_in_rejected');
+    assert.equal(c.ops.includes('write'), false);
+    assert.equal(s.now(), 'login');
+    assert.equal(s.pwFilled(), false);
+  });
+  test('wrong panel with a saved credential: exactly one Sign in link is clicked, then it signs in', async () => {
+    const s = site({
+      create: { snap: CREATE(), links: ['Already have an account? Sign in'], on: { 'already have an account? sign in': 'login' } },
+      login: { snap: SIGN_IN(), on: { 'sign in': 'app' } }, app: { snap: APP() },
+    }, 'create');
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.equal(c.ops.includes('write'), false);
+  });
+  test('wrong panel and no toggle control: park account_toggle_missing', async () => {
+    const s = site({ create: { snap: CREATE(), links: ['Help', 'Privacy'] } }, 'create');
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_toggle_missing');
+    assert.equal(s.fills.filter((f) => f.value !== '').length, 0);
+  });
+  test('wrong panel and TWO candidate toggles: park account_toggle_missing', async () => {
+    const s = site({ create: { snap: CREATE(), links: ['Sign in', 'Log in'] } }, 'create');
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    assert.equal(reason(await run(s, c)), 'account_toggle_missing');
+  });
+  test('sign-in panel with NO saved credential: toggles to create, saves first, then creates', async () => {
+    const order = /** @type {string[]} */ ([]);
+    const s = site({
+      login: { snap: SIGN_IN(), links: ['Create account'], on: { 'create account': 'create' } },
+      create: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() },
+    }, 'login', { order });
+    const c = makeCtx({ order });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.ok(order.indexOf('write') < order.indexOf('fill:password'));
+  });
+});
+
+describe('accountStep: emailed codes through a fake Gmail', () => {
+  const codePages = () => ({ login: { snap: CREATE(), on: { 'create account': 'code' } }, code: { snap: CODE(), on: { verify: 'app' } }, app: { snap: APP() } });
+  test('a code arrives, is typed once, and the page moves on; sentAfter is the create click time', async () => {
+    const s = site(codePages(), 'login');
+    const c = makeCtx({ gmail: (_h, _a, n) => (n < 3 ? { ok: true, messages: [] } : { ok: true, messages: [mail()] }) });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.equal(c.gmailCalls.length, 3);
+    assert.ok(c.gmailCalls.every((g) => g.host === HOST));
+    assert.ok(s.fills.some((f) => f.value === '482913'));
+    assert.deepEqual(c.sleeps, [15000, 15000]);
+    assert.ok(c.gmailCalls[0].after > 1_800_000_000_000);
+  });
+  test('no code after 6 polls, 15 s apart: park account_code_not_found without link', async () => {
+    const s = site(codePages(), 'login');
+    const c = makeCtx();
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_code_not_found');
+    assert.equal(r.pendingQuestion.link, undefined);
+    assert.equal(c.gmailCalls.length, 6);
+    assert.deepEqual(c.sleeps, [15000, 15000, 15000, 15000, 15000]);
+  });
+  test('a link-only email parks account_code_not_found with link:true', async () => {
+    const s = site(codePages(), 'login');
+    const linkMail = mail({ text: 'Confirm your account: https://careers.acme-hr.com/verify?token=abc' });
+    const c = makeCtx({ gmail: () => ({ ok: true, messages: [linkMail] }) });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_code_not_found');
+    assert.equal(r.pendingQuestion.link, true);
+  });
+  test('another service\'s code (a different sender that never names the form host) is never typed', async () => {
+    const s = site(codePages(), 'login');
+    const bank = mail({ from: 'Bank <alerts@bigbank.example>', text: 'Your Acme Robotics verification code is 482913' });
+    const c = makeCtx({ gmail: () => ({ ok: true, messages: [bank] }) });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_code_not_found');
+    assert.equal(s.fills.some((f) => f.value === '482913'), false);
+  });
+  test('Gmail auth failures park account_gmail_auth (gmail_auth_*, 401, no token file)', async () => {
+    for (const why of ['gmail_auth_invalid_grant', 'gmail_list_401', 'gmail_get_401', 'no_token_file']) {
+      const s = site(codePages(), 'login');
+      const c = makeCtx({ gmail: () => ({ ok: false, reason: why }) });
+      assert.equal(reason(await run(s, c)), 'account_gmail_auth', why);
+      assert.equal(c.gmailCalls.length, 1);
+    }
+  });
+  test('a transient Gmail failure keeps polling', async () => {
+    const s = site(codePages(), 'login');
+    const c = makeCtx({ gmail: (_h, _a, n) => (n === 1 ? { ok: false, reason: 'gmail_list_http_500' } : { ok: true, messages: [mail()] }) });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.equal(c.gmailCalls.length, 2);
+  });
+  test('a rejected code parks account_code_rejected; its message id is spent (never typed twice)', async () => {
+    const s = site({ login: { snap: CREATE(), on: { 'create account': 'code' } }, code: { snap: CODE(), on: { verify: 'bad' } }, bad: { snap: CODE(), error: true } }, 'login');
+    const c = makeCtx({ gmail: () => ({ ok: true, messages: [mail()] }) });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_code_rejected');
+    assert.equal(s.fills.filter((f) => f.value === '482913').length, 1);
+  });
+  test('a code form with no Verify button submits with Enter', async () => {
+    const s = site({ login: { snap: CREATE(), on: { 'create account': 'code' } }, code: { snap: snapOf({ fields: [codeField()], controls: [] }), on: { __enter: 'app' } }, app: { snap: APP() } }, 'login');
+    const c = makeCtx({ gmail: () => ({ ok: true, messages: [mail()] }) });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.ok(s.clicks.includes('press:Enter'));
+  });
+});
+
+describe('accountStep: entry rules', () => {
+  test('no email in the bank, no credentialsFor, or no gmailCodeFor: null (park exactly as today)', async () => {
+    const mk = () => site({ login: { snap: CREATE() } }, 'login');
+    assert.equal(await run(mk(), makeCtx({ email: null })), null);
+    assert.equal(await run(mk(), makeCtx({ noGmail: true })), null);
+    const c = makeCtx();
+    delete /** @type {any} */ (c.ctx).credentialsFor;
+    assert.equal(await run(mk(), c), null);
+  });
+  test('a credential store read failure is null (park as today), nothing typed', async () => {
+    const s = site({ login: { snap: CREATE() } }, 'login');
+    const c = makeCtx({ credentialsFor: (/** @type {string} */ host) => ({ host, target: `ic-jobsearch/${host}`, read: async () => { throw new Error('store down'); }, write: async () => {}, delete: null, generatePassword: () => GEN_PW }) });
+    assert.equal(await run(s, c), null);
+    assert.equal(s.fills.length, 0);
+  });
+  test('an identity-provider host is skipped (null)', async () => {
+    const s = site({ login: { url: 'https://accounts.google.com/signin', snap: IDENTIFIER() } }, 'login');
+    const c = makeCtx();
+    assert.equal(await run(s, c, { skipHost: (/** @type {string} */ h) => h === 'accounts.google.com' }), null);
+    assert.equal(s.fills.length, 0);
+  });
+  test('an unclear form parks account_form_unclear', async () => {
+    const s = site({ login: { snap: { formCount: 2, forms: [], hasFileInput: false } } }, 'login');
+    assert.equal(reason(await run(s, makeCtx())), 'account_form_unclear');
+  });
+  test('a code form at entry (no click of ours triggered it) parks account_form_unclear', async () => {
+    const s = site({ login: { snap: CODE() } }, 'login');
+    const c = makeCtx();
+    assert.equal(reason(await run(s, c)), 'account_form_unclear');
+    assert.equal(c.gmailCalls.length, 0);
+  });
+  test('a second entry in the same run parks account_loop', async () => {
+    const acct = { used: false };
+    const s1 = site({ login: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() } }, 'login');
+    assert.deepEqual(await run(s1, makeCtx(), { acct }), { outcome: 'continue' });
+    const s2 = site({ login: { snap: CREATE() } }, 'login');
+    const r = await run(s2, makeCtx(), { acct });
+    assert.equal(reason(r), 'account_loop');
+    assert.equal(s2.fills.length, 0);
+  });
+  test('identifier form: email, Next, then the create form is handled (login_wall source)', async () => {
+    const s = site({ id: { snap: IDENTIFIER(), on: { next: 'create' } }, create: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() } }, 'id');
+    const c = makeCtx();
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+  });
+  test('identifier form from revealed_no_form is unclear (B5)', async () => {
+    const s = site({ id: { snap: IDENTIFIER(), on: { next: 'create' } }, create: { snap: CREATE() } }, 'id');
+    assert.equal(reason(await run(s, makeCtx(), { source: 'revealed_no_form' })), 'account_form_unclear');
+    assert.equal(s.fills.length, 0);
+  });
+});
+
+describe('accountStep: password safety (A11, B9)', () => {
+  /** every string the step could have leaked into */
+  const haystack = (/** @type {any} */ c, /** @type {any} */ r, /** @type {any} */ extra = '') => JSON.stringify([c.logs, r, extra]);
+
+  test('no log line and no pendingQuestion holds the generated or the stored password, across every outcome', async () => {
+    const scenarios = [
+      () => ({ s: site({ login: { snap: CREATE(), on: { 'create account': 'app' } }, app: { snap: APP() } }, 'login'), c: makeCtx() }),
+      () => ({ s: site({ login: { snap: CREATE(), error: true } }, 'login'), c: makeCtx() }),
+      () => ({ s: site({ login: { snap: CREATE(), on: { 'create account': 'dup' } }, dup: { snap: CREATE(), text: 'account already exists' } }, 'login'), c: makeCtx() }),
+      () => ({ s: site({ login: { snap: SIGN_IN(), error: true } }, 'login'), c: makeCtx({ stored: { username: EMAIL, password: STORED_PW } }) }),
+      () => ({ s: site({ login: { snap: SIGN_IN(), on: { 'sign in': 'app' } }, app: { snap: APP() } }, 'login'), c: makeCtx({ stored: { username: EMAIL, password: STORED_PW } }) }),
+      () => ({ s: site({ login: { snap: CREATE(), on: { 'create account': 'code' } }, code: { snap: CODE(), on: { verify: 'bad' } }, bad: { snap: CODE(), error: true } }, 'login'), c: makeCtx({ gmail: () => ({ ok: true, messages: [mail()] }) }) }),
+      () => ({ s: site({ login: { snap: CREATE(), on: { 'create account': 'code' } }, code: { snap: CODE() } }, 'login'), c: makeCtx() }),
+    ];
+    for (const mk of scenarios) {
+      const { s, c } = mk();
+      const r = await run(s, c);
+      const h = haystack(c, r);
+      assert.equal(h.includes(GEN_PW), false, `generated password leaked: ${h}`);
+      assert.equal(h.includes(STORED_PW), false, `stored password leaked: ${h}`);
+      assert.equal(s.pwFilled(), false, 'password inputs are cleared when the step returns');
+      assert.equal(s.shots.every((x) => x === false), true);
+    }
+  });
+  test('a cap.fill that throws with the value in its message is rethrown without the value (message and stack)', async () => {
+    const s = site({ login: { snap: CREATE() } }, 'login', { failFill: (sel, value) => (sel.includes('password') ? new Error(`page.fill: bad value ${value} for ${sel}`) : null) });
+    const c = makeCtx();
+    /** @type {any} */
+    let caught = null;
+    try { await run(s, c); } catch (e) { caught = e; }
+    assert.ok(caught, 'the step rethrows');
+    assert.equal(String(caught.message).includes(GEN_PW), false);
+    assert.equal(String(caught.stack).includes(GEN_PW), false);
+    assert.equal(JSON.stringify(c.logs).includes(GEN_PW), false);
+    assert.equal(s.pwFilled(), false);
+  });
+  test('a sign-in fill failure does not leak the stored password either', async () => {
+    const s = site({ login: { snap: SIGN_IN() } }, 'login', { failFill: (sel, value) => (sel.includes('password') && value !== '' ? new Error(`boom ${value}`) : null) });
+    const c = makeCtx({ stored: { username: EMAIL, password: STORED_PW } });
+    /** @type {any} */
+    let caught = null;
+    try { await run(s, c); } catch (e) { caught = e; }
+    assert.ok(caught);
+    assert.equal(String(caught.message + caught.stack).includes(STORED_PW), false);
+  });
+  test('the pending question never carries field values: no email, no code, no password on non-credential parks', async () => {
+    const s = site({ login: { snap: CREATE(), on: { 'create account': 'code' } }, code: { snap: CODE() } }, 'login');
+    const c = makeCtx({ gmail: () => ({ ok: true, messages: [] }) });
+    const r = await run(s, c);
+    assert.equal(reason(r), 'account_code_not_found');
+    assert.equal(r.pendingQuestion.username, undefined);
+    assert.equal(JSON.stringify(r).includes(EMAIL), false);
+  });
+});

@@ -6,6 +6,8 @@
  * hostname EXACTLY or by dot-suffix, so evilhcaptcha.com and hcaptcha.com.evil.net never match.
  *   recaptcha: www.google.com and www.recaptcha.net (path /recaptcha or /recaptcha/...), recaptcha.net
  *   hcaptcha:  hcaptcha.com and any *.hcaptcha.com
+ *   turnstile: challenges.cloudflare.com (exact host); the .cf-turnstile widget is in CAPTCHA_SELECTOR. Detection
+ *              only: a hit parks, there is no wait helper (PR C2, B10).
  *
  * detectCaptcha waits `settleMs` first (a captcha frame is injected late and can report about:blank until
  * it navigates), then checks the page's child frames (pageState) and the captcha selectors. A capability
@@ -13,7 +15,7 @@
  */
 
 /** Selector probe: the classic widget containers plus each adapter's own extras. */
-export const CAPTCHA_SELECTOR = '.g-recaptcha, .h-captcha, iframe[title*="recaptcha" i], iframe[title*="hcaptcha" i], [data-sitekey]';
+export const CAPTCHA_SELECTOR = '.g-recaptcha, .h-captcha, iframe[title*="recaptcha" i], iframe[title*="hcaptcha" i], [data-sitekey], .cf-turnstile';
 
 /** @param {string} host @param {string} base */
 function hostIs(host, base) {
@@ -22,7 +24,7 @@ function hostIs(host, base) {
 
 /**
  * @param {unknown} url
- * @returns {'recaptcha'|'hcaptcha'|null}
+ * @returns {'recaptcha'|'hcaptcha'|'turnstile'|null}
  */
 export function classifyCaptchaHost(url) {
   if (typeof url !== 'string' || url === '') return null;
@@ -38,13 +40,14 @@ export function classifyCaptchaHost(url) {
   if (host === 'recaptcha.net') return 'recaptcha';
   if ((host === 'www.google.com' || host === 'www.recaptcha.net') && recaptchaPath) return 'recaptcha';
   if (hostIs(host, 'hcaptcha.com')) return 'hcaptcha';
+  if (host === 'challenges.cloudflare.com') return 'turnstile';
   return null;
 }
 
 /**
  * @param {import('./apply-capability.js').ApplyCapability} cap
  * @param {{ settleMs?: number, selector?: string, sleep?: (ms: number) => Promise<void> }} [opts]
- * @returns {Promise<{ kind: 'recaptcha'|'hcaptcha'|'unknown', via: 'frame'|'selector' } | null>}
+ * @returns {Promise<{ kind: 'recaptcha'|'hcaptcha'|'turnstile'|'unknown', via: 'frame'|'selector' } | null>}
  */
 export async function detectCaptcha(cap, opts = {}) {
   const settleMs = opts.settleMs ?? 0;

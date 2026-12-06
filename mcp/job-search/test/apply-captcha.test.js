@@ -6,7 +6,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyCaptchaHost, detectCaptcha } from '../src/apply/captcha.js';
+import { classifyCaptchaHost, detectCaptcha, CAPTCHA_SELECTOR } from '../src/apply/captcha.js';
 
 describe('classifyCaptchaHost', () => {
   test('accepts the real reCAPTCHA and hCaptcha hosts', () => {
@@ -28,6 +28,31 @@ describe('classifyCaptchaHost', () => {
     ]) {
       assert.equal(classifyCaptchaHost(/** @type {any} */ (u)), null, String(u));
     }
+  });
+});
+
+describe('Turnstile detection (PR C2, B10: detection only)', () => {
+  test('challenges.cloudflare.com is a turnstile host, exact or dot-suffix only', () => {
+    assert.equal(classifyCaptchaHost('https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/ov2/av0/rcv/x'), 'turnstile');
+    assert.equal(classifyCaptchaHost('https://CHALLENGES.CLOUDFLARE.COM/x'), 'turnstile');
+    for (const u of ['https://challenges.cloudflare.com.evil.net/', 'https://evilchallenges.cloudflare.com/', 'https://cloudflare.com/', 'https://www.cloudflare.com/x']) {
+      assert.equal(classifyCaptchaHost(u), null, u);
+    }
+  });
+  test('the selector probe includes .cf-turnstile', () => {
+    assert.match(CAPTCHA_SELECTOR, /\.cf-turnstile/);
+  });
+  test('a Turnstile frame is detected through the frame check', async () => {
+    const cap = fakeCap({ frames: () => [{ url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/x', text: '' }] });
+    assert.deepEqual(await detectCaptcha(/** @type {any} */ (cap)), { kind: 'turnstile', via: 'frame' });
+  });
+  test('a .cf-turnstile element is detected through the selector probe', async () => {
+    const cap = fakeCap({ waitFor: (/** @type {string} */ sel) => (sel.includes('.cf-turnstile') ? { tagName: 'div' } : null) });
+    assert.deepEqual(await detectCaptcha(/** @type {any} */ (cap)), { kind: 'unknown', via: 'selector' });
+  });
+  test('there is no wait helper: waitForCaptchaCleared is not exported', async () => {
+    const mod = await import('../src/apply/captcha.js');
+    assert.equal('waitForCaptchaCleared' in mod, false);
   });
 });
 

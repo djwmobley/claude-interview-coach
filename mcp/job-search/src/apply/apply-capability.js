@@ -361,6 +361,7 @@ const ACCOUNT_FORM_STATE_FN = (_root) => {
       label: labelOf(el), placeholder: clip(el.getAttribute('placeholder'), 120),
       maxlength: typeof anyEl.maxLength === 'number' && anyEl.maxLength >= 0 ? anyEl.maxLength : null,
       inputmode: clip(el.getAttribute('inputmode'), 20).toLowerCase(),
+      required: anyEl.required === true || el.getAttribute('required') !== null || el.getAttribute('aria-required') === 'true',
     });
   }
   const headings = Array.from(document.querySelectorAll('h1, h2, h3, legend')).filter((h) => isVisible(h)).map((h) => textOf(h)).filter(Boolean).slice(0, 8);
