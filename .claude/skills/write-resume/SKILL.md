@@ -198,6 +198,20 @@ file `output/markdown/20260302-default-cto.md`.
 - **No expired certifications listed as active.** Check `data/certifications.md`.
   If a cert is expired, either omit it or note it as expired, never imply it
   is current.
+- **PMP:** omit unless the posting asks for PMP. When included, it reads exactly
+  "PMP (Expired 2017), Project Management Institute".
+- **Immunotec 50% labor-hour figure is a study projection.** Use it only when the
+  posting asks for scenario modeling, label it as a projection, and never put it
+  beside delivered savings.
+- **Monat figures never share a bullet.** The $20M+ figure was the general IT
+  budget. The SAP S/4HANA upgrade was separate and completed without significant
+  disruption. The $10M save was Slatwall, the vendor-built e-commerce front end.
+- **Board reporting to the private equity board happened at Immunotec.** Never
+  attach it to another employer.
+- **Copy recorded facts as recorded.** Titles, counts, and any fact marked
+  "corrected by Damian" in `data/` are copied exactly, not paraphrased or
+  rounded. Examples: the Advisicon title as in `data/projects/advisicon.md`, and
+  GCC High authorization for three clients.
 
 ### Formatting Standards (enforced by md_to_docx.py)
 
