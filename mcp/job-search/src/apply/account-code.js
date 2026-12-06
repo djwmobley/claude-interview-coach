@@ -6,13 +6,11 @@
  *   parseSiteCodeMessage(msg, opts)    one Gmail message to {code}, {link:true} or null (null is the default and means park)
  *   pickCodeMessage(msgs, opts)        the newest message that yields a code; a spent message id is never reused
  *
- * Eligibility (spec amendment A1, round 3 B2). A message is considered only when at least one holds:
- *   (a) siteKey(From domain) === siteKey(landed host);
- *   (b) the lowercased subject or body contains the lowercased landed host;
- *   (c) normalizeCompany(subject + body) contains normalizeCompany(company) as a whole-word run, and the
- *       normalized company is at least 4 characters.
- * There is no vendor or sender list: the point is never to type another service's code (a bank's) into an
- * employer site.
+ * Eligibility (A1 as amended by D1). A message is considered only when at least one holds:
+ *   (a) siteKey(From domain) === siteKey(form host);
+ *   (b) the lowercased subject or body contains the lowercased form host.
+ * There is no company-name rule (listing data can be planted: a fake "Chase" posting must not get a real
+ * Chase code typed into an attacker's page), no vendor or sender list and no DKIM check.
  *
  * Code extraction (A2, B1, B3). Subject plus body, whitespace folded; an isolated `ddd ddd` pair joins. For
  * each keyword occurrence the candidates are the first digit run in the next 40 characters and the nearest
@@ -22,11 +20,9 @@
  * null by design.
  */
 import { collectBodyParts, headerValue, senderAddress } from './gmail-verify.js';
-import { normalizeCompany } from './assisted/answers.js';
 
 const SLACK_MS = 2000;
 const WINDOW = 40;
-const MIN_COMPANY_LEN = 4;
 const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'ac', 'gov', 'edu']);
 
 /** The run rule from B1: letters, digits, hyphens and decimal points adjacent to the run are excluded. */
@@ -143,7 +139,7 @@ function candidates(text) {
  * @typedef {Object} CodeMessageOpts
  * @property {number} sentAfterMs the click that triggered the email
  * @property {string} siteHost the hostname the account form loaded on
- * @property {string} [company] the listing company, for rule (c)
+ * @property {string} [company] ignored (D1 removed the company-name rule); kept so callers need not change
  * @property {Set<string>|string[]} [spent] Gmail message ids already entered (pickCodeMessage only)
  */
 
@@ -171,9 +167,8 @@ export function parseSiteCodeMessage(msg, opts) {
     const hostKey = siteKey(host);
     const byDomain = fromKey !== '' && fromKey === hostKey;
     const byHost = text.toLowerCase().includes(host);
-    const company = normalizeCompany(opts.company ?? '');
-    const byCompany = company.length >= MIN_COMPANY_LEN && ` ${normalizeCompany(text)} `.includes(` ${company} `);
-    if (!byDomain && !byHost && !byCompany) return null;
+    // D1: no company-name rule. Listing data can be planted, so a name match could type another service's code.
+    if (!byDomain && !byHost) return null;
 
     const found = candidates(text);
     if (found.size === 1) return { code: [...found][0] };

@@ -269,3 +269,70 @@ export async function findVerificationMessage(o) {
   }
   return { ok: true, code: null, link: null };
 }
+
+/**
+ * @typedef {{ ok: true, messages: any[] } | { ok: false, reason: string }} RecentMessagesResult
+ */
+
+/**
+ * The newest (at most 10) full Gmail messages received after `sentAfterMs`, for the employer-site account
+ * code step (PR C2, B7). The query is `after:<seconds>` only: NO sender filter and no wording filter; the
+ * eligibility rules live in src/apply/account-code.js. Message bodies are never logged here. Never throws:
+ * auth and network problems are `{ ok: false, reason }` (gmail_auth_* for an auth state, gmail_*_401).
+ * @param {{ tokenFile: string, sentAfterMs: number, fetch?: typeof fetch,
+ *   deps?: { readTokenFile?: Function, makeOAuthClient?: Function, getAccessToken?: Function } }} o
+ * @returns {Promise<RecentMessagesResult>}
+ */
+export async function listRecentMessages(o) {
+  if (typeof o.tokenFile !== 'string' || !o.tokenFile) return { ok: false, reason: 'no_token_file' };
+  const { state, accessToken } = await classifyAndConnect(o.tokenFile, { gmailRead: true }, o.deps ?? {});
+  if (state.state !== 'ok' || !accessToken) return { ok: false, reason: `gmail_auth_${state.state}` };
+
+  const fetchFn = o.fetch ?? fetch;
+  const listUrl = new URL(GMAIL_MESSAGES_URL);
+  listUrl.searchParams.set('q', `after:${Math.floor(o.sentAfterMs / 1000)}`);
+  listUrl.searchParams.set('maxResults', '10');
+  const authHeader = { Authorization: `Bearer ${accessToken}` };
+
+  let listRes;
+  try {
+    listRes = await fetchFn(listUrl.toString(), { headers: authHeader });
+  } catch (err) {
+    return { ok: false, reason: `gmail_list_network_error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) };
+  }
+  if (listRes.status === 401) return { ok: false, reason: 'gmail_list_401' };
+  if (listRes.status !== 200) return { ok: false, reason: `gmail_list_http_${listRes.status}` };
+  /** @type {any} */
+  let listJson;
+  try {
+    listJson = await listRes.json();
+  } catch {
+    return { ok: false, reason: 'gmail_list_bad_json' };
+  }
+  const ids = Array.isArray(listJson.messages) ? listJson.messages.slice(0, 10).map((/** @type {any} */ m) => String(m.id)) : [];
+
+  /** @type {any[]} */
+  const messages = [];
+  for (const id of ids) {
+    let getRes;
+    try {
+      getRes = await fetchFn(`${GMAIL_MESSAGES_URL}/${id}?format=full`, { headers: authHeader });
+    } catch {
+      continue;
+    }
+    if (getRes.status === 401) return { ok: false, reason: 'gmail_get_401' };
+    if (getRes.status !== 200) continue;
+    try {
+      const m = await getRes.json();
+      if (m && typeof m === 'object') messages.push({ ...m, id: String(m.id ?? id) });
+    } catch {
+      continue;
+    }
+  }
+  return { ok: true, messages };
+}
+
+/** True for a Gmail reason that means "the owner's Gmail auth is not usable" (A10). @param {string} reason */
+export function isGmailAuthReason(reason) {
+  return /^gmail_auth_/.test(reason) || reason === 'no_token_file' || /_401$/.test(reason);
+}

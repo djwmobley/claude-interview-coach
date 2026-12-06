@@ -1,0 +1,386 @@
+// @ts-check
+/**
+ * The scripted employer-site account step (PR C2). The model never sees it, the same as Workday.
+ *
+ * accountStep(cap, ctx, { source, acct, skipHost }) is entered ONLY from the three company_site park points
+ * (login_wall, revealed_no_form, account_wall) and returns:
+ *   null                    no account context (no email in the bank, no ctx.credentialsFor or ctx.gmailCodeFor,
+ *                           an identity-provider host, or the credential store is unavailable): the caller parks
+ *                           exactly as it did before this PR;
+ *   { outcome: 'continue' } the account step finished; the page loop re-reads the page;
+ *   { outcome: 'needs_human', pendingQuestion }  a park with a reason in pendingQuestion.assisted_reason.
+ *
+ * Rules (spec C2, A8 to A11, B5 to B9, D1, D2):
+ *   - sign in or create is decided by the credential store, never by the page: a saved credential means
+ *     sign_in, none means create. A wrong panel needs exactly ONE control named for the other panel.
+ *   - the credential is keyed by the host the account form loaded on (ctx.credentialsFor(formHost)).
+ *   - create: extra required fields park BEFORE anything is saved; the password is generated and saved to the
+ *     credential store BEFORE any field is filled; a rejection KEEPS the credential; "account already exists"
+ *     right after our own write deletes it.
+ *   - codes: record sentAfterMs at the click that triggers the email, poll Gmail 6 times 15 s apart, take the
+ *     newest eligible message once (spent ids are never typed again).
+ *   - passwords: filled with cap.fill only, never logged, never in a pendingQuestion; every fill error is
+ *     rethrown WITHOUT its value; the password inputs are cleared on every exit (finally), before the caller
+ *     takes any screenshot.
+ *   - one account attempt per run: a second entry parks account_loop.
+ * A captcha is never solved here: the landing checks detect and park it before this step is reached.
+ */
+import { classifyAccountForm, isEmail, isCodeField } from './account-form.js';
+import { pickCodeMessage } from './account-code.js';
+import { isGmailAuthReason } from './gmail-verify.js';
+
+const PW_SEL = 'input[type="password"]';
+const pwAt = (/** @type {number} */ i) => `${PW_SEL}:visible >> nth=${i}`;
+const CLICKABLE_SEL = 'button, [role="button"], a[role="button"], input[type="submit"], input[type="button"]';
+const ERROR_SEL = '[role="alert"], .error, .errors, .field-error, .form-error, .error-message, [class*="error" i]:not(input)';
+
+const POLLS = 6;
+const POLL_GAP_MS = 15000;
+const OBSERVE_POLLS = 4;
+const OBSERVE_GAP_MS = 1000;
+const MAX_STEPS = 8;
+
+const EXISTS_RE = /\b(?:account|user|e-?mail|address)\b[^.]{0,50}\b(?:already (?:exists?|registered|in use|taken|associated|been (?:registered|taken|used))|is taken)\b|\balready (?:registered|exists)\b/i;
+const SIGN_IN_TOGGLE_RE = /sign in|log in|login/i;
+const CREATE_TOGGLE_RE = /create|register|sign up/i;
+const THIRD_PARTY_RE = /\bwith\b|google|linkedin|microsoft|apple|facebook|github|sso/i;
+const SIGN_IN_SUBMIT_RE = /^(?:sign in|log in|login|continue|next)\b/i;
+const CREATE_SUBMIT_RE = /\b(?:create|register|sign up|join|continue|next)\b/i;
+const CODE_SUBMIT_RE = /\b(?:verify|continue|confirm|next|sign in|log in)\b/i;
+const NEXT_RE = /^(?:next|continue)\b[^a-z0-9]*$/i;
+
+/** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
+const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
+/** CSS attribute value escape. @param {string} v */
+const esc = (v) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+/**
+ * @param {any} ctx
+ * @param {string} reason
+ * @param {string} label
+ * @param {Record<string, unknown>} [extra]
+ */
+function park(ctx, reason, label, extra = {}) {
+  return { outcome: /** @type {const} */ ('needs_human'), pendingQuestion: { kind: 'unrecognized_page', label, page_url: ctx.applyUrl ?? null, assisted_reason: reason, ...extra } };
+}
+
+/**
+ * A park that points at the saved credential (kind 'credential' needs a username: the account email, never a password).
+ * @param {any} ctx @param {string} reason @param {string} label @param {string} target @param {string} username
+ */
+function parkCredential(ctx, reason, label, target, username) {
+  return { outcome: /** @type {const} */ ('needs_human'), pendingQuestion: { kind: 'credential', target, username, label, page_url: ctx.applyUrl ?? null, assisted_reason: reason } };
+}
+
+/** A selector for a snapshot field: id, then name, then the type. @param {any} f @param {string} [fallback] */
+function fieldSelector(f, fallback = 'input:visible >> nth=0') {
+  if (f && f.id) return `[id="${esc(String(f.id))}"]`;
+  if (f && f.name) return `[name="${esc(String(f.name))}"]:visible >> nth=0`;
+  if (f && f.type === 'email') return 'input[type="email"]:visible >> nth=0';
+  return fallback;
+}
+
+/**
+ * cap.fill with the value never escaping: any error is rethrown with a fixed message (B9).
+ * @param {any} cap @param {string} selector @param {string} value @param {string} what
+ */
+async function safeFill(cap, selector, value, what) {
+  try {
+    await cap.fill(selector, value);
+  } catch {
+    throw new Error(`account step: filling the ${what} field failed`);
+  }
+}
+
+/** Empty every visible password input. Best effort, never throws. @param {any} cap */
+async function clearPasswords(cap) {
+  try {
+    const els = await cap.waitFor(PW_SEL, { all: true, optional: true, state: 'visible', timeoutMs: 300 });
+    const n = Array.isArray(els) ? Math.min(els.length, 4) : 0;
+    for (let i = 0; i < n; i += 1) {
+      try { await cap.fill(pwAt(i), ''); } catch { /* a field that vanished is already clear */ }
+    }
+  } catch { /* nothing to clear */ }
+}
+
+/**
+ * @param {any} cap
+ * @param {any} ctx
+ * @param {{ source: 'login_wall'|'revealed_no_form'|'account_wall', acct: { used: boolean }, skipHost?: (host: string) => boolean }} opts
+ * @returns {Promise<null | { outcome: 'continue' } | { outcome: 'needs_human', pendingQuestion: any }>}
+ */
+export async function accountStep(cap, ctx, opts) {
+  const email = typeof ctx?.profile?.email === 'string' ? ctx.profile.email.trim() : '';
+  if (!email.includes('@') || typeof ctx.credentialsFor !== 'function' || typeof ctx.gmailCodeFor !== 'function') return null;
+  const acct = opts.acct;
+  if (acct.used) {
+    return park(ctx, 'account_loop', 'A sign-in or account step was already tried in this run and the page still asks for one; nothing more is attempted. Apply by hand.');
+  }
+  /** @param {Record<string, unknown>} f */
+  const log = (f) => { if (typeof ctx.log === 'function') ctx.log({ evt: 'account_step', ...f }); };
+  const now = typeof ctx.nowMs === 'function' ? ctx.nowMs : Date.now;
+  const sleep = typeof ctx.sleep === 'function' ? ctx.sleep : (/** @type {number} */ ms) => new Promise((r) => { setTimeout(r, ms); });
+
+  const state = await cap.pageState();
+  let formHost = '';
+  try { formHost = new URL(String(state.url)).hostname.toLowerCase(); } catch { formHost = ''; }
+  if (!formHost) return park(ctx, 'account_form_unclear', 'The page address could not be read; the account form was not touched. Apply by hand.');
+  if (typeof opts.skipHost === 'function' && opts.skipHost(formHost)) return null;
+
+  let creds;
+  try {
+    creds = ctx.credentialsFor(formHost);
+  } catch {
+    log({ outcome: 'host_not_storable' });
+    return park(ctx, 'account_form_unclear', 'The account form is on a host a credential cannot be saved for (an IP address or a port); it was not touched. Apply by hand.');
+  }
+  /** @type {{ username: string, password: string }|null} */
+  let credential = null;
+  try {
+    const stored = await creds.read();
+    if (stored && typeof stored.username === 'string' && typeof stored.password === 'string') credential = { username: stored.username, password: stored.password };
+  } catch {
+    log({ outcome: 'store_unavailable' });
+    return null;
+  }
+
+  acct.used = true;
+  log({ outcome: 'enter', source: opts.source, saved_credential: credential !== null });
+  try {
+    return await drive({ cap, ctx, opts, email, formHost, creds, credential, log, now, sleep });
+  } finally {
+    await clearPasswords(cap);
+  }
+}
+
+/**
+ * @param {{ cap: any, ctx: any, opts: any, email: string, formHost: string, creds: any, credential: {username: string, password: string}|null, log: (f: Record<string, unknown>) => void, now: () => number, sleep: (ms: number) => Promise<void> }} d
+ */
+async function drive(d) {
+  const { cap, ctx, creds, formHost, log, now, sleep } = d;
+  let credential = d.credential;
+  /** True only while the credential in `credential` was written by THIS run. */
+  let wroteHere = false;
+  let didIdentifier = false;
+  let didSignIn = false;
+  let didCreate = false;
+  /** The time of the click that triggered the email. */
+  let triggerMs = /** @type {number|null} */ (null);
+  const spent = new Set();
+
+  const credPark = (/** @type {string} */ reason, /** @type {string} */ label) => parkCredential(ctx, reason, label, creds.target, credential?.username ?? d.email);
+  const signInRejected = () => credPark('account_sign_in_rejected', 'The saved credential was rejected at sign-in (no second account is created). Update the saved password for this site, then resume.');
+  const createRejected = () => credPark('account_create_rejected', `Account creation was rejected; credential saved; account may not exist (saved as ${creds.target}). Sign in by hand or fix the saved password, then resume.`);
+  const codeRejected = () => park(ctx, 'account_code_rejected', 'The emailed code was rejected; nothing more is typed. Apply by hand.');
+  const unclear = () => park(ctx, 'account_form_unclear', 'The account form is not one this flow can read with certainty; nothing was submitted. Apply by hand.');
+
+  /** @returns {Promise<any>} */
+  const read = async () => {
+    const snap = await cap.accountFormState();
+    return snap;
+  };
+  /** Click the one control in `texts` matching `re`; null when there is not exactly one. @param {string[]} texts @param {RegExp} re */
+  const uniqueMatch = (texts, re) => {
+    const hits = texts.filter((t) => re.test(t.trim()));
+    return hits.length === 1 ? hits[0] : null;
+  };
+  /** Submit the form: the one matching control, else Enter in `enterSel`. @param {any} form @param {RegExp} re @param {string} enterSel */
+  const submit = async (form, re, enterSel) => {
+    const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? ''));
+    const hit = uniqueMatch(texts, re);
+    triggerMs = now();
+    if (hit) {
+      const r = await cap.clickSingle(CLICKABLE_SEL, { names: [norm(hit)] });
+      if (r && r.clicked) { if (typeof cap.settle === 'function') await cap.settle(5000); return; }
+    }
+    await cap.press(enterSel, 'Enter');
+    if (typeof cap.settle === 'function') await cap.settle(5000);
+  };
+
+  /** Poll the page after a submit until the form class changes, an error shows, or the polls run out. @param {string} submitted */
+  const observe = async (submitted) => {
+    /** @type {{ snap: any, cls: string, error: boolean, exists: boolean }} */
+    let last = { snap: null, cls: submitted, error: false, exists: false };
+    for (let i = 0; i < OBSERVE_POLLS; i += 1) {
+      const snap = await read();
+      const cls = classifyAccountForm(snap, { source: 'login_wall' });
+      const text = String((await cap.pageState()).text ?? '');
+      const exists = EXISTS_RE.test(text);
+      const err = Boolean(await cap.waitFor(ERROR_SEL, { optional: true, state: 'visible', timeoutMs: 300 }));
+      last = { snap, cls, error: err, exists };
+      if (cls !== submitted || err || exists) break;
+      if (i < OBSERVE_POLLS - 1) await sleep(OBSERVE_GAP_MS);
+    }
+    return last;
+  };
+
+  /** Click the one toggle control for `want` ('sign_in' | 'create'); null on success, else a park. @param {'sign_in'|'create'} want */
+  const toggleTo = async (want) => {
+    const re = want === 'sign_in' ? SIGN_IN_TOGGLE_RE : CREATE_TOGGLE_RE;
+    const listed = await cap.listControls();
+    const hits = (listed.controls ?? []).filter((/** @type {any} */ c) => re.test(String(c.name)) && !THIRD_PARTY_RE.test(String(c.name)));
+    if (hits.length !== 1) {
+      return park(ctx, 'account_toggle_missing', `The page shows the ${want === 'sign_in' ? 'create-account' : 'sign-in'} form and has no single control for the other one; nothing was filled. Apply by hand.`);
+    }
+    const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${hits[0].idx}"]`, {});
+    if (!r || !r.clicked) return park(ctx, 'account_toggle_missing', 'The sign-in or create-account control could not be clicked; nothing was filled. Apply by hand.');
+    if (typeof cap.settle === 'function') await cap.settle(5000);
+    const again = classifyAccountForm(await read(), { source: 'login_wall' });
+    if (again !== want) return park(ctx, 'account_toggle_missing', 'The page did not switch to the expected form; nothing was filled. Apply by hand.');
+    return null;
+  };
+
+  /** @param {any} snap @returns {any} the one visible form */
+  const formOf = (snap) => snap.forms[0];
+  /** @param {any} form @returns {any} the one email field */
+  const emailOf = (form) => form.fields.find((/** @type {any} */ f) => isEmail(f));
+
+  /** Fill and submit sign-in with the saved credential. */
+  const doSignIn = async (/** @type {any} */ snap) => {
+    const form = formOf(snap);
+    const c = /** @type {{ username: string, password: string }} */ (credential);
+    log({ action: 'sign_in' });
+    await safeFill(cap, fieldSelector(emailOf(form)), c.username, 'email');
+    await safeFill(cap, pwAt(0), c.password, 'password');
+    didSignIn = true;
+    await submit(form, SIGN_IN_SUBMIT_RE, pwAt(0));
+  };
+
+  /** Create: extra required fields park first; then generate, SAVE, fill, submit. @returns {Promise<any>} a park, or null once submitted */
+  const doCreate = async (/** @type {any} */ snap) => {
+    const form = formOf(snap);
+    const em = emailOf(form);
+    const extras = form.fields.filter((/** @type {any} */ f) => f !== em && f.required === true);
+    if (extras.length > 0) {
+      log({ outcome: 'create_extra_fields', count: extras.length });
+      return park(ctx, 'account_create_rejected', 'The account form asks for more than an email and a password; nothing was saved or filled. Create the account by hand.');
+    }
+    const password = creds.generatePassword();
+    try {
+      await creds.write(d.email, password);
+    } catch {
+      log({ outcome: 'store_write_failed' });
+      return { storeFailed: true };
+    }
+    credential = { username: d.email, password };
+    wroteHere = true;
+    log({ action: 'create' });
+    await safeFill(cap, fieldSelector(em), d.email, 'email');
+    await safeFill(cap, pwAt(0), password, 'password');
+    if ((Number(form.passwordCount) || 0) >= 2) await safeFill(cap, pwAt(1), password, 'password');
+    didCreate = true;
+    await submit(form, CREATE_SUBMIT_RE, pwAt(0));
+    return null;
+  };
+
+  /** Poll Gmail for the code, type it once, submit. @returns {Promise<any>} a park, or null once typed and submitted */
+  const doCode = async (/** @type {any} */ snap) => {
+    if (triggerMs === null) return unclear();
+    const form = formOf(snap);
+    const codeFld = form.fields.find((/** @type {any} */ f) => isCodeField(f));
+    let sawLink = false;
+    for (let i = 0; i < POLLS; i += 1) {
+      if (i > 0) await sleep(POLL_GAP_MS);
+      const r = await ctx.gmailCodeFor(formHost, triggerMs);
+      if (!r || r.ok !== true) {
+        const why = String(r && r.reason ? r.reason : 'gmail_error');
+        log({ gmail_poll: i + 1, ok: false });
+        if (isGmailAuthReason(why)) return park(ctx, 'account_gmail_auth', 'Gmail could not be read for the emailed code (re-authorize Google); nothing more is typed. Apply by hand or re-authorize and resume.');
+        continue;
+      }
+      const messages = Array.isArray(r.messages) ? r.messages : [];
+      log({ gmail_poll: i + 1, ok: true, messages: messages.length });
+      const pick = pickCodeMessage(messages, { sentAfterMs: triggerMs, siteHost: formHost, spent });
+      if (pick && 'code' in pick) {
+        spent.add(pick.id);
+        log({ action: 'code_typed' });
+        await safeFill(cap, fieldSelector(codeFld, 'input:visible >> nth=0'), pick.code, 'code');
+        await submit(form, CODE_SUBMIT_RE, fieldSelector(codeFld, 'input:visible >> nth=0'));
+        return null;
+      }
+      if (pick && 'link' in pick) sawLink = true;
+    }
+    log({ outcome: 'code_not_found', link: sawLink });
+    return park(ctx, 'account_code_not_found', sawLink
+      ? 'The site emailed a confirmation link, not a code; this flow does not follow links. Confirm the account by hand, then resume.'
+      : 'No emailed code arrived in time (or none was from this site); nothing more is typed. Apply by hand.', sawLink ? { link: true } : {});
+  };
+
+  let source = /** @type {'login_wall'|'revealed_no_form'|'account_wall'|null} */ (d.opts.source);
+  /** @type {null|'identifier'|'sign_in'|'create'|'code'} */
+  let last = null;
+  for (let step = 0; step < MAX_STEPS; step += 1) {
+    let snap;
+    let cls;
+    if (last === null) {
+      snap = await read();
+      cls = classifyAccountForm(snap, { source: source ?? 'login_wall' });
+    } else {
+      const o = await observe(last);
+      snap = o.snap;
+      cls = o.cls;
+      if (o.exists && last === 'create') {
+        let deleted = false;
+        if (wroteHere && typeof creds.delete === 'function') {
+          try { await creds.delete(); deleted = true; } catch { log({ outcome: 'credential_delete_failed' }); }
+        }
+        log({ outcome: 'account_exists', credential_deleted: deleted });
+        if (deleted) credential = null;
+        return parkCredential(ctx, 'account_exists_no_credential', 'The page says an account already exists for this email and no credential is saved for it. Save the existing password (it is keyed by this host), then resume.', creds.target, d.email);
+      }
+      if (last === 'identifier') {
+        if (o.cls === 'identifier' || o.cls === 'unclear') return unclear();
+      } else if (o.error || o.cls === last) {
+        if (last === 'create') return createRejected();
+        if (last === 'sign_in') return signInRejected();
+        return codeRejected();
+      } else if (cls === 'unclear') {
+        return { outcome: /** @type {const} */ ('continue') };
+      }
+    }
+    source = null;
+
+    if (cls === 'identifier') {
+      if (didIdentifier || last !== null && last !== 'identifier') return unclear();
+      const form = formOf(snap);
+      log({ action: 'identifier' });
+      await safeFill(cap, fieldSelector(emailOf(form)), d.email, 'email');
+      didIdentifier = true;
+      triggerMs = now();
+      const next = form.controls.map((/** @type {any} */ c) => String(c?.text ?? '')).find((/** @type {string} */ t) => NEXT_RE.test(t.trim()));
+      const r = next ? await cap.clickSingle(CLICKABLE_SEL, { names: [norm(next)] }) : null;
+      if (!r || !r.clicked) return unclear();
+      if (typeof cap.settle === 'function') await cap.settle(5000);
+      last = 'identifier';
+      continue;
+    }
+    if (cls === 'code') {
+      const p = await doCode(snap);
+      if (p) return p;
+      last = 'code';
+      continue;
+    }
+    if (cls === 'sign_in' || cls === 'create') {
+      const want = credential ? 'sign_in' : 'create';
+      if (cls !== want) {
+        const t = await toggleTo(want);
+        if (t) return t;
+        snap = await read();
+      }
+      if (want === 'sign_in') {
+        if (didSignIn) return signInRejected();
+        await doSignIn(snap);
+        last = 'sign_in';
+      } else {
+        if (didCreate) return createRejected();
+        const p = await doCreate(snap);
+        if (p && p.storeFailed) return null;
+        if (p) return p;
+        last = 'create';
+      }
+      continue;
+    }
+    return unclear();
+  }
+  return unclear();
+}
