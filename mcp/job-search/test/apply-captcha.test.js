@@ -134,6 +134,32 @@ describe('solved widgets do not park', () => {
     assert.deepEqual(await detectCaptcha(cap, { solveWaitMs: 0 }), { kind: 'turnstile', via: 'frame' });
   });
 
+  const hcUrl = 'https://newassets.hcaptcha.com/captcha/v1/a/hcaptcha.html';
+
+  test('one solved widget plus one unsolved widget parks', async () => {
+    const cap = fakeCap({
+      frames: () => [{ url: tsUrl, text: '' }, { url: hcUrl, text: 'Verify' }],
+      waitFor: (/** @type {string} */ _sel, /** @type {any} */ o) => (o?.all ? [{ name: 'cf-turnstile-response', value: 'tok' }, { name: 'h-captcha-response', value: '' }] : null),
+    });
+    assert.ok(await detectCaptcha(cap, { solveWaitMs: 0 }));
+  });
+
+  test('two solved widgets (token and frame success) clear', async () => {
+    const cap = fakeCap({
+      frames: () => [{ url: tsUrl, text: '' }, { url: hcUrl, text: 'Success!' }],
+      waitFor: (/** @type {string} */ _sel, /** @type {any} */ o) => (o?.all ? [{ name: 'cf-turnstile-response', value: 'tok' }, { name: 'h-captcha-response', value: '' }] : null),
+    });
+    assert.equal(await detectCaptcha(cap, { solveWaitMs: 0 }), null);
+  });
+
+  test('a single solved widget still clears', async () => {
+    const cap = fakeCap({
+      frames: () => [{ url: tsUrl, text: '' }],
+      waitFor: (/** @type {string} */ _sel, /** @type {any} */ o) => (o?.all ? [{ name: 'cf-turnstile-response', value: 'tok' }] : null),
+    });
+    assert.equal(await detectCaptcha(cap, { solveWaitMs: 0 }), null);
+  });
+
   test('a widget that reaches success within the bounded wait does not park', async () => {
     let polls = 0;
     const cap = fakeCap({ frames: () => [{ url: tsUrl, text: polls >= 3 ? 'Success!' : 'Verifying...' }] });
