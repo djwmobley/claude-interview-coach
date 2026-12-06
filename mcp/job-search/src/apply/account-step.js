@@ -106,12 +106,14 @@ async function clearPasswords(cap) {
 /**
  * @param {any} cap
  * @param {any} ctx
- * @param {{ source: 'login_wall'|'revealed_no_form'|'account_wall', acct: { used: boolean }, skipHost?: (host: string) => boolean }} opts
+ * @param {{ source: 'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file', acct: { used: boolean }, skipHost?: (host: string) => boolean, gate?: boolean, formId?: string|null }} opts
+ *   gate: for apply_form_no_file only, the caller's "apply" signal (form id, URL path or form action); false returns null untouched.
  * @returns {Promise<null | { outcome: 'continue' } | { outcome: 'needs_human', pendingQuestion: any }>}
  */
 export async function accountStep(cap, ctx, opts) {
   const email = typeof ctx?.profile?.email === 'string' ? ctx.profile.email.trim() : '';
   if (!email.includes('@') || typeof ctx.credentialsFor !== 'function' || typeof ctx.gmailCodeFor !== 'function') return null;
+  if (opts.source === 'apply_form_no_file' && opts.gate !== true) return null;
   const acct = opts.acct;
   if (acct.used) {
     return park(ctx, 'account_loop', 'A sign-in or account step was already tried in this run and the page still asks for one; nothing more is attempted. Apply by hand.');
@@ -123,7 +125,8 @@ export async function accountStep(cap, ctx, opts) {
 
   const state = await cap.pageState();
   let formHost = '';
-  try { formHost = new URL(String(state.url)).hostname.toLowerCase(); } catch { formHost = ''; }
+  let formPath = '';
+  try { const u = new URL(String(state.url)); formHost = u.hostname.toLowerCase(); formPath = u.pathname; } catch { formHost = ''; }
   if (!formHost) return park(ctx, 'account_form_unclear', 'The page address could not be read; the account form was not touched. Apply by hand.');
   if (typeof opts.skipHost === 'function' && opts.skipHost(formHost)) return null;
 
@@ -147,14 +150,14 @@ export async function accountStep(cap, ctx, opts) {
   acct.used = true;
   log({ outcome: 'enter', source: opts.source, saved_credential: credential !== null });
   try {
-    return await drive({ cap, ctx, opts, email, formHost, creds, credential, log, now, sleep });
+    return await drive({ cap, ctx, opts, email, formHost, formPath, creds, credential, log, now, sleep });
   } finally {
     await clearPasswords(cap);
   }
 }
 
 /**
- * @param {{ cap: any, ctx: any, opts: any, email: string, formHost: string, creds: any, credential: {username: string, password: string}|null, log: (f: Record<string, unknown>) => void, now: () => number, sleep: (ms: number) => Promise<void> }} d
+ * @param {{ cap: any, ctx: any, opts: any, email: string, formHost: string, formPath: string, creds: any, credential: {username: string, password: string}|null, log: (f: Record<string, unknown>) => void, now: () => number, sleep: (ms: number) => Promise<void> }} d
  */
 async function drive(d) {
   const { cap, ctx, creds, formHost, log, now, sleep } = d;
@@ -307,7 +310,8 @@ async function drive(d) {
       : 'No emailed code arrived in time (or none was from this site); nothing more is typed. Apply by hand.', sawLink ? { link: true } : {});
   };
 
-  let source = /** @type {'login_wall'|'revealed_no_form'|'account_wall'|null} */ (d.opts.source);
+  let source = /** @type {'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file'|null} */ (d.opts.source);
+  const formPath = String(d.formPath ?? '');
   /** @type {null|'identifier'|'sign_in'|'create'|'code'} */
   let last = null;
   for (let step = 0; step < MAX_STEPS; step += 1) {
@@ -315,7 +319,9 @@ async function drive(d) {
     let cls;
     if (last === null) {
       snap = await read();
-      cls = classifyAccountForm(snap, { source: source ?? 'login_wall' });
+      cls = classifyAccountForm(snap, source === 'apply_form_no_file'
+        ? { source, formId: String(d.opts.formId ?? ''), path: formPath }
+        : { source: source ?? 'login_wall' });
     } else {
       const o = await observe(last);
       snap = o.snap;

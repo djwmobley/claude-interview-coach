@@ -8,7 +8,7 @@
  *
  * Eligibility (A1 as amended by D1). A message is considered only when at least one holds:
  *   (a) siteKey(From domain) === siteKey(form host);
- *   (b) the lowercased subject or body contains the lowercased form host.
+ *   (b) the subject or body names the form host as a whole hostname (a boundary on both sides, not a substring).
  * There is no company-name rule (listing data can be planted: a fake "Chase" posting must not get a real
  * Chase code typed into an attacker's page), no vendor or sender list and no DKIM check.
  *
@@ -47,6 +47,11 @@ export function siteKey(host) {
   const tld = labels[labels.length - 1];
   const take = tld.length === 2 && SECOND_LEVEL.has(labels[labels.length - 2]) ? 3 : 2;
   return labels.slice(-take).join('.');
+}
+
+/** @param {string} s */
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** @param {string} s */
@@ -166,7 +171,8 @@ export function parseSiteCodeMessage(msg, opts) {
     const fromKey = at >= 0 ? siteKey(addr.slice(at + 1).replace(/[>\s]+$/, '')) : '';
     const hostKey = siteKey(host);
     const byDomain = fromKey !== '' && fromKey === hostKey;
-    const byHost = text.toLowerCase().includes(host);
+    // Rule (b): the host must stand as a whole hostname, so "ase.com" never matches inside "chase.com", "my_ase.com" or "ase.com.evil.io".
+    const byHost = new RegExp('(^|[^a-z0-9_-])' + escapeRegExp(host) + '(?![a-z0-9_-]|\\.[a-z0-9])', 'i').test(text);
     // D1: no company-name rule. Listing data can be planted, so a name match could type another service's code.
     if (!byDomain && !byHost) return null;
 

@@ -200,3 +200,79 @@ describe('PR-M resume at form_url skips the account step', () => {
     assert.equal(/** @type {any} */ (r).pendingQuestion.assisted_reason, 'login_wall');
   });
 });
+
+describe('apply_form_no_file hook (H4)', () => {
+  const APPLY_URL = 'https://www.michaelpage.example/job-apply/123';
+  const NOFILE = (/** @type {string} */ id) => ({ id, text: 'First name Email Next', hasFile: false });
+  const idSnap = (/** @type {any} */ o = {}) => snapOf({ controls: [{ text: 'Next' }], ...o });
+  const pages = (/** @type {{ url?: string, id?: string, action?: string }} */ o = {}) => ({
+    start: { url: o.url ?? APPLY_URL, forms: [NOFILE(o.id ?? 'mp-job-apply-new-variant-two-form')], snap: idSnap({ action: o.action ?? '/auth' }), on: { next: 'signin' } },
+    signin: { url: o.url ?? APPLY_URL, forms: [NOFILE('x')], snap: SIGN_IN(), on: { 'sign in': 'form' } },
+    form: FORM,
+  });
+  const withSpy = (/** @type {any} */ c) => {
+    /** @type {string[]} */
+    const calls = [];
+    const orig = c.ctx.credentialsFor;
+    c.ctx.credentialsFor = (/** @type {string} */ h) => { calls.push(h); return orig(h); };
+    return calls;
+  };
+  const STORED = { username: 'me@example.com', password: STORED_PW };
+
+  test('App 52 shape: email + Next, no file input, apply URL: identifier flow runs with source apply_form_no_file', async () => {
+    const s = fakeSite(pages(), 'start');
+    const c = makeCtx({ stored: STORED });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'ok', JSON.stringify(r));
+    assert.ok(s.fills.some((f) => f.value === 'me@example.com'));
+    assert.ok(c.logs.some((l) => l.evt === 'account_step' && l.outcome === 'enter' && l.source === 'apply_form_no_file'));
+  });
+  test('no "apply" in the form id, action or URL: parks no_resume_upload and the account step never runs', async () => {
+    const s = fakeSite(pages({ url: 'https://careers.acme-hr.com/jobs/123', id: 'f1' }), 'start');
+    const c = makeCtx({ stored: STORED });
+    const calls = withSpy(c);
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'needs_human');
+    assert.equal(/** @type {any} */ (r).pendingQuestion.assisted_reason, 'no_resume_upload');
+    assert.equal(calls.length, 0);
+    assert.equal(s.fills.length, 0);
+  });
+  test('the gate also passes on the snapshot form action', async () => {
+    const s = fakeSite(pages({ url: 'https://careers.acme-hr.com/jobs/123', id: 'f1', action: '/apply/start' }), 'start');
+    const c = makeCtx({ stored: STORED });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(r.outcome, 'ok', JSON.stringify(r));
+  });
+  test('a file input exists elsewhere on the page: parks as today, account step not called', async () => {
+    const s = fakeSite(pages(), 'start');
+    const wf = s.cap.waitFor;
+    s.cap.waitFor = async (/** @type {string} */ sel, /** @type {any} */ o) => (sel === COMPANY_SITE_FORM_SELECTOR ? [{ tagName: 'form', id: 'other', text: 'zzz' }] : wf(sel, o));
+    const c = makeCtx({ stored: STORED });
+    const calls = withSpy(c);
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(/** @type {any} */ (r).pendingQuestion.assisted_reason, 'no_resume_upload');
+    assert.equal(calls.length, 0);
+  });
+  test('an alert-like form id fails the identifier check: the account park replaces no_resume_upload, nothing typed', async () => {
+    const s = fakeSite(pages({ id: 'job-alert-apply' }), 'start');
+    const c = makeCtx({ stored: STORED });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(/** @type {any} */ (r).pendingQuestion.assisted_reason, 'account_form_unclear');
+    assert.equal(s.fills.length, 0);
+  });
+  test('without an account context the park is no_resume_upload as today', async () => {
+    const s = fakeSite(pages(), 'start');
+    const c = makeCtx({ account: false });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(/** @type {any} */ (r).pendingQuestion.assisted_reason, 'no_resume_upload');
+  });
+  test('a second entry after an account step parks no_resume_upload, never account_loop', async () => {
+    const p = /** @type {any} */ (pages());
+    p.signin = { url: APPLY_URL, forms: [NOFILE('mp-job-apply')], snap: SIGN_IN(), on: { 'sign in': 'start2' } };
+    p.start2 = { url: APPLY_URL, forms: [NOFILE('mp-job-apply')], snap: { formCount: 0, forms: [], hasFileInput: false }, on: {} };
+    const s = fakeSite(p, 'start');
+    const c = makeCtx({ stored: STORED });
+    const r = await companySite.prepare(/** @type {any} */ (s.cap), c.ctx);
+    assert.equal(/** @type {any} */ (r).pendingQuestion.assisted_reason, 'no_resume_upload');
+  });
+});
