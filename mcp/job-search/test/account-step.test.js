@@ -236,12 +236,34 @@ describe('accountStep: profile form', () => {
       await run(s, makeCtx());
       assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0, label);
     }
-    const ticks = ['By checking this box, I have read and agree to the Consent and Privacy Policy*', 'I accept the Terms of Use', 'I acknowledge the Privacy Policy'];
+    const ticks = ['By checking this box, I have read and agree to the Consent and Privacy Policy*', 'I accept the Terms of Use', 'I acknowledge the Privacy Policy',
+      'I agree to the Terms and Conditions', 'I accept the Terms of Use and Privacy Policy of Acme Inc.', 'I have read the Privacy Notice for this application (required)'];
     for (const label of ticks) {
       const box = fld({ type: 'checkbox', name: 'c', id: 'cb', label });
       const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
       assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' }, label);
       assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1, label);
+    }
+  });
+  test('talent-pool and notification opt-ins that also say agree are left unticked', async () => {
+    const labels = ['I accept the terms and would like to be notified of similar roles', 'I agree to be added to the talent community per the privacy policy',
+      'I agree to the privacy policy and to be considered for future openings'];
+    for (const label of labels) {
+      const box = fld({ type: 'checkbox', name: 'm', id: 'm1', label, required: false });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      await run(s, makeCtx());
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0, label);
+    }
+  });
+  test('a box that bundles consent with a second commitment parks, whatever the wording', async () => {
+    const labels = ['I agree to the privacy policy and to join our network', 'I accept the terms and would like to hear about events',
+      'I agree to the Terms and allow Acme to share my profile',
+      'I agree to the terms, and sign me up', 'I accept the terms and join our network', 'I agree to the terms. Add me to the pool'];
+    for (const label of labels) {
+      const box = fld({ type: 'checkbox', name: 'm', id: 'm1', label, required: false });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      await run(s, makeCtx());
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0, label);
     }
   });
   test('defect 2: Submit, Save, Finish and Done are not profile submit controls', async () => {

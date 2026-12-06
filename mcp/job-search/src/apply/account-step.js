@@ -65,7 +65,20 @@ const checkboxTextOf = (f) => fieldTextOf(f).normalize('NFKC').replace(/\s+/g, '
 // in the same clause (no . ; : ! ? , or bracket between them, at most 80 characters apart). MARKETING_BOX_RE wins over it.
 // Both run on checkboxTextOf (NFKC, whitespace collapsed, lowercased). Anything else parks as account_profile_incomplete.
 const CONSENT_BOX_RE = /\b(?:agree|accept|acknowledge|have read|read and understood)\b[^.;:!?,()[\]]{0,80}?\b(?:terms(?: of (?:use|service))?|terms and conditions|privacy|policy)\b/i;
-const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news|\bsend\b|\bshare\b|\bsharing\b|posted|\bmatch|keep me|stay in touch|hear from|\bjobs? (?:alerts?|matches)\b/i;
+const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news|\bsend\b|\bshare\b|\bsharing\b|posted|\bmatch|keep me|stay in touch|hear from|notif|\btalent\b|\bsimilar\b|\bfuture\b|considered for|added to|\bjobs? (?:alerts?|matches)\b/i;
+// Pure-consent tail (failure is the default): after the CONSENT_BOX_RE match, the rest of the label must be only
+// punctuation, "(required)", a continuation of the document name ("and conditions", "of use", "policy", "notice"...) or an
+// organization/scope tail ("of|for|from" plus at most 6 plain words). Any other text (a second commitment) parks the box.
+const TAIL_PUNCT = String.raw`[\s.,;:*!]*`;
+const TAIL_DOC = String.raw`(?:policy|policies|notice|statement|and conditions|and use|of use|of service|and (?:the )?(?:privacy|cookie|data protection)(?: and (?:privacy|cookie))? (?:policy|notice|statement)|and (?:privacy|cookie)|and terms(?: of (?:use|service)| and conditions)?)`;
+const TAIL_WORD = String.raw`(?!(?:and|or|to|join|sign|add|send|keep|let|allow|consent|agree|want|would|wish|contact|share|be|receive|hear|get)\b)[\p{L}\p{N}.'-]+`;
+const TAIL_SCOPE = String.raw`(?:of|for|from)(?:\s+${TAIL_WORD}){1,6}`;
+const PURE_TAIL_RE = new RegExp(String.raw`^(?:${TAIL_PUNCT}(?:${TAIL_DOC}|${TAIL_SCOPE}|\(required\)))*${TAIL_PUNCT}$`, 'iu');
+/** True when a label that matches CONSENT_BOX_RE has only an allowed tail after the match. @param {string} t */
+const isPureConsent = (t) => {
+  const m = CONSENT_BOX_RE.exec(t);
+  return m !== null && PURE_TAIL_RE.test(t.slice(m.index + m[0].length));
+};
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
@@ -327,7 +340,8 @@ async function drive(d) {
       for (const f of cbs) {
         const t = checkboxTextOf(f);
         if (MARKETING_BOX_RE.test(t)) continue;
-        if (!CONSENT_BOX_RE.test(t) || !(f.id || f.name)) return incomplete('a checkbox is not identified as consent or marketing');
+        const own = String(f.label ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim();
+        if (!isPureConsent(own || t) || !(f.id || f.name)) return incomplete('a checkbox is not identified as consent or marketing');
         toTick.push(f);
       }
     }
