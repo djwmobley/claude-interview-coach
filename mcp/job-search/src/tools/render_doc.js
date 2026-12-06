@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { renderDoc, renderToPath, KINDS } from '../core/render.js';
+import { renderDoc, renderToPath, KINDS, allowFlagsFromDescription } from '../core/render.js';
 import { repoRoot } from '../core/config.js';
 import { linkDocument, resolveOutputPath } from '../core/documents.js';
 import { onDocumentLinked, onDocumentLinkedForApplication } from '../core/applications.js';
@@ -174,7 +174,7 @@ function siblingNameCandidates(stem, companySuffix, listingId) {
  * that branch). Picks the first candidate name that does not exist; never overwrites, never passes force,
  * never reuses an unverified sibling.
  * @param {import('pg').ClientBase} client
- * @param {{ listingId: number, kind: string, root: string, outputRoot: string, applicationId?: number, source?: string, outName?: string, allowMissing?: string[], renderFn: typeof renderToPath }} input
+ * @param {{ listingId: number, kind: string, root: string, outputRoot: string, applicationId?: number, source?: string, outName?: string, allowMissing?: string[], allowProjection?: boolean, allowPmp?: boolean, renderFn: typeof renderToPath }} input
  * @param {string} absTarget the primary target's absolute path (the one that is not reusable)
  * @param {'EMPTY_DOCX'|'EXISTS_OTHER_LISTING'|'EXISTS_UNVERIFIED'|'EXISTS_STALE'} conflictCode
  * @param {number} [otherListingId]
@@ -190,7 +190,7 @@ async function resolveSiblingForListing(client, input, absTarget, conflictCode, 
   const stem = path.basename(absTarget, ext);
   const companyRow = await client.query('SELECT company FROM ic_job_listings WHERE id = $1', [input.listingId]);
   const companySuffix = sanitizeCompanyForFilename(companyRow.rows[0]?.company ?? null);
-  const req = { kind: input.kind, source: input.source, outName: input.outName, allowMissing: input.allowMissing ?? [] };
+  const req = { kind: input.kind, source: input.source, outName: input.outName, allowMissing: input.allowMissing ?? [], allowProjection: input.allowProjection === true, allowPmp: input.allowPmp === true };
 
   for (const name of siblingNameCandidates(stem, companySuffix, input.listingId)) {
     const candidateAbs = path.join(dir, `${name}${ext}`);
@@ -223,7 +223,7 @@ async function resolveSiblingForListing(client, input, absTarget, conflictCode, 
  * non-reusable file refuses outright with its conflict code (EMPTY_DOCX, EXISTS_OTHER_LISTING, or
  * EXISTS_UNVERIFIED). A resume whose content fails the gate at link time throws STALE_RESUME (linkDocument).
  * @param {import('pg').ClientBase} client
- * @param {{ listingId: number, kind: string, outputPath: string, root?: string, applicationId?: number, source?: string, outName?: string, allowMissing?: string[], renderFn?: typeof renderToPath }} input
+ * @param {{ listingId: number, kind: string, outputPath: string, root?: string, applicationId?: number, source?: string, outName?: string, allowMissing?: string[], allowProjection?: boolean, allowPmp?: boolean, renderFn?: typeof renderToPath }} input
  * @returns {Promise<{ ok: true, document: { id: number, kind: string, rel_path: string }, application_link: any, reused: boolean, renamed_to?: string, conflict_code?: string } | { ok: false, code: string, conflict_code?: string, otherListingId?: number }>}
  */
 export async function reuseExistingDocument(client, input) {
@@ -257,9 +257,15 @@ export const tool = {
     // handler's own EXISTS/reuse_existing branching without invoking the real filesystem/preflight/Python
     // pipeline. Defaults to the real renderDoc.
     const doRender = deps.renderDocFn ?? renderDoc;
-    const result = await doRender({ kind: a.kind, source: a.source, outName: a.outName, checkOnly: a.checkOnly, force: a.force, allowMissing: a.allowMissing ?? [] });
+    // Allow flags come from the listing's posting text only; no listingId (or a non-resume) means both false.
+    let flags = { allowProjection: false, allowPmp: false };
+    if (a.listingId !== undefined && a.kind === 'resume') {
+      const row = await deps.withClient((c) => c.query('SELECT description FROM ic_job_listings WHERE id = $1', [a.listingId]));
+      flags = allowFlagsFromDescription(row?.rows?.[0]?.description);
+    }
+    const result = await doRender({ kind: a.kind, source: a.source, outName: a.outName, checkOnly: a.checkOnly, force: a.force, allowMissing: a.allowMissing ?? [], ...flags });
     try {
-      return await finishRender(a, deps, result);
+      return await finishRender(a, deps, result, flags);
     } catch (err) {
       // S3: a resume that fails the content gate at link time is a refusal, not a crash. Headless callers
       // surface it as HEADLESS_ABORT: stale_resume.
@@ -276,8 +282,9 @@ export const tool = {
  * @param {any} a validated tool args
  * @param {any} deps
  * @param {any} result renderDoc's (or the test seam's) result
+ * @param {{ allowProjection: boolean, allowPmp: boolean }} [flags] server-derived allow flags
  */
-async function finishRender(a, deps, result) {
+async function finishRender(a, deps, result, flags = { allowProjection: false, allowPmp: false }) {
   {
     if (!result.ok && result.code === 'EXISTS' && a.reuse_existing && !a.checkOnly && a.listingId !== undefined) {
       // deps.renderToPathFn is a test seam ONLY, matching deps.renderDocFn above: lets a test drive the
@@ -287,6 +294,7 @@ async function finishRender(a, deps, result) {
       const reuse = await deps.withClient((c) => reuseExistingDocument(c, {
         listingId: a.listingId, kind: a.kind, outputPath: /** @type {string} */ (result.output_path),
         applicationId: a.applicationId, source: a.source, outName: a.outName, allowMissing: a.allowMissing ?? [],
+        allowProjection: flags.allowProjection, allowPmp: flags.allowPmp,
         renderFn: renderSibling,
       }));
       if (!reuse.ok) {

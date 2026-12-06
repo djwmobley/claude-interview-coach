@@ -58,11 +58,11 @@ const clean = () => fs.readFileSync(CLEAN, 'utf8').replace(/\r\n/g, '\n');
 
 describe('render_doc preflight', () => {
   test('clean resume passes every applicable check (Northwind Advisory omitted by explicit approval)', () => {
-    const r = preflight({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowMissing: ['Northwind Advisory'] }, { root, style });
+    const r = preflight({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowMissing: ['Northwind Advisory'], allowProjection: true, allowPmp: true }, { root, style });
     const fails = r.checks.filter((c) => c.result === 'fail');
     assert.deepEqual(fails, [], JSON.stringify(fails));
     assert.equal(r.ok, true);
-    assert.equal(r.checks.length, 10);
+    assert.equal(r.checks.length, 13);
     for (const c of r.checks) assert.ok(['pass', 'fail', 'not-applicable'].includes(c.result));
   });
 
@@ -224,6 +224,89 @@ describe('render_doc preflight', () => {
     assert.equal(failing(preflight({ kind: 'cheatsheet', source: none }, { root, style }).checks, 'pmp_wording').result, 'not-applicable');
   });
 
+  describe('resume claim checks', () => {
+    const BULLET_SRC = '· Completed a formal agentic automation study identifying projected paths to a 50%\n  reduction in companywide labor hours; equipped the field sales team to\n  analyze their own performance data with AI tools.';
+    /** @param {string} bullet @param {Record<string, unknown>} [extra] */
+    const run = (bullet, extra = {}) => {
+      const src = fixture(`claim-${Math.random().toString(36).slice(2)}.md`, clean().replace(BULLET_SRC, bullet));
+      return preflight({ kind: 'resume', source: src, outName: 'N', allowMissing: ['Northwind Advisory'], ...extra }, { root, style }).checks;
+    };
+    const proj = (checks) => failing(checks, 'projection_without_scenario_ask').result;
+
+    test('baseline: the replaced bullet exists in the fixture', () => {
+      assert.ok(clean().includes(BULLET_SRC));
+    });
+
+    for (const [label, bullet] of [
+      ['50 percent', '· Ran a study showing a 50 percent cut in labor hours.'],
+      ['halved labor hours', '· Study of how automation halved labor hours.'],
+      ['labour spelling', '· Study projecting a 50% cut in labour hours.'],
+      ['man-hours', '· Study projecting a 50% cut in man-hours.'],
+      ['split across a continuation line', '· Completed a study identifying a 50%\n  reduction in companywide labor hours.'],
+    ]) {
+      test(`projection fails without a scenario ask: ${label}`, () => {
+        assert.equal(proj(run(bullet)), 'fail');
+      });
+    }
+
+    test('projection allowed only when labeled projected and with no savings or dollars', () => {
+      assert.equal(proj(run('· A study with a projected 50% cut in labor hours.', { allowProjection: true })), 'pass');
+      assert.equal(proj(run('· A study with a 50% cut in labor hours.', { allowProjection: true })), 'fail');
+      assert.equal(proj(run('· Projected 50% cut in labor hours; saved $1M.', { allowProjection: true })), 'fail');
+      assert.equal(proj(run('· Projected 50% cut in labor hours; delivered earlier.', { allowProjection: true })), 'fail');
+    });
+
+    test('a 50% figure without labor hours, or hours without a figure, passes', () => {
+      assert.equal(proj(run('· Grew revenue 50% year over year.')), 'pass');
+      assert.equal(proj(run('· Tracked labor hours weekly.')), 'pass');
+    });
+
+    test('PMP fails unless the posting asks; exact wording still enforced when allowed', () => {
+      const base = (extra = {}) => preflight({ kind: 'resume', source: 'fx/clean.md', outName: 'N', allowMissing: ['Northwind Advisory'], allowProjection: true, ...extra }, { root, style }).checks;
+      assert.equal(failing(base(), 'pmp_not_requested').result, 'fail');
+      assert.equal(failing(base({ allowPmp: true }), 'pmp_not_requested').result, 'pass');
+      const lapsed = fixture('pmp-allowed-bad.md', clean().replace('PMP (Expired 2017), Project Management Institute', 'PMP (Lapsed 2017), Project Management Institute'));
+      const checks = preflight({ kind: 'resume', source: lapsed, outName: 'N', allowMissing: ['Northwind Advisory'], allowProjection: true, allowPmp: true }, { root, style }).checks;
+      assert.equal(failing(checks, 'pmp_wording').result, 'fail');
+      const spelled = fixture('pmp-spelled.md', clean().replace('PMP (Expired 2017), Project Management Institute', 'Project Management Professional'));
+      assert.equal(failing(preflight({ kind: 'resume', source: spelled, outName: 'N', allowMissing: ['Northwind Advisory'], allowProjection: true }, { root, style }).checks, 'pmp_not_requested').result, 'fail');
+    });
+
+    test('Monat: SAP with $10M or $20M in one body bullet fails, even split across a continuation line', () => {
+      const sap = (checks) => failing(checks, 'sap_budget_conflation').result;
+      assert.equal(sap(run('· Governed the SAP S/4HANA upgrade within a $10M budget.')), 'fail');
+      assert.equal(sap(run('· Governed the SAP upgrade and\n  a $20 million IT budget.')), 'fail');
+      assert.equal(sap(run('· Governed the SAP S/4HANA upgrade.')), 'pass');
+    });
+
+    test('competencies line holding $20M+ and SAP S/4HANA passes; clean resume passes both', () => {
+      const withSap = fixture('sap-comp.md', clean().replace('($20M+) ·', '($20M+) · SAP S/4HANA ·'));
+      const checks = preflight({ kind: 'resume', source: withSap, outName: 'N', allowMissing: ['Northwind Advisory'], allowProjection: true, allowPmp: true }, { root, style }).checks;
+      assert.equal(failing(checks, 'sap_budget_conflation').result, 'pass');
+    });
+
+    test('handler derives allow flags from the listing description, never from caller args', async () => {
+      /** @type {any[]} */
+      const seen = [];
+      const mk = (description) => ({
+        withClient: async (fn) => fn({ query: async () => ({ rows: description === undefined ? [] : [{ description }] }) }),
+        renderDocFn: async (req) => { seen.push(req); return { ok: false, code: 'X', checks: [] }; },
+      });
+      await renderDocTool.handler({ kind: 'resume', source: 'fx/clean.md', listingId: 5, checkOnly: true, force: false, reuse_existing: false, allowPmp: true, allowProjection: true }, /** @type {any} */ (mk('We need PMP and Scenario Modeling')));
+      await renderDocTool.handler({ kind: 'resume', source: 'fx/clean.md', listingId: 5, checkOnly: true, force: false, reuse_existing: false, allowPmp: true, allowProjection: true }, /** @type {any} */ (mk('plain posting')));
+      await renderDocTool.handler({ kind: 'resume', source: 'fx/clean.md', checkOnly: true, force: false, reuse_existing: false }, /** @type {any} */ (mk('PMP scenario modeling')));
+      assert.deepEqual([seen[0].allowPmp, seen[0].allowProjection], [true, true]);
+      assert.deepEqual([seen[1].allowPmp, seen[1].allowProjection], [false, false]);
+      assert.deepEqual([seen[2].allowPmp, seen[2].allowProjection], [false, false]);
+    });
+
+    test('non-resume kinds are not-applicable', () => {
+      const cs = fixture('cs-claims.md', 'PMP and a 50% cut in labor hours\n');
+      const checks = preflight({ kind: 'cheatsheet', source: cs }, { root, style }).checks;
+      for (const n of ['projection_without_scenario_ask', 'pmp_not_requested', 'sap_budget_conflation']) assert.equal(failing(checks, n).result, 'not-applicable');
+    });
+  });
+
   test('Jenkon title: comma form fails; PMO form fails; correct passes', () => {
     const comma = fixture('jk1.md', clean().replace('Director of Program Management\nJenkon', 'Director, Program Management Office\nJenkon'));
     const c = failing(preflight({ kind: 'resume', source: comma, outName: 'N', allowMissing: ['Northwind Advisory'] }, { root, style }).checks, 'jenkon_title');
@@ -264,7 +347,7 @@ describe('render_doc preflight', () => {
 describe('render_doc rendering', () => {
   test('checkOnly returns checks without touching the converter', async () => {
     let called = 0;
-    const r = await renderDoc({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', checkOnly: true, allowMissing: ['Northwind Advisory'] }, { root, style, execFile: /** @type {any} */ (async () => { called++; }) });
+    const r = await renderDoc({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', checkOnly: true, allowPmp: true, allowProjection: true, allowMissing: ['Northwind Advisory'] }, { root, style, execFile: /** @type {any} */ (async () => { called++; }) });
     assert.equal(r.ok, true);
     assert.equal(called, 0);
     assert.equal(r.output_path, undefined);
@@ -286,7 +369,7 @@ describe('render_doc rendering', () => {
       fs.writeFileSync(args[2], Buffer.alloc(1234));
       return { stdout: '', stderr: '' };
     };
-    const r = await renderDoc({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowMissing: ['Northwind Advisory'] }, { root, style, execFile: /** @type {any} */ (exec) });
+    const r = await renderDoc({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowPmp: true, allowProjection: true, allowMissing: ['Northwind Advisory'] }, { root, style, execFile: /** @type {any} */ (exec) });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(r.bytes, 1234);
     assert.equal(r.output_path, path.join('output', 'resumes', 'Jordan Reyes - CTO.docx'));
@@ -296,9 +379,9 @@ describe('render_doc rendering', () => {
     assert.ok(calls[0].args[0].endsWith('md_to_docx.py'));
     assert.ok(path.isAbsolute(calls[0].args[1]) && path.isAbsolute(calls[0].args[2]));
     // Second render without force refuses to overwrite.
-    const again = await renderDoc({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowMissing: ['Northwind Advisory'] }, { root, style, execFile: /** @type {any} */ (exec) });
+    const again = await renderDoc({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowPmp: true, allowProjection: true, allowMissing: ['Northwind Advisory'] }, { root, style, execFile: /** @type {any} */ (exec) });
     assert.equal(again.code, 'EXISTS');
-    const forced = await renderDoc({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowMissing: ['Northwind Advisory'], force: true }, { root, style, execFile: /** @type {any} */ (exec) });
+    const forced = await renderDoc({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowPmp: true, allowProjection: true, allowMissing: ['Northwind Advisory'], force: true }, { root, style, execFile: /** @type {any} */ (exec) });
     assert.equal(forced.ok, true);
   });
 
@@ -355,7 +438,7 @@ describe('renderToPath: renders to an explicit target, bypassing the outName-der
       fs.writeFileSync(args[2], Buffer.alloc(42));
       return { stdout: '', stderr: '' };
     };
-    const r = await renderToPath({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowMissing: ['Northwind Advisory'] }, target, { root, style, execFile: /** @type {any} */ (exec) });
+    const r = await renderToPath({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowPmp: true, allowProjection: true, allowMissing: ['Northwind Advisory'] }, target, { root, style, execFile: /** @type {any} */ (exec) });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(r.bytes, 42);
     assert.equal(r.output_path, path.relative(root, target));
@@ -375,7 +458,7 @@ describe('renderToPath: renders to an explicit target, bypassing the outName-der
     const target = path.join(root, 'output', 'resumes', 'Jordan Reyes - CTO - Existing.docx');
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, 'already here');
-    const r = await renderToPath({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowMissing: ['Northwind Advisory'] }, target, { root, style, execFile: /** @type {any} */ (async () => {}) });
+    const r = await renderToPath({ kind: 'resume', source: 'fx/clean.md', outName: 'Jordan Reyes - CTO', allowPmp: true, allowProjection: true, allowMissing: ['Northwind Advisory'] }, target, { root, style, execFile: /** @type {any} */ (async () => {}) });
     assert.equal(r.ok, false);
     assert.equal(r.code, 'EXISTS');
   });

@@ -61,7 +61,7 @@ Global health and wellness company with operations across 20 countries; $8M+ ann
   manual work monthly; and a custom GPT integrated with Canva for automated
   marketing collateral production saving a further day monthly.
 
-· Completed a formal agentic automation study identifying paths to a 50%
+· Completed a formal agentic automation study identifying projected paths to a 50%
   reduction in companywide labor hours; equipped the field sales team to
   analyze their own performance data with AI tools.
 
@@ -100,8 +100,7 @@ Vice President of Technology and Chief of Staff to CTO
 Lumaire Global | Miami, FL | 2020 – 2022
 Hyper-growth beauty and wellness company; strategic and operational lead to the CTO
 
-· Governed the SAP S/4HANA platform upgrade with a $20M+ technology budget;
-  the SAP Senior Director and supporting staff reported directly into this
+· Governed the SAP S/4HANA platform upgrade; the Senior Director and supporting staff reported directly into this
   role.
 
 · Cut technology spend by over $1M annually: eliminated $500K in unused
