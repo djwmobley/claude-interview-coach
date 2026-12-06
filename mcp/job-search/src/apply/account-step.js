@@ -44,6 +44,9 @@ const EXISTS_RE = /\b(?:account|user|e-?mail|address)\b[^.]{0,50}\b(?:already (?
 const SIGN_IN_TOGGLE_RE = /sign in|log in|login/i;
 const CREATE_TOGGLE_RE = /create|register|sign up/i;
 const THIRD_PARTY_RE = /\bwith\b|google|linkedin|microsoft|apple|facebook|github|sso/i;
+// A password-recovery control is never the sign-in/create-account toggle, even when its text says "create"
+// ("Create or reset your password") or "sign in" ("Trouble signing in?").
+const RECOVERY_RE = /forgot|reset|recover|trouble|can'?t (?:sign|log)|unable to|need help|password/i;
 const SIGN_IN_SUBMIT_RE = /^(?:sign in|log in|login|continue|next)\b/i;
 const CREATE_SUBMIT_RE = /\b(?:create|register|sign up|join|continue|next)\b/i;
 const CODE_SUBMIT_RE = /\b(?:verify|continue|confirm|next|sign in|log in)\b/i;
@@ -223,7 +226,7 @@ async function drive(d) {
   const toggleTo = async (want) => {
     const re = want === 'sign_in' ? SIGN_IN_TOGGLE_RE : CREATE_TOGGLE_RE;
     const listed = await cap.listControls();
-    const hits = (listed.controls ?? []).filter((/** @type {any} */ c) => re.test(String(c.name)) && !THIRD_PARTY_RE.test(String(c.name)));
+    const hits = (listed.controls ?? []).filter((/** @type {any} */ c) => re.test(String(c.name)) && !THIRD_PARTY_RE.test(String(c.name)) && !RECOVERY_RE.test(String(c.name)));
     if (hits.length !== 1) {
       return park(ctx, 'account_toggle_missing', `The page shows the ${want === 'sign_in' ? 'create-account' : 'sign-in'} form and has no single control for the other one; nothing was filled. Apply by hand.`);
     }
