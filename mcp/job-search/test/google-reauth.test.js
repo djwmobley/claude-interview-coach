@@ -597,13 +597,22 @@ describe('writeMergedToken (spec A4): content-hash re-merge + atomic rename', ()
   });
 
   test('atomic rename: no .tmp file left behind, and the write is all-or-nothing', () => {
-    const file = writeToken({});
-    const startText = fs.readFileSync(file, 'utf8');
-    const startHash = crypto.createHash('sha256').update(startText, 'utf8').digest('hex');
-    writeMergedToken(file, { access_token: 'zz-final' }, [], startHash, JSON.parse(startText));
-    const dirEntries = fs.readdirSync(path.dirname(file));
-    assert.ok(!dirEntries.some((n) => n.includes('.tmp')), 'no leftover tmp file');
-    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, 'zz-final');
+    // Root cause of the intermittent failure: this listed the file-wide shared `tmp` directory, where an
+    // earlier test's still-in-flight best-effort writes (last-outcome / lock / port `.tmp` files from
+    // reauthorizeGoogle) can exist at the moment of the readdir. A directory of its own holds only this write.
+    const ownDir = fs.mkdtempSync(path.join(os.tmpdir(), 'google-reauth-atomic-'));
+    try {
+      const file = path.join(ownDir, 'token.json');
+      fs.writeFileSync(file, JSON.stringify({ client_id: 'zz-cid', client_secret: 'zz-secret', refresh_token: 'zz-rt', token: 'zz-old-access', scopes: ['https://www.googleapis.com/auth/gmail.readonly'], expiry: '2020-01-01T00:00:00', token_uri: 'https://oauth2.googleapis.com/token' }));
+      const startText = fs.readFileSync(file, 'utf8');
+      const startHash = crypto.createHash('sha256').update(startText, 'utf8').digest('hex');
+      writeMergedToken(file, { access_token: 'zz-final' }, [], startHash, JSON.parse(startText));
+      const dirEntries = fs.readdirSync(ownDir);
+      assert.ok(!dirEntries.some((n) => n.includes('.tmp')), 'no leftover tmp file');
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, 'zz-final');
+    } finally {
+      fs.rmSync(ownDir, { recursive: true, force: true });
+    }
   });
 });
 

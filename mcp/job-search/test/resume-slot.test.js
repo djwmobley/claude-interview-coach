@@ -67,6 +67,27 @@ describe('classification', () => {
   });
 });
 
+describe('L-C: the heading never reaches past another visible file input', () => {
+  /** @param {string} own @param {string} heading @param {boolean} adj */
+  const k = (own, heading, adj) => ({ own, parent: '', heading, headingAdjacent: adj });
+  test('a generic "Upload" dropzone with a non-adjacent Resume heading is not resume, and nothing is uploaded', () => {
+    // Document order: <h3>Resume</h3>, a visible photo input, then the cover-letter dropzone "Upload".
+    const r = pickResumeFileInput([k('Photo', 'Resume', true), k('Upload', 'Resume', false)], true);
+    assert.deepEqual(r.classes, ['unknown', 'unknown']);
+    assert.equal(r.index, -1);
+    assert.equal(r.reason, 'no_resume_upload');
+  });
+  test('headingAdjacent true or absent keeps the heading rule', () => {
+    assert.deepEqual(classes([k('Upload', 'Resume', true), c('Upload', 'Resume')]), ['resume', 'resume']);
+  });
+  test('a non-adjacent heading still marks other', () => {
+    assert.deepEqual(classes([k('Upload', 'Cover Letter', false)]), ['other']);
+  });
+  test('the page gather computes headingAdjacent', () => {
+    assert.match(PAGE_FUNCTION, /headingAdjacent/);
+  });
+});
+
 describe('company_site (strict): exactly one resume candidate', () => {
   test('one resume among others uploads to it', () => {
     const r = pickResumeFileInput([c('Upload CV', 'Additional Attachments'), c('Resume'), c('Photo')], true);

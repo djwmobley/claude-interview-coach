@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { JobSearchError, errFields } from '../../core/errors.js';
-import { log as defaultLog } from '../../core/logger.js';
+import { log as defaultLog, LONG_TEXT_MAX } from '../../core/logger.js';
 import { LEASE_ENV, ASSISTED_LEASE_ENV, parseLeaseToken } from '../../core/easy-apply-state.js';
 import { assistedApplyProfile, buildChildEnv, permissionArgs } from '../../core/claude-spawn.js';
 
@@ -124,7 +124,7 @@ export function createAssistedRunner(deps) {
       } catch {
         j = null;
       }
-      const resultText = typeof j?.result === 'string' ? j.result.slice(0, 1000) : null;
+      const resultText = typeof j?.result === 'string' ? j.result.slice(0, LONG_TEXT_MAX) : null;
       say({ evt: 'easy_apply_runner_result', application_id: input.applicationId, is_error: typeof j?.is_error === 'boolean' ? j.is_error : null, result_text: resultText });
       return {
         ...outcome,

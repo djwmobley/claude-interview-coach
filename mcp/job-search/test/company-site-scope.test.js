@@ -82,13 +82,13 @@ describe('stop label (outcomeForStop)', () => {
 });
 
 describe('runner result log', () => {
-  test('logs the model final result text, capped at 1000 characters, with the application id', async () => {
+  test('logs the model final result text, capped at 4000 characters, with the application id', async () => {
     const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cssc-repo-'));
     fs.writeFileSync(path.join(repoRoot, '.mcp.json'), JSON.stringify({ mcpServers: { 'job-search': { command: 'node', args: [] } } }));
     const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cssc-log-'));
     /** @type {any[]} */
     const logs = [];
-    const long = 'x'.repeat(1500);
+    const long = 'x'.repeat(5000);
     const spawn = () => {
       const child = /** @type {any} */ (new EventEmitter());
       child.pid = 1;
@@ -105,7 +105,7 @@ describe('runner result log', () => {
     const ev = logs.find((l) => l.evt === 'easy_apply_runner_result');
     assert.ok(ev);
     assert.equal(ev.application_id, 7);
-    assert.equal(ev.result_text.length, 1000);
+    assert.equal(ev.result_text.length, 4000);
     assert.equal(ev.is_error, false);
   });
 });
