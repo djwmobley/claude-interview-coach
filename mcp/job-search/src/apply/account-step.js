@@ -71,11 +71,11 @@ const CONSENT_BOX_RE = /\b(?:agree|accept|acknowledge|have read|read and underst
 const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news|\bsend\b|\bshare\b|\bsharing\b|posted|\bmatch|keep me|stay in touch|hear from|notif|\btalent\b|\bsimilar\b|\bfuture\b|considered for|added to|\bjobs? (?:alerts?|matches)\b/i;
 // Pure-consent tail (failure is the default): after the CONSENT_BOX_RE match, the rest of the label must be only
 // punctuation, "(required)", a continuation of the document name ("and conditions", "of use", "policy", "notice"...) or an
-// organization/scope tail ("of|for|from" plus at most 6 plain words). Any other text (a second commitment) parks the box.
+// organization/scope tail ("of" plus 1 to 6 plain words, or "for this application|role|position|job|opportunity"). Any other text (a second commitment) parks the box.
 const TAIL_PUNCT = String.raw`[\s.,;:*!]*`;
 const TAIL_DOC = String.raw`(?:policy|policies|notice|statement|and conditions|and use|of use|of service|and (?:the )?(?:privacy|cookie|data protection)(?: and (?:privacy|cookie))? (?:policy|notice|statement)|and (?:privacy|cookie)|and terms(?: of (?:use|service)| and conditions)?)`;
 const TAIL_WORD = String.raw`(?!(?:and|or|to|join|sign|add|send|keep|let|allow|consent|agree|want|would|wish|contact|share|be|receive|hear|get)\b)[\p{L}\p{N}.'-]+`;
-const TAIL_SCOPE = String.raw`(?:of|for|from)(?:\s+${TAIL_WORD}){1,6}`;
+const TAIL_SCOPE = String.raw`(?:of(?:\s+${TAIL_WORD}){1,6}|for this (?:application|role|position|job|opportunity))`;
 const PURE_TAIL_RE = new RegExp(String.raw`^(?:${TAIL_PUNCT}(?:${TAIL_DOC}|${TAIL_SCOPE}|\(required\)))*${TAIL_PUNCT}$`, 'iu');
 /** True when a label that matches CONSENT_BOX_RE has only an allowed tail after the match. @param {string} t */
 const isPureConsent = (t) => {
@@ -86,13 +86,13 @@ const isPureConsent = (t) => {
 /** @param {unknown} v @param {number} n */
 const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
-// Evidence redaction. A path segment that looks like a token (16+ of [A-Za-z0-9_-], 6+ consecutive digits, or a hex/UUID
-// string) becomes <redacted>; labels and control names lose email addresses (<email>) and runs of 6+ digits (<digits>).
-const TOKEN_SEG_RE = /^(?:[A-Za-z0-9_-]{16,}|.*\d{6,}.*|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{8,})$/;
+// Evidence redaction. A path segment that looks like a token (16+ of [A-Za-z0-9_-], 6+ consecutive digits, a hex/UUID
+// string, or 8+ characters mixing letters and digits) becomes <redacted>; labels and control names lose email addresses (<email>) and digit runs of 6+ digits total, separators allowed (<digits>).
+const TOKEN_SEG_RE = /^(?:[A-Za-z0-9_-]{16,}|.*\d{6,}.*|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{8,}|(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_-]{8,})$/;
 /** @param {unknown} p */
 const redactPath = (p) => String(p ?? '').split('/').map((seg) => (TOKEN_SEG_RE.test(seg) ? '<redacted>' : seg)).join('/');
 /** @param {unknown} s */
-const redactText = (s) => String(s ?? '').replace(/[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+/g, '<email>').replace(/\d{6,}/g, '<digits>');
+const redactText = (s) => String(s ?? '').replace(/[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+/g, '<email>').replace(/\d(?:[\s.-]?\d){5,}/g, '<digits>');
 
 /**
  * Evidence of what the account step saw: shapes only. Field summaries carry type, autocomplete, a label clipped to 60

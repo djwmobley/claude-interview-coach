@@ -245,6 +245,12 @@ describe('accountStep: profile form', () => {
       assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1, label);
     }
   });
+  test('a consent box whose scope runs on past the document parks', async () => {
+    const box = fld({ type: 'checkbox', name: 'c', id: 'cb', label: 'I agree to the terms and privacy policy for making my resume searchable by employers', required: false });
+    const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    await run(s, makeCtx());
+    assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0);
+  });
   test('talent-pool and notification opt-ins that also say agree are left unticked', async () => {
     const labels = ['I accept the terms and would like to be notified of similar roles', 'I agree to be added to the talent community per the privacy policy',
       'I agree to the privacy policy and to be considered for future openings'];
@@ -711,12 +717,16 @@ describe('accountStep: park evidence', () => {
     assert.equal((await pathEv('/JobBoard/3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e/login')).path, '/JobBoard/<redacted>/login');
     assert.equal((await pathEv('/verify/482913')).path, '/verify/<redacted>');
     assert.equal((await pathEv('/u/login')).path, '/u/login');
+    assert.equal((await pathEv('/reset/Ab3dE9xK')).path, '/reset/<redacted>');
+    assert.equal((await pathEv('/signup/JobBoard')).path, '/signup/JobBoard');
   });
   test('labels and control names lose emails and long digit runs', async () => {
     const snap = snapOf({ passwordCount: 1, controls: [{ text: 'Send code to me@x.com' }], fields: [emailField({ label: 'Email: me@x.com code 123456' })] });
     const ev = await pathEv('/login', snap);
     assert.equal(ev.fields[0].label, 'Email: <email> code <digits>');
     assert.equal(ev.controls[0], 'Send code to <email>');
+    const sp = await pathEv('/login', snapOf({ passwordCount: 1, controls: [{ text: 'Sign in' }], fields: [emailField({ label: 'Code 123-456-789' })] }));
+    assert.equal(sp.fields[0].label, 'Code <digits>');
   });
   test('an unclear form parks with the number of reads in the evidence', async () => {
     const s = site({ login: { snap: snapOf({ passwordCount: 0, controls: [{ text: 'Sign in' }], headings: ['Welcome'] }) } }, 'login');
