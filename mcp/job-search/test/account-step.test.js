@@ -81,11 +81,14 @@ function site(pages, start, o = {}) {
     async press(sel, key) { clicks.push(`press:${key}`); go(pages[cur].on?.__enter); },
     /** @param {string} sel @param {any} opts */
     async waitFor(sel, opts = {}) {
+      if (sel.includes('checkbox')) return pages[cur].boxes ?? [];
       if (sel === 'input[type="password"]' && opts.all) return Array.from({ length: pages[cur].snap.forms[0]?.passwordCount ?? 0 }, () => ({ tagName: 'input' }));
       if (/error|alert/i.test(sel)) return pages[cur].error ? { tagName: 'div', text: 'Something went wrong' } : null;
       return null;
     },
     async settle() {},
+    /** @param {string} sel */
+    async click(sel) { clicks.push(`box:${sel}`); order.push('box'); },
     async screenshot() { shots.push(pwFilled()); return { relPath: 'x', absPath: 'x' }; },
   };
   return { cap, clicks, fills, shots, now: () => cur, pwFilled, values: () => values };
@@ -111,7 +114,7 @@ function makeCtx(o = {}) {
   const ctx = {
     applyUrl: 'https://careers.acme-hr.com/jobs/1',
     tenantHost: 'jobs.other-tenant.example',
-    profile: { email: o.email === undefined ? EMAIL : o.email },
+    profile: { email: o.email === undefined ? EMAIL : o.email, fullName: 'Pat Q Example', phone: '5551230000' },
     listing: { title: 'Director', company: 'Acme' },
     sleep: async (/** @type {number} */ ms) => { sleeps.push(ms); },
     log: (/** @type {any} */ e) => logs.push(e),
@@ -143,6 +146,108 @@ function mail(o = {}) {
 
 const run = (/** @type {any} */ s, /** @type {any} */ c, /** @type {any} */ extra = {}) => accountStep(s.cap, c.ctx, { source: 'login_wall', acct: { used: false }, ...extra });
 const reason = (/** @type {any} */ r) => r?.pendingQuestion?.assisted_reason;
+
+describe('accountStep: profile form', () => {
+  // The profile form is read only when the source is null (or after an account attempt).
+  const run = (/** @type {any} */ s, /** @type {any} */ c, /** @type {any} */ extra = {}) => accountStep(s.cap, c.ctx, { source: null, acct: { used: false }, ...extra });
+  const fld = (/** @type {any} */ o) => ({ type: 'text', autocomplete: '', name: '', id: '', label: '', placeholder: '', maxlength: null, inputmode: '', required: true, ...o });
+  const PROFILE = (/** @type {any} */ o = {}) => snapOf({
+    text: 'First name Last name Phone number I have read and agree to the Consent and Privacy Policy',
+    headings: ['Almost there'], controls: [{ text: 'Create account' }, { text: 'Continue with Google' }],
+    fields: [fld({ name: 'firstName', id: 'fn', label: 'First name' }), fld({ name: 'lastName', id: 'ln', label: 'Last name' }), fld({ type: 'tel', name: 'phoneNumber', id: 'ph', label: 'Phone number', required: false }), fld({ type: 'checkbox', name: 'consent', id: 'cb', label: 'Consent and Privacy Policy' })],
+    ...o,
+  });
+  test('fills name and phone, ticks the one consent box, clicks Create account once, then continues', async () => {
+    const order = /** @type {string[]} */ ([]);
+    const s = site({ prof: { snap: PROFILE(), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof', { order });
+    const c = makeCtx({ order });
+    assert.deepEqual(await run(s, c), { outcome: 'continue' });
+    assert.deepEqual(s.fills.filter((f) => f.value !== '').map((f) => f.value), ['Pat', 'Q Example', '5551230000']);
+    assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1);
+    assert.equal(s.clicks.filter((x) => x === 'create account').length, 1);
+    assert.equal(s.clicks.some((x) => /google/.test(x)), false);
+    assert.ok(order.indexOf('box') < order.indexOf('click:create account'), JSON.stringify(order));
+  });
+  const withBoxes = (/** @type {any[]} */ extra) => PROFILE({ fields: [
+    fld({ name: 'firstName', id: 'fn', label: 'First name' }), fld({ name: 'lastName', id: 'ln', label: 'Last name' }),
+    fld({ type: 'tel', name: 'phoneNumber', id: 'ph', label: 'Phone number', required: false }), ...extra] });
+  const consentBox = fld({ type: 'checkbox', name: 'consent', id: 'cb', label: 'I agree to the Terms and Privacy Policy' });
+  const newsBox = fld({ type: 'checkbox', name: 'news', id: 'nl', label: 'Subscribe to our newsletter', required: false });
+  test('a consent box is ticked by its own selector', async () => {
+    const s = site({ prof: { snap: withBoxes([consentBox]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' });
+    assert.deepEqual(s.clicks.filter((x) => x.startsWith('box:')), ['box:[id="cb"]:not(:checked)']);
+  });
+  test('a newsletter-only box is left unticked and the form continues', async () => {
+    const s = site({ prof: { snap: withBoxes([newsBox]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' });
+    assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0);
+  });
+  test('a consent box plus a newsletter box: only the consent box is ticked', async () => {
+    const s = site({ prof: { snap: withBoxes([newsBox, consentBox]), boxes: [{ tagName: 'input' }, { tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' });
+    assert.deepEqual(s.clicks.filter((x) => x.startsWith('box:')), ['box:[id="cb"]:not(:checked)']);
+  });
+  test('an unlabeled box parks without filling or clicking', async () => {
+    const blank = fld({ type: 'checkbox', name: 'x1', id: '', label: '', required: false });
+    const s = site({ prof: { snap: withBoxes([blank]), boxes: [{ tagName: 'input' }] } }, 'prof');
+    const r = await run(s, makeCtx());
+    assert.equal(reason(r), 'account_profile_incomplete');
+    assert.equal(s.fills.filter((f) => f.value !== '').length, 0);
+    assert.equal(s.clicks.length, 0);
+  });
+  test('a marketing box that also says agree is not ticked', async () => {
+    const both = fld({ type: 'checkbox', name: 'm', id: 'm1', label: 'I agree to receive marketing offers', required: false });
+    const s = site({ prof: { snap: withBoxes([both]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    await run(s, makeCtx());
+    assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0);
+  });
+  test('defect 1: marketing opt-ins that say agree or consent are left unticked', async () => {
+    for (const label of ['I agree to receive emails about job opportunities', 'I consent to be contacted about other roles', 'I agree to receive communications from Acme']) {
+      const box = fld({ type: 'checkbox', name: 'm', id: 'm1', label, required: false });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' }, label);
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 0, label);
+    }
+  });
+  test('defect 1: a bare agree or consent box parks', async () => {
+    for (const label of ['I agree', 'I consent', 'I accept']) {
+      const box = fld({ type: 'checkbox', name: 'm', id: 'm1', label, required: false });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      const r = await run(s, makeCtx());
+      assert.equal(reason(r), 'account_profile_incomplete', label);
+      assert.equal(s.clicks.length, 0, label);
+    }
+  });
+  test('defect 1: terms, privacy and policy boxes are ticked', async () => {
+    for (const label of ['I accept the terms of use', 'I agree to the Terms and Conditions', 'I have read the privacy notice', 'I agree to the Acme policy']) {
+      const box = fld({ type: 'checkbox', name: 'c', id: 'cb', label });
+      const s = site({ prof: { snap: withBoxes([box]), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+      assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' }, label);
+      assert.equal(s.clicks.filter((x) => x.startsWith('box:')).length, 1, label);
+    }
+  });
+  test('defect 2: Submit, Save, Finish and Done are not profile submit controls', async () => {
+    for (const name of ['Submit', 'Save', 'Finish', 'Done']) {
+      const s = site({ prof: { snap: PROFILE({ controls: [{ text: name }] }), boxes: [{ tagName: 'input' }], on: { [name.toLowerCase()]: 'app' } }, app: { snap: APP() } }, 'prof');
+      const r = await run(s, makeCtx());
+      assert.equal(reason(r), 'account_profile_incomplete', name);
+      assert.equal(s.clicks.filter((x) => x === name.toLowerCase()).length, 0, name);
+    }
+  });
+  test('defect 3: a Continue with Okta control beside Create account is never clicked', async () => {
+    const s = site({ prof: { snap: PROFILE({ controls: [{ text: 'Create account' }, { text: 'Continue with Okta' }, { text: 'Sign in using Yahoo' }] }), boxes: [{ tagName: 'input' }], on: { 'create account': 'app' } }, app: { snap: APP() } }, 'prof');
+    assert.deepEqual(await run(s, makeCtx()), { outcome: 'continue' });
+    assert.equal(s.clicks.some((x) => /okta|yahoo/.test(x)), false);
+  });
+  test('still on the profile form after the click parks with the visible error text', async () => {
+    const s = site({ prof: { snap: PROFILE(), boxes: [{ tagName: 'input' }], error: true } }, 'prof');
+    const r = await run(s, makeCtx());
+    assert.equal(reason(r), 'account_profile_rejected');
+    assert.match(r.pendingQuestion.label, /Something went wrong/);
+    assert.equal(s.clicks.filter((x) => x === 'create account').length, 1);
+  });
+});
 
 describe('accountStep: create', () => {
   test('the password is saved before it is filled; both password inputs and the email are filled; the page then moves on', async () => {

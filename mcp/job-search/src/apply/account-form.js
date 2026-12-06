@@ -16,7 +16,7 @@
  * `fields` excludes password and file inputs.
  */
 
-/** @typedef {'identifier'|'sign_in'|'create'|'code'|'unclear'} AccountFormClass */
+/** @typedef {'identifier'|'sign_in'|'create'|'code'|'profile'|'unclear'} AccountFormClass */
 
 const CODE_MARKER_RE = /one-time|(?<![a-z])otp(?![a-z])|verification|security code|passcode/i;
 const CREATE_TEXT_RE = /create|register|sign up|join/i;
@@ -25,6 +25,17 @@ const NEXT_RE = /^(?:next|continue)\b[^a-z0-9]*$/i;
 const NOT_IDENTIFIER_RE = /alert|newsletter|subscribe|talent|community|notify/i;
 const EMAIL_RE = /e-?mail/i;
 const IDENTIFIER_SOURCES = new Set(['login_wall', 'account_wall', 'apply_form_no_file']);
+
+/** A third-party sign-in control ("Continue with Google", "Sign in with Microsoft"): never counted, never clicked. */
+// Third-party sign-in phrasing only: "<verb> with <provider>", or a control that is only a provider name. A bare
+// "with" ("Submit with a resume") is a real control and never matches.
+const PROVIDERS = 'google|linkedin|microsoft|apple|facebook|indeed|github|amazon|okta|yahoo|twitter|x|workday|sso';
+export const THIRD_PARTY_RE = new RegExp(`\\b(?:sign[\\s-]?in|log[\\s-]?in|continue|sign[\\s-]?up|register|apply)\\s+(?:with|using)\\s+(?:your\\s+)?(?:${PROVIDERS})\\b|^\\s*(?:${PROVIDERS})\\s*$`, 'i');
+const SIGN_IN_MARK_RE = /sign in|log in|login|reset|forgot|recover/i;
+export const FIRST_NAME_RE = /first[\s_-]*name|given[\s_-]*name|fname/i;
+export const LAST_NAME_RE = /last[\s_-]*name|family[\s_-]*name|surname|lname/i;
+const PROFILE_FIELD_RE = /name|phone|mobile|tel\b|telephone/i;
+const CONSENT_RE = /consent|privacy|agree|terms/i;
 
 /** @param {any} f */
 const fieldText = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => String(s ?? '')).join(' ');
@@ -48,7 +59,7 @@ export function isCodeField(f) {
 
 /**
  * @param {unknown} snap the cap.accountFormState() result
- * @param {{ source?: 'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file', formId?: string, path?: string, gated?: boolean }} [opts] the park point that called; formId and path (the picked form's id and the page URL path) also feed the not-identifier check
+ * @param {{ source?: 'login_wall'|'revealed_no_form'|'account_wall'|'apply_form_no_file', profile?: boolean, formId?: string, path?: string, gated?: boolean }} [opts] the park point that called; formId and path (the picked form's id and the page URL path) also feed the not-identifier check
  * @returns {AccountFormClass}
  */
 export function classifyAccountForm(snap, opts = {}) {
@@ -61,11 +72,23 @@ export function classifyAccountForm(snap, opts = {}) {
     const fields = f.fields;
     const passwords = Number(f.passwordCount) || 0;
     const newPasswords = Number(f.newPasswordCount) || 0;
-    const emails = fields.filter(isEmail).length;
-    const controls = Array.isArray(f.controls) ? f.controls.map((c) => String(c?.text ?? '')) : [];
+    // A checkbox whose label mentions email ("I agree to receive emails") is not an email input.
+    const emails = fields.filter((x) => x.type !== 'checkbox' && isEmail(x)).length;
+    const allControls = Array.isArray(f.controls) ? f.controls.map((c) => String(c?.text ?? '')) : [];
+    // Third-party sign-in buttons beside the form are not part of it: they never count as a Next, a mark or a second form.
+    const controls = allControls.filter((t) => !THIRD_PARTY_RE.test(t));
     const headings = Array.isArray(f.headings) ? f.headings.map((h) => String(h ?? '')) : [];
 
     if (fields.some(isCodeField)) return 'code';
+
+    // A follow-on profile form: name and phone fields, a consent line, no email and no password. It is an application-style
+    // form, not a credential form: the account step hands it back to the page loop (it never fills or submits it).
+    // Only a step after an account attempt (or a null source) may be a profile form; an application form never is.
+    if (opts.profile === true && emails === 0 && passwords === 0 && newPasswords === 0 && !s.hasFileInput && fields.length >= 2
+      && fields.some((x) => FIRST_NAME_RE.test(fieldText(x))) && fields.some((x) => LAST_NAME_RE.test(fieldText(x)))
+      && fields.every((x) => x.type === 'tel' || x.type === 'checkbox' || PROFILE_FIELD_RE.test(fieldText(x)))
+      && CONSENT_RE.test(String(f.text ?? ''))
+      && !controls.some((t) => SIGN_IN_MARK_RE.test(t))) return 'profile';
 
     // D2: sign_in and create each need exactly one visible email input.
     const createShaped = (emails === 1 && passwords === 2) || newPasswords >= 1;
@@ -81,7 +104,9 @@ export function classifyAccountForm(snap, opts = {}) {
 
     if (emails === 1 && passwords === 0 && fields.length === 1 && (IDENTIFIER_SOURCES.has(String(opts.source)) || (opts.source === 'revealed_no_form' && opts.gated === true))) {
       if (s.hasFileInput) return 'unclear';
-      if (controls.filter((t) => NEXT_RE.test(t.trim())).length !== 1) return 'unclear';
+      // One Next, or no control at all (a Next that stays hidden until an email is typed); any other control is not an identifier form.
+      const nexts = controls.filter((t) => NEXT_RE.test(t.trim())).length;
+      if (!(nexts === 1 || (nexts === 0 && controls.length === 0))) return 'unclear';
       if (NOT_IDENTIFIER_RE.test(String(f.action ?? '')) || NOT_IDENTIFIER_RE.test(String(opts.formId ?? '')) || NOT_IDENTIFIER_RE.test(String(opts.path ?? '')) ||fields.some((x) => NOT_IDENTIFIER_RE.test(fieldText(x)))) return 'unclear';
       return 'identifier';
     }

@@ -25,7 +25,8 @@
  *   - one account attempt per run: a second entry parks account_loop.
  * A captcha is never solved here: the landing checks detect and park it before this step is reached.
  */
-import { classifyAccountForm, isEmail, isCodeField } from './account-form.js';
+import { classifyAccountForm, isEmail, isCodeField, THIRD_PARTY_RE, FIRST_NAME_RE, LAST_NAME_RE } from './account-form.js';
+import { detectCaptcha, captchaPark } from './captcha.js';
 import { pickCodeMessage } from './account-code.js';
 import { isGmailAuthReason } from './gmail-verify.js';
 
@@ -43,7 +44,6 @@ const MAX_STEPS = 8;
 const EXISTS_RE = /\b(?:account|user|e-?mail|address)\b[^.]{0,50}\b(?:already (?:exists?|registered|in use|taken|associated|been (?:registered|taken|used))|is taken)\b/i;
 const SIGN_IN_TOGGLE_RE = /sign in|log in|login/i;
 const CREATE_TOGGLE_RE = /create|register|sign up/i;
-const THIRD_PARTY_RE = /\bwith\b|google|linkedin|microsoft|apple|facebook|github|sso/i;
 // A password-recovery control is never the sign-in/create-account toggle, even when its text says "create"
 // ("Create or reset your password") or "sign in" ("Trouble signing in?").
 const RECOVERY_RE = /forgot|reset|recover|trouble|can'?t (?:sign|log)|unable to|need help|password/i;
@@ -51,6 +51,20 @@ const SIGN_IN_SUBMIT_RE = /^(?:sign in|log in|login|continue|next)\b/i;
 const CREATE_SUBMIT_RE = /\b(?:create|register|sign up|join|continue|next)\b/i;
 const CODE_SUBMIT_RE = /\b(?:verify|continue|confirm|next|sign in|log in)\b/i;
 const NEXT_RE = /^(?:next|continue)\b[^a-z0-9]*$/i;
+const PROFILE_SUBMIT_RE = /^(?:create account|create|continue|next)\b/i;
+/** Marker text of a snapshot field, the same shape the classifier reads. @param {any} f */
+const fieldTextOf = (f) => [f.label, f.name, f.id, f.placeholder].map((s) => String(s ?? '')).join(' ');
+
+/**
+ * Checkbox text: label, name, id, lowercased (NFKC) with whitespace collapsed, matched case-insensitively.
+ * CONSENT_BOX_RE ticks; MARKETING_BOX_RE (checked first) never does, even when consent words are also present.
+ * @param {any} f
+ */
+const checkboxTextOf = (f) => fieldTextOf(f).normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim();
+// CONSENT_BOX_RE (the only pattern that ticks) needs a named terms, privacy or policy document. MARKETING_BOX_RE wins over it.
+// Both run on checkboxTextOf (NFKC, whitespace collapsed, lowercased). Any other agree or consent wording parks.
+const CONSENT_BOX_RE = /\b(?:terms(?: of (?:use|service))?|terms and conditions|privacy|policy)\b/i;
+const MARKETING_BOX_RE = /newsletter|marketing|offers|promotions?|subscri|alerts|updates|text me|\bsms\b|partners|receive|e-?mail|communicat|contact|opt[\s-]?in|recommend|inform|news/i;
 
 /** Normalized control name, the same shape CLICK_SINGLE_FN compares. @param {unknown} s */
 const norm = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').toLowerCase().trim().replace(/[\s.,;:!?…>›→»]+$/g, '').trim();
@@ -192,7 +206,8 @@ async function drive(d) {
   let preSubmitExists = null;
   /** Submit the form: the one matching control, else Enter in `enterSel`. @param {any} form @param {RegExp} re @param {string} enterSel */
   const submit = async (form, re, enterSel) => {
-    const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? ''));
+    // A third-party sign-in button ("Continue with Google") is never the submit control, even when it matches `re`.
+    const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '')).filter((/** @type {string} */ t) => !THIRD_PARTY_RE.test(t));
     const hit = uniqueMatch(texts, re);
     try { preSubmitExists = EXISTS_RE.exec(String((await cap.pageState()).text ?? ''))?.[0] ?? null; } catch { preSubmitExists = null; }
     triggerMs = now();
@@ -210,7 +225,7 @@ async function drive(d) {
     let last = { snap: null, cls: submitted, error: false, exists: false };
     for (let i = 0; i < OBSERVE_POLLS; i += 1) {
       const snap = await read();
-      const cls = classifyAccountForm(snap, { source: 'login_wall' });
+      const cls = classifyAccountForm(snap, { source: 'login_wall', profile: true });
       const text = String((await cap.pageState()).text ?? '');
       const found = EXISTS_RE.exec(text)?.[0] ?? null;
       const exists = found !== null && found !== preSubmitExists;
@@ -235,7 +250,7 @@ async function drive(d) {
     const r = await cap.clickSingle(`[data-jobsearch-ctl="${listed.nonce}:${hits[0].idx}"]`, {});
     if (!r || !r.clicked) return park(ctx, 'account_toggle_missing', 'The sign-in or create-account control could not be clicked; nothing was filled. Apply by hand.');
     if (typeof cap.settle === 'function') await cap.settle(5000);
-    const again = classifyAccountForm(await read(), { source: 'login_wall' });
+    const again = classifyAccountForm(await read(), { source: 'login_wall', profile: true });
     if (again !== want) return park(ctx, 'account_toggle_missing', 'The page did not switch to the expected form; nothing was filled. Apply by hand.');
     return null;
   };
@@ -282,6 +297,61 @@ async function drive(d) {
     return null;
   };
 
+  /**
+   * The follow-on profile form: first name, last name, phone from the profile, the one consent box, then the one
+   * submit control. A captcha parks before the click (never clicked). Still on the form afterward: park with its error text.
+   * @returns {Promise<any>} a park, or { outcome: 'continue' } once the page moved on
+   */
+  const doProfile = async (/** @type {any} */ snap) => {
+    const form = formOf(snap);
+    const fields = Array.isArray(form.fields) ? form.fields : [];
+    const incomplete = (/** @type {string} */ why) => park(ctx, 'account_profile_incomplete', `The profile form could not be completed (${why}); nothing was submitted. Apply by hand.`);
+    const first = fields.find((/** @type {any} */ f) => FIRST_NAME_RE.test(fieldTextOf(f)));
+    const last = fields.find((/** @type {any} */ f) => LAST_NAME_RE.test(fieldTextOf(f)));
+    const phone = fields.find((/** @type {any} */ f) => f.type === 'tel' || /phone|mobile|telephone/i.test(fieldTextOf(f)));
+    const parts = String(ctx.profile?.fullName ?? '').trim().split(/\s+/).filter(Boolean);
+    const phoneVal = String(ctx.profile?.phone ?? '').trim();
+    const others = fields.filter((/** @type {any} */ f) => f !== first && f !== last && f !== phone && f.type !== 'checkbox' && f.required === true);
+    if (!first || !last || parts.length < 2) return incomplete('no first and last name in the profile');
+    if (others.length > 0) return incomplete('it asks for another required field');
+    if (phone && !phoneVal && phone.required === true) return incomplete('no phone in the profile');
+    // Checkboxes: only a box whose own label is consent and not marketing is ticked; marketing boxes stay unticked
+    // (privacy-preserving default); a box that is neither parks, since consent cannot be told from a choice.
+    const unchecked = await cap.waitFor('input[type="checkbox"]:not(:checked)', { all: true, optional: true, state: 'attached', timeoutMs: 300 });
+    const boxes = Array.isArray(unchecked) ? unchecked.length : 0;
+    const toTick = /** @type {any[]} */ ([]);
+    if (boxes > 0) {
+      const cbs = fields.filter((/** @type {any} */ f) => f.type === 'checkbox');
+      if (cbs.length === 0) return incomplete('an unchecked checkbox is not identified');
+      for (const f of cbs) {
+        const t = checkboxTextOf(f);
+        if (MARKETING_BOX_RE.test(t)) continue;
+        if (!CONSENT_BOX_RE.test(t) || !(f.id || f.name)) return incomplete('a checkbox is not identified as consent or marketing');
+        toTick.push(f);
+      }
+    }
+    const texts = (Array.isArray(form.controls) ? form.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '')).filter((/** @type {string} */ t) => !THIRD_PARTY_RE.test(t));
+    if (!uniqueMatch(texts, PROFILE_SUBMIT_RE)) return incomplete('no single submit control');
+
+    log({ action: 'profile' });
+    await safeFill(cap, fieldSelector(first), parts[0], 'first name');
+    await safeFill(cap, fieldSelector(last), parts.slice(1).join(' '), 'last name');
+    if (phone && phoneVal) await safeFill(cap, fieldSelector(phone), phoneVal, 'phone');
+    for (const f of toTick) {
+      try { await cap.click(`${fieldSelector(f)}:not(:checked)`); } catch { return incomplete('the consent box could not be ticked'); }
+    }
+    if (await detectCaptcha(cap, { sleep: ctx.sleep })) return captchaPark(cap, ctx);
+    await submit(form, PROFILE_SUBMIT_RE, fieldSelector(first));
+    const o = await observe('profile');
+    if (o.cls === 'profile') {
+      let shown = '';
+      try { const e = await cap.waitFor(ERROR_SEL, { optional: true, state: 'visible', timeoutMs: 300 }); shown = String(e?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200); } catch { shown = ''; }
+      log({ outcome: 'profile_rejected' });
+      return park(ctx, 'account_profile_rejected', `The profile form is still showing after Create account${shown ? `: ${shown}` : ''}. Apply by hand.`);
+    }
+    return { outcome: /** @type {const} */ ('continue') };
+  };
+
   /** Poll Gmail for the code, type it once, submit. @returns {Promise<any>} a park, or null once typed and submitted */
   const doCode = async (/** @type {any} */ snap) => {
     if (triggerMs === null) return unclear();
@@ -325,10 +395,10 @@ async function drive(d) {
     if (last === null) {
       snap = await read();
       cls = classifyAccountForm(snap, source === 'apply_form_no_file'
-        ? { source, formId: String(d.opts.formId ?? ''), path: formPath }
+        ? { source, profile: false, formId: String(d.opts.formId ?? ''), path: formPath }
         : source === 'revealed_no_form'
-          ? { source, gated: d.opts.gate === true, formId: String(d.opts.formId ?? ''), path: formPath }
-          : { source: source ?? 'login_wall' });
+          ? { source, profile: false, gated: d.opts.gate === true, formId: String(d.opts.formId ?? ''), path: formPath }
+          : { source: source ?? 'login_wall', profile: source === null });
     } else {
       const o = await observe(last);
       snap = o.snap;
@@ -351,6 +421,12 @@ async function drive(d) {
     }
     source = null;
 
+    // A follow-on profile form (name, phone, one consent box): filled from the profile, submitted, re-read.
+    if (cls === 'profile') {
+      log({ outcome: 'profile_form' });
+      return doProfile(snap);
+    }
+
     if (cls === 'identifier') {
       if (didIdentifier || last !== null && last !== 'identifier') return unclear();
       const form = formOf(snap);
@@ -358,7 +434,14 @@ async function drive(d) {
       await safeFill(cap, fieldSelector(emailOf(form)), d.email, 'email');
       didIdentifier = true;
       triggerMs = now();
-      const next = form.controls.map((/** @type {any} */ c) => String(c?.text ?? '')).find((/** @type {string} */ t) => NEXT_RE.test(t.trim()));
+      const nextOf = (/** @type {any} */ fm) => (Array.isArray(fm?.controls) ? fm.controls : []).map((/** @type {any} */ c) => String(c?.text ?? '')).find((/** @type {string} */ t) => NEXT_RE.test(t.trim()));
+      let next = nextOf(form);
+      // A Next that stays hidden until an email is typed: re-read the form after the fill, a few short polls.
+      for (let i = 0; !next && i < 4; i += 1) {
+        await sleep(500);
+        const again = await read();
+        next = nextOf(again && Array.isArray(again.forms) && again.forms.length === 1 ? again.forms[0] : null);
+      }
       const r = next ? await cap.clickSingle(CLICKABLE_SEL, { names: [norm(next)] }) : null;
       if (!r || !r.clicked) return unclear();
       if (typeof cap.settle === 'function') await cap.settle(5000);
