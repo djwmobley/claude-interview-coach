@@ -44,7 +44,9 @@ export const COMPANY_SITE_RULES = deepFreeze({
   scope: { containerSelector: COMPANY_SITE_SCOPE_SELECTOR, anyContainer: false, bodyFallback: true },
   // Next or Continue is allowed ONLY with a textual "step N of M" indicator and N < M; a bare progress bar,
   // or no indicator, refuses Next (guard.js stepTextProgress -> checkNotLastStep -> uncertain_last_step).
-  progress: { mode: 'stepText' },
+  // PR-S: ariaStepBar also reads one aria-current="step" bar (guard.js gatherAriaStepBar -> companyStepProgress);
+  // a bar value at or above 100 vetoes, and the text still wins when present.
+  progress: { mode: 'stepText', ariaStepBar: true },
   skipUnlabeledHidden: true,
   // PR-R: upload only to the ONE visible file input classified as the resume slot (guard.js pickResumeFileInput).
   resumeSlot: 'strict',

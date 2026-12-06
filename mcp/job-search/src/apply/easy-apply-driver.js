@@ -385,7 +385,10 @@ function pageMain(req, G) {
     if (R && R.progress && typeof R.progress === 'object' && R.progress.mode === 'stepBar') return G.stepBarProgress(stepBar(headerTexts));
     // stepText (company_site): only a textual "step N of M" counts; a bare progress bar never does.
     if (R && R.progress && typeof R.progress === 'object' && R.progress.mode === 'stepText') {
-      return G.stepTextProgress([clip(document.body ? document.body.innerText : '', 20000)]);
+      const texts = [clip(document.body ? document.body.innerText : '', 20000)];
+      // PR-S: a profile that opts in also reads an aria-current="step" bar; a bar value >= 100 vetoes.
+      if (R.progress.ariaStepBar === true) return G.companyStepProgress({ texts, bar: G.gatherAriaStepBar(document, isVisible) });
+      return G.stepTextProgress(texts);
     }
     /** @type {number[]} */
     const out = [];
