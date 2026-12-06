@@ -287,11 +287,13 @@ export const LIST_CONTROLS_FN = (_root, req) => {
   };
   collect(document, 0);
   // A wrapper that contains a more specific candidate is dropped (the bridge around the button, not the button).
+  // Only an inner candidate that is itself visible and enabled (so it will be listed) makes its container a wrapper.
+  const usable = (/** @type {Element} */ el) => isVisible(el) && !(/** @type {any} */ (el).disabled) && el.getAttribute('aria-disabled') !== 'true';
   const extras = Array.from(extraSet).filter((e) => !stdSet.has(e)
-    && !Array.from(stdSet).some((o) => o !== e && e.contains(o))
-    && !Array.from(extraSet).some((o) => o !== e && e.contains(o)));
+    && !Array.from(stdSet).some((o) => o !== e && e.contains(o) && usable(o))
+    && !Array.from(extraSet).some((o) => o !== e && e.contains(o) && usable(o)));
   const els = [...Array.from(stdSet), ...extras]
-    .filter((el) => isVisible(el) && !(/** @type {any} */ (el).disabled) && el.getAttribute('aria-disabled') !== 'true')
+    .filter((el) => usable(el))
     .slice(0, req.max)
     .filter((el) => {
       // Keep a control only if, scrolled to the center, the topmost element at its center is the control, a

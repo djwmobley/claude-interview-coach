@@ -444,6 +444,15 @@ describe('listControls: non-standard clickable elements', () => {
     assert.equal(bridge.getAttribute('data-jobsearch-ctl'), null);
   });
 
+  test('a custom element containing a disabled button is still listed (a disabled inner never drops its container)', async () => {
+    const inner = mkEl('button', 'Apply now', {}, { disabled: true });
+    const outer = mkEl('ukg-button', 'Apply now', {}, { kids: [inner] });
+    const out = await run([outer, inner], (s) => (s.startsWith('a[href]') ? [inner] : []));
+    assert.deepEqual(out.map((/** @type {any} */ c) => c.name), ['Apply now']);
+    assert.equal(outer.getAttribute('data-jobsearch-ctl') !== null, true);
+    assert.equal(inner.getAttribute('data-jobsearch-ctl'), null);
+  });
+
   test('role=link without an href, onclick and tabindex elements are listed', async () => {
     const roleLink = mkEl('div', 'Apply via role', { role: 'link' });
     const onclick = mkEl('span', 'Apply via onclick', { onclick: 'go()' });
