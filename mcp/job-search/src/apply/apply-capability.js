@@ -51,7 +51,7 @@ import { dismissConsentOverlays } from './consent-dismiss.js';
  *   request the browser then fires is allowed through by the route policy (see the module doc comment on
  *   the residual blind spot this cannot close).
  * @property {() => Promise<{ relPath: string, absPath: string }>} screenshot
- * @property {(selector: string, opts?: { timeoutMs?: number, state?: 'visible'|'attached', optional?: boolean, all?: boolean }) => Promise<ElementInfo|ElementInfo[]|null>} waitFor
+ * @property {(selector: string, opts?: { timeoutMs?: number, state?: 'visible'|'attached', optional?: boolean, all?: boolean, visibleOnly?: boolean }) => Promise<ElementInfo|ElementInfo[]|null>} waitFor
  *   single-match mode (default) waits for and returns one element's shape, or throws UNRECOGNIZED_PAGE on
  *   timeout unless `optional` (then null); `all: true` waits for at least one match then returns every
  *   matching element's shape as an array, or `[]` on timeout -- adapters use this to enumerate an unknown/
@@ -64,7 +64,7 @@ import { dismissConsentOverlays } from './consent-dismiss.js';
  *   `fields`), the requested extra selectors' visible counts and texts, and each child frame's url and text
  *   (kept separate from the main-frame text so an iframe-only confirmation never counts). Never returns raw
  *   HTML and never changes the page.
- * @property {(selector: string, opts?: { names?: readonly string[]|null }) => Promise<{ clicked: boolean, count: number }>} clickSingle
+ * @property {(selector: string, opts?: { names?: readonly string[]|null, fileChooserMs?: number }) => Promise<{ clicked: boolean, count: number, fileChooser?: boolean }>} clickSingle
  *   clicks ONLY when exactly one visible, enabled element matches `selector` (and, when `names` is given,
  *   has a normalized accessible name in that set); otherwise clicks nothing and reports the count.
  * @property {() => Promise<{ nonce: string, controls: Array<{ idx: number, role: string, name: string, host: string, labels: string[] }> }>} listControls
@@ -152,9 +152,12 @@ const PAGE_STATE_FN = (_root, req) => {
       visible: isVisible(el) || Boolean(anyEl.labels && Array.from(anyEl.labels).some((l) => isVisible(/** @type {Element} */ (l)))),
       disabled: Boolean(anyEl.disabled) || el.getAttribute('aria-disabled') === 'true',
       automationId: el.getAttribute('data-automation-id') || '',
+      inForm: Boolean(el.closest('form, dialog, [role="dialog"], [aria-modal="true"]')),
       el,
     };
   });
+  // Presence only: the count of visible password inputs. Nothing else is read from them (never value, label, or attribute).
+  const passwordFields = Array.from(root.querySelectorAll('input[type="password"]')).filter((el) => isVisible(el)).length;
   const dataAttrsOf = (/** @type {Element} */ el) => Array.from(el.attributes).filter((a) => a.name.startsWith('data-')).map((a) => [a.name, clip(a.value, 200)]);
   const buttons = Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]')).map((el) => {
     const anyEl = /** @type {any} */ (el);
@@ -230,6 +233,7 @@ const PAGE_STATE_FN = (_root, req) => {
     scopeHeadings: scope ? Array.from(scope.querySelectorAll('h1, h2, h3')).filter((h) => isVisible(h)).map((h) => clip(h.textContent, 200)) : [],
     headings: Array.from(document.querySelectorAll('h1, h2, h3, [role="heading"]')).filter((h) => isVisible(h)).map((h) => clip(h.textContent, 200)),
     fields: fields.map((f) => { const { el, ...rest } = f; return rest; }),
+    passwordFields,
     buttons, errors, submitMatches, probes, extras, dataMarked,
   };
 };
@@ -385,6 +389,8 @@ export function makeApplyCapability(page, opts) {
       checkAbort();
       const timeoutMs = o.timeoutMs ?? 15000;
       const state = o.state ?? 'visible';
+      // visibleOnly: Playwright's `>> visible=true` filter, so a hidden earlier match cannot blind the first-match wait or the list.
+      const sel = o.visibleOnly ? `${selector} >> visible=true` : selector;
       // Self-contained, no closed-over Node values: Playwright serializes this function's own source and
       // re-runs it inside the page, so it is written out in full at each call site below rather than
       // shared via a Node-side reference (a reference would not cross the page boundary) and NEVER via
@@ -392,11 +398,11 @@ export function makeApplyCapability(page, opts) {
       // moment any interpolated value came from page content).
       if (o.all) {
         try {
-          await page.waitForSelector(selector, { timeout: timeoutMs, state });
+          await page.waitForSelector(sel, { timeout: timeoutMs, state });
         } catch {
           return [];
         }
-        return page.$$eval(selector, (els) => els.map((/** @type {any} */ el) => ({
+        return page.$$eval(sel, (els) => els.map((/** @type {any} */ el) => ({
           tagName: el.tagName.toLowerCase(),
           type: el.getAttribute ? el.getAttribute('type') : null,
           name: el.getAttribute ? el.getAttribute('name') : null,
@@ -408,12 +414,12 @@ export function makeApplyCapability(page, opts) {
         })));
       }
       try {
-        await page.waitForSelector(selector, { timeout: timeoutMs, state });
+        await page.waitForSelector(sel, { timeout: timeoutMs, state });
       } catch (err) {
         if (o.optional) return null;
         throw new JobSearchError('UNRECOGNIZED_PAGE', `waitFor timed out: ${String(selector).slice(0, 200)}`, { details: { selector: String(selector).slice(0, 200) } });
       }
-      return page.$eval(selector, (el) => ({
+      return page.$eval(sel, (el) => ({
         tagName: el.tagName.toLowerCase(),
         type: el.getAttribute ? el.getAttribute('type') : null,
         name: el.getAttribute ? el.getAttribute('name') : null,
@@ -466,7 +472,12 @@ export function makeApplyCapability(page, opts) {
       const r = await page.$eval('html', CLICK_SINGLE_FN, { selector, names, nonce });
       if (!r || r.count !== 1) return { clicked: false, count: r && Number.isInteger(r.count) ? r.count : -1 };
       checkAbort();
+      // A file chooser the click opens is caught by the listener (never throws); without it the click is unchanged.
+      const chooser = typeof o.fileChooserMs === 'number' && o.fileChooserMs > 0
+        ? page.waitForEvent('filechooser', { timeout: o.fileChooserMs }).then(() => true, () => false)
+        : null;
       await page.click(`[data-jobsearch-click="${nonce}"]`);
+      if (chooser && (await chooser)) return { clicked: true, count: 1, fileChooser: true };
       return { clicked: true, count: 1 };
     },
   };

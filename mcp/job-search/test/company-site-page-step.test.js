@@ -171,9 +171,9 @@ describe('page step: scripted rules', () => {
   test('step bound: at most 3 clicks, then park no_form with the step trail', async () => {
     const site = fakeSite({
       a: { controls: [ctl('Apply')], next: { 0: 'b' } },
-      b: { controls: [ctl('Apply')], next: { 0: 'c' } },
-      c: { controls: [ctl('Apply')], next: { 0: 'd' } },
-      d: { controls: [ctl('Apply')], next: { 0: 'e' } },
+      b: { url: `${URL0}/b`, controls: [ctl('Apply')], next: { 0: 'c' } },
+      c: { url: `${URL0}/c`, controls: [ctl('Apply')], next: { 0: 'd' } },
+      d: { url: `${URL0}/d`, controls: [ctl('Apply')], next: { 0: 'e' } },
       e: { forms: [FORM_REAL] },
     });
     const c = stub([{ class: 'job_page_with_apply', idx: 0, reason: 'again' }]);
