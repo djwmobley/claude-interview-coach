@@ -64,6 +64,9 @@ import { dismissConsentOverlays } from './consent-dismiss.js';
  *   `fields`), the requested extra selectors' visible counts and texts, and each child frame's url and text
  *   (kept separate from the main-frame text so an iframe-only confirmation never counts). Never returns raw
  *   HTML and never changes the page.
+ * @property {() => Promise<{ formCount: number, hasFileInput: boolean, forms: any[] }>} accountFormState READ-ONLY snapshot
+ *   for classifyAccountForm (src/apply/account-form.js): one entry per visible form, with its visible non-password
+ *   fields' markers, visible controls and headings. Password inputs are only COUNTED; their value is never read.
  * @property {(selector: string, opts?: { names?: readonly string[]|null, fileChooserMs?: number }) => Promise<{ clicked: boolean, count: number, fileChooser?: boolean }>} clickSingle
  *   clicks ONLY when exactly one visible, enabled element matches `selector` (and, when `names` is given,
  *   has a normalized accessible name in that set); otherwise clicks nothing and reports the count.
@@ -300,6 +303,76 @@ export const LIST_CONTROLS_FN = (_root, req) => {
 const FRAME_TEXT_FN = (body) => String(/** @type {HTMLElement} */ (body).innerText || '').replace(/\s+/g, ' ').trim().slice(0, 20000);
 
 /**
+ * In-page snapshot for accountFormState() (PR C1). READ-ONLY and self-contained. It groups the visible
+ * inputs by their form (inputs outside any form form one pseudo-form) and reports, per group, the visible
+ * non-password fields' markers, the visible controls' text and the headings. Password inputs are only
+ * COUNTED (and counted again when autocomplete=new-password): their value, label, name and id are never read.
+ * @param {Element} _root
+ */
+const ACCOUNT_FORM_STATE_FN = (_root) => {
+  const clip = (/** @type {unknown} */ s, /** @type {number} */ n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const isVisible = (/** @type {Element} */ el) => {
+    if (!el || !(el instanceof Element)) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none') return false;
+    return !el.closest('[hidden], [aria-hidden="true"]');
+  };
+  const textOf = (/** @type {Element|null} */ el) => (el ? clip(/** @type {HTMLElement} */ (el).innerText || el.textContent, 300) : '');
+  const labelOf = (/** @type {any} */ el) => {
+    const parts = [];
+    if (el.labels && el.labels.length) for (const l of Array.from(el.labels)) parts.push(textOf(/** @type {Element} */ (l)));
+    const al = el.getAttribute('aria-label');
+    if (al) parts.push(clip(al, 200));
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) for (const id of lb.split(/\s+/)) { const t = document.getElementById(id); if (t) parts.push(textOf(t)); }
+    return clip(parts.join(' '), 300);
+  };
+  const labelVisible = (/** @type {any} */ el) => Boolean(el.labels && Array.from(el.labels).some((l) => isVisible(/** @type {Element} */ (l))));
+  const inputs = Array.from(document.querySelectorAll('input, select, textarea'));
+  let hasFileInput = false;
+  /** @type {Map<Element|null, { fields: any[], passwordCount: number, newPasswordCount: number }>} */
+  const groups = new Map();
+  for (const el of inputs) {
+    const anyEl = /** @type {any} */ (el);
+    const type = el.tagName === 'INPUT' ? String(anyEl.type || 'text').toLowerCase() : '';
+    if (['hidden', 'submit', 'button', 'reset', 'image'].includes(type)) continue;
+    if (!isVisible(el) && !labelVisible(el)) continue;
+    if (type === 'file') { hasFileInput = true; continue; }
+    if (type === 'password' && !isVisible(el)) continue;
+    const key = el.closest('form');
+    let g = groups.get(key);
+    if (!g) { g = { fields: [], passwordCount: 0, newPasswordCount: 0 }; groups.set(key, g); }
+    if (type === 'password') {
+      g.passwordCount += 1;
+      if ((el.getAttribute('autocomplete') || '').toLowerCase() === 'new-password') g.newPasswordCount += 1;
+      continue;
+    }
+    g.fields.push({
+      type: el.tagName === 'SELECT' ? 'select' : el.tagName === 'TEXTAREA' ? 'textarea' : type,
+      autocomplete: clip(el.getAttribute('autocomplete'), 60), name: clip(el.getAttribute('name'), 80), id: clip(anyEl.id, 80),
+      label: labelOf(el), placeholder: clip(el.getAttribute('placeholder'), 120),
+      maxlength: typeof anyEl.maxLength === 'number' && anyEl.maxLength >= 0 ? anyEl.maxLength : null,
+      inputmode: clip(el.getAttribute('inputmode'), 20).toLowerCase(),
+    });
+  }
+  const headings = Array.from(document.querySelectorAll('h1, h2, h3, legend')).filter((h) => isVisible(h)).map((h) => textOf(h)).filter(Boolean).slice(0, 8);
+  const controlSel = 'button, [role="button"], a[role="button"], input[type="submit"], input[type="button"]';
+  const forms = [];
+  for (const [key, g] of groups) {
+    const scope = key || document.body;
+    const controls = Array.from(scope.querySelectorAll(controlSel)).filter((c) => isVisible(c))
+      .map((c) => ({ text: clip(/** @type {HTMLElement} */ (c).innerText || c.getAttribute('aria-label') || c.getAttribute('title'), 80) })).slice(0, 12);
+    forms.push({
+      action: key ? clip(key.getAttribute('action'), 200) : '', text: textOf(scope).slice(0, 300), headings,
+      controls, fields: g.fields, passwordCount: g.passwordCount, newPasswordCount: g.newPasswordCount,
+    });
+  }
+  return { formCount: forms.length, forms, hasFileInput };
+};
+
+/**
  * In-page half of clickSingle(): find the candidates, and only when there is exactly one, tag it with the
  * caller's nonce so the Node side clicks that one element through Playwright. Self-contained.
  * @param {Element} _root unused (run through page.$eval('html', ...))
@@ -447,6 +520,12 @@ export function makeApplyCapability(page, opts) {
         frames.push({ url: f.url(), text });
       }
       return { ...main, url: page.url(), frames };
+    },
+    async accountFormState() {
+      checkAbort();
+      const s = await page.$eval('html', ACCOUNT_FORM_STATE_FN);
+      if (!s || typeof s !== 'object' || !Array.isArray(s.forms)) return { formCount: 0, forms: [], hasFileInput: false };
+      return { formCount: Number(s.formCount) || 0, forms: s.forms, hasFileInput: Boolean(s.hasFileInput) };
     },
     async listControls() {
       checkAbort();
