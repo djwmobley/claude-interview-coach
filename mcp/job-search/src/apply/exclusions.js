@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { JobSearchError } from '../core/errors.js';
 import { normalizeCompany, normalizeTitle } from '../core/normalize.js';
-import { normalizeTargetKey } from '../core/ready-link.js';
+import { normalizeTargetKey } from '../core/target-key.js';
 
 /** Built-in blocked companies (spec: "Built-ins can never be removed by config"). */
 export const BUILT_IN_BLOCKED = Object.freeze(['Immunotec', 'Advisicon']);
