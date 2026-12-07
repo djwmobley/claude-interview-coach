@@ -53,9 +53,9 @@ function fakeFrame(url, o = {}) {
       if (!holds(sel)) { const e = new Error('timeout'); e.name = 'TimeoutError'; throw e; }
       return {};
     },
-    async $eval(sel, fn) {
+    async $eval(sel, fn, arg) {
       if (sel === 'body') return f.body;
-      if (sel === 'html') return {};
+      if (sel === 'html') return arg && arg.nonce ? { count: 1 } : { marker: url };
       if (!holds(sel)) throw new Error('not attached');
       if (/files/.test(String(fn))) return f.files;
       return { tagName: 'input', type: 'text', name: null, id: null, text: '', value: '', required: false, options: null };
@@ -139,6 +139,52 @@ describe('frame-scoped upload', () => {
     assert.equal(hit?.tagName, 'input');
     await cap.click('#icims_f_signature');
     assert.deepEqual(second.calls.filter((c) => c[0] === 'click'), [['click', '#icims_f_signature']]);
+    assert.equal(first.calls.some((c) => c[0] === 'click'), false);
+  });
+});
+
+describe('iCIMS submit and click-time audit follow the current frame', () => {
+  const SUBMIT = '#icims_submit_button, button[type="submit"]';
+  const FIRST = 'https://careers.example.icims.com/jobs/1/job?in_iframe=1';
+  const SECOND = 'https://careers.example.icims.com/forms?module=Forms&y=2';
+
+  test('after the form swaps frames, the audit snapshot reads and the submit clicks inside the current frame', async () => {
+    const first = fakeFrame(FIRST, { has: ['#icims_submit_button'] });
+    const main = fakeFrame('https://careers.example.icims.com/jobs/1/job');
+    const page = fakePage(main, [first]);
+    const cap = capFor(page).scopedTo(ICIMS_FRAME_URLS);
+    assert.equal((await cap.pageState({ submitSelector: SUBMIT })).marker, FIRST);
+    // The form swaps to the /forms?module=Forms frame; the next audit and click must follow it.
+    const second = fakeFrame(SECOND, { has: ['#icims_submit_button'] });
+    page.framesList = [main, second];
+    assert.equal((await cap.pageState({ submitSelector: SUBMIT })).marker, SECOND);
+    const click = await cap.clickSingle(SUBMIT, {});
+    assert.equal(click.clicked, true);
+    assert.equal(second.calls.some((c) => c[0] === 'click' && /data-jobsearch-click/.test(c[1])), true);
+    assert.equal(first.calls.some((c) => c[0] === 'click'), false);
+    assert.equal(main.calls.some((c) => c[0] === 'click'), false);
+  });
+
+  test('the adapter hands ctx.submit the frame-scoped capability, so its audit and click use the current frame', async () => {
+    const first = fakeFrame(FIRST, { has: ['#icims_submit_button'] });
+    const main = fakeFrame('https://careers.example.icims.com/jobs/1/job', { has: ['.iCIMS_MainWrapper'] });
+    const page = fakePage(main, [first]);
+    const second = fakeFrame(SECOND, { has: ['#icims_submit_button'] });
+    /** @type {any} */
+    let seen = null;
+    const ctx = {
+      applyUrl: 'https://careers.example.icims.com/jobs/1/job',
+      profile: {}, documents: { resumePath: null, coverletterPath: null }, sleep: async () => {}, answers: { lookup: () => null },
+      submit: async (/** @type {any} */ o) => {
+        page.framesList = [main, second]; // the swap happens between the field steps and the submit
+        seen = { marker: (await o.cap.pageState({ submitSelector: o.submitSelector, scopeSelector: o.scopeSelector })).marker };
+        await o.cap.clickSingle(o.submitSelector, {});
+        return { outcome: 'submitted' };
+      },
+    };
+    await icims.run(capFor(page), /** @type {any} */ (ctx));
+    assert.equal(seen.marker, SECOND);
+    assert.equal(second.calls.some((c) => c[0] === 'click'), true);
     assert.equal(first.calls.some((c) => c[0] === 'click'), false);
   });
 });

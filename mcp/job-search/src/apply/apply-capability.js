@@ -725,6 +725,16 @@ export function makeApplyCapability(page, opts) {
             await page.waitForTimeout(500);
           }
         },
+        // The click-time audit snapshot and the submit click read and act in the CURRENT frame, resolved fresh
+        // on every call exactly like the field steps (the submit control's frame, else the scope's).
+        async pageState(req = {}) {
+          const t = await where(String(req.submitSelector || req.scopeSelector || ''));
+          return cap.pageState(req, t);
+        },
+        async clickSingle(selector, o = {}) {
+          const t = await where(selector);
+          return cap.clickSingle(selector, o, t);
+        },
         async waitFor(selector, o = {}) {
           checkAbort();
           const timeoutMs = o.timeoutMs ?? 15000;
@@ -745,9 +755,9 @@ export function makeApplyCapability(page, opts) {
         },
       });
     },
-    async pageState(req = {}) {
+    async pageState(req = {}, target = page) {
       checkAbort();
-      const main = await page.$eval('html', PAGE_STATE_FN, req);
+      const main = await target.$eval('html', PAGE_STATE_FN, req);
       /** @type {Array<{ url: string, text: string, width?: number, height?: number, visible?: boolean }>} */
       const frames = [];
       const mainFrame = typeof page.mainFrame === 'function' ? page.mainFrame() : null;
@@ -819,18 +829,18 @@ export function makeApplyCapability(page, opts) {
     async dismissConsent(o = {}) {
       return dismissConsentOverlays(page, { budgetMs: o.budgetMs, waitMs: o.waitMs, signal, counter: consentCounter, settle: (ms) => cap.settle(ms) });
     },
-    async clickSingle(selector, o = {}) {
+    async clickSingle(selector, o = {}, target = page) {
       checkAbort();
       const names = Array.isArray(o.names) ? [...o.names] : null;
       const nonce = crypto.randomBytes(12).toString('hex');
-      const r = await page.$eval('html', CLICK_SINGLE_FN, { selector, names, nonce });
+      const r = await target.$eval('html', CLICK_SINGLE_FN, { selector, names, nonce });
       if (!r || r.count !== 1) return { clicked: false, count: r && Number.isInteger(r.count) ? r.count : -1 };
       checkAbort();
       // A file chooser the click opens is caught by the listener (never throws); without it the click is unchanged.
       const chooser = typeof o.fileChooserMs === 'number' && o.fileChooserMs > 0
         ? page.waitForEvent('filechooser', { timeout: o.fileChooserMs }).then((fc) => fc, () => null)
         : null;
-      await page.click(`[data-jobsearch-click="${nonce}"]`);
+      await target.click(`[data-jobsearch-click="${nonce}"]`);
       const fc = chooser ? await chooser : null;
       if (fc) {
         // fileChooserRelPath: satisfy the chooser with that output file (resolved like upload()); a bad path leaves it unset.

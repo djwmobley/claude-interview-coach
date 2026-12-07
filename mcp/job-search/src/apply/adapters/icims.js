@@ -168,6 +168,6 @@ export const icims = {
 
     // (6) The click-time gate, the submit marker, the single click, and the confirmation check all live in
     // ctx.submit (src/apply/unattended-submit.js); a missing submit control parks there (review check).
-    return ctx.submit({ submitSelector: SELECTORS.submit, scopeSelector: SELECTORS.pageProbe, ledger });
+    return ctx.submit({ submitSelector: SELECTORS.submit, scopeSelector: SELECTORS.pageProbe, ledger, cap });
   },
 };
