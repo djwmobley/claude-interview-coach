@@ -82,6 +82,8 @@ export const FRAME_GEOMETRY_FN = frameGeometry;
  * @property {(ms?: number) => Promise<void>} settle wait for networkidle, at most `ms` (default 5000); never throws
  * @property {(o?: { budgetMs?: number, waitMs?: number }) => Promise<{ found: boolean, clicked: string|null, ms: number, error: string|null }>} dismissConsent
  *   click a cookie or consent banner's accept button (src/apply/consent-dismiss.js); never throws, at most 3 clicks per capability
+ * @property {(urlIncludes: readonly string[]) => ApplyCapability} scopedTo the same fill/select/click/press/upload/waitFor,
+ *   each resolving its frame FRESH by URL fragment on every call (see resolveApplyFrame); other operations stay page-level
  * @property {AbortSignal} signal
  * @property {() => Promise<{ reloaded: boolean, reason?: string }>} reload reload once (GET-reached pages without a styled widget only)
  * @property {() => Promise<void>} bringToFront
@@ -532,6 +534,103 @@ const CLICK_SINGLE_FN = (_root, req) => {
 };
 
 /**
+ * waitFor's body, run against any Playwright Page or Frame (the frame-scoped capability reuses it).
+ * @param {any} t Page or Frame
+ * @param {() => void} checkAbort
+ * @param {string} selector
+ * @param {{ timeoutMs?: number, state?: 'visible'|'attached', optional?: boolean, all?: boolean, visibleOnly?: boolean }} o
+ * @returns {Promise<any>}
+ */
+async function waitForOn(t, checkAbort, selector, o) {
+  checkAbort();
+  const timeoutMs = o.timeoutMs ?? 15000;
+  const state = o.state ?? 'visible';
+  // visibleOnly: Playwright's `>> visible=true` filter, so a hidden earlier match cannot blind the first-match wait or the list.
+  const sel = o.visibleOnly ? `${selector} >> visible=true` : selector;
+  // Self-contained, no closed-over Node values: Playwright serializes this function's own source and
+  // re-runs it inside the page, so it is written out in full at each call site below rather than
+  // shared via a Node-side reference (a reference would not cross the page boundary) and NEVER via
+  // string concatenation into `new Function`/`eval` (which would be a code-injection footgun the
+  // moment any interpolated value came from page content).
+  if (o.all) {
+    try {
+      await t.waitForSelector(sel, { timeout: timeoutMs, state });
+    } catch {
+      return [];
+    }
+    return t.$$eval(sel, (els) => els.map((/** @type {any} */ el) => ({
+      tagName: el.tagName.toLowerCase(),
+      type: el.getAttribute ? el.getAttribute('type') : null,
+      name: el.getAttribute ? el.getAttribute('name') : null,
+      id: el.id || null,
+      text: (el.innerText || el.textContent || '').trim().slice(0, 2000),
+      value: 'value' in el ? el.value : null,
+      required: Boolean(el.hasAttribute && (el.hasAttribute('required') || el.getAttribute('aria-required') === 'true')),
+      options: el.tagName === 'SELECT' ? Array.from(el.options).map((/** @type {any} */ opt) => String(opt.textContent).trim()) : null,
+    })));
+  }
+  try {
+    await t.waitForSelector(sel, { timeout: timeoutMs, state });
+  } catch (err) {
+    if (o.optional) return null;
+    throw new JobSearchError('UNRECOGNIZED_PAGE', `waitFor timed out: ${String(selector).slice(0, 200)}`, { details: { selector: String(selector).slice(0, 200) } });
+  }
+  return t.$eval(sel, (el) => ({
+    tagName: el.tagName.toLowerCase(),
+    type: el.getAttribute ? el.getAttribute('type') : null,
+    name: el.getAttribute ? el.getAttribute('name') : null,
+    id: el.id || null,
+    text: (el.innerText || el.textContent || '').trim().slice(0, 2000),
+    value: 'value' in el ? el.value : null,
+    required: Boolean(el.hasAttribute && (el.hasAttribute('required') || el.getAttribute('aria-required') === 'true')),
+    options: el.tagName === 'SELECT' ? Array.from(/** @type {any} */ (el).options).map((/** @type {any} */ opt) => String(opt.textContent).trim()) : null,
+  }));
+}
+
+/** Frame URL fragments for the iCIMS apply flow, in priority order: the later form step swaps the form
+ * from the in_iframe=1 frame into a /forms?module=Forms frame. */
+export const ICIMS_FRAME_URLS = Object.freeze(['/forms?module=Forms', 'in_iframe=1']);
+
+/** Playwright's setInputFiles timeout for a frame-scoped upload (iCIMS parses the resume on upload). */
+const FRAME_UPLOAD_TIMEOUT_MS = 60000;
+/** How long a frame-scoped upload waits for the page to show the uploaded file name. */
+const FRAME_UPLOAD_CONFIRM_MS = 10000;
+
+/**
+ * Resolve the frame to act in, FRESH on every call (never cached: a multi-step form can replace its frame
+ * between steps). Candidates are the page's frames whose URL contains one of `urlIncludes`, earlier
+ * fragments first. When `selector` is given, the first candidate that currently holds it wins, and none
+ * holding it means the page itself; with no selector, the first candidate. No candidate means the page
+ * itself (a main-frame form).
+ * @param {any} page
+ * @param {readonly string[]} urlIncludes
+ * @param {string} [selector]
+ * @returns {Promise<any>}
+ */
+export async function resolveApplyFrame(page, urlIncludes, selector) {
+  const frames = typeof page.frames === 'function' ? page.frames() : [];
+  /** @type {any[]} */
+  const candidates = [];
+  for (const needle of urlIncludes) {
+    for (const fr of frames) {
+      if (!candidates.includes(fr) && String(fr.url()).includes(needle)) candidates.push(fr);
+    }
+  }
+  if (candidates.length === 0) return page;
+  if (selector) {
+    for (const fr of candidates) {
+      try {
+        if (await fr.$(selector)) return fr;
+      } catch {
+        /* a detached or navigating frame: try the next candidate */
+      }
+    }
+  }
+  // A selector none of the candidates holds may be on the page itself (or a frame still loading): the page.
+  return selector ? page : candidates[0];
+}
+
+/**
  * @param {import('playwright-core').Page} page attached by session.attachPage({mode:'apply', ...})
  * @param {{ signal: AbortSignal, applicationId: number, outputRoot: string, policyFor?: (page: any) => any }} opts
  * @returns {ApplyCapability}
@@ -581,49 +680,70 @@ export function makeApplyCapability(page, opts) {
       return writeApplicationScreenshot(outputRoot, applicationId, buffer);
     },
     async waitFor(selector, o = {}) {
-      checkAbort();
-      const timeoutMs = o.timeoutMs ?? 15000;
-      const state = o.state ?? 'visible';
-      // visibleOnly: Playwright's `>> visible=true` filter, so a hidden earlier match cannot blind the first-match wait or the list.
-      const sel = o.visibleOnly ? `${selector} >> visible=true` : selector;
-      // Self-contained, no closed-over Node values: Playwright serializes this function's own source and
-      // re-runs it inside the page, so it is written out in full at each call site below rather than
-      // shared via a Node-side reference (a reference would not cross the page boundary) and NEVER via
-      // string concatenation into `new Function`/`eval` (which would be a code-injection footgun the
-      // moment any interpolated value came from page content).
-      if (o.all) {
-        try {
-          await page.waitForSelector(sel, { timeout: timeoutMs, state });
-        } catch {
-          return [];
-        }
-        return page.$$eval(sel, (els) => els.map((/** @type {any} */ el) => ({
-          tagName: el.tagName.toLowerCase(),
-          type: el.getAttribute ? el.getAttribute('type') : null,
-          name: el.getAttribute ? el.getAttribute('name') : null,
-          id: el.id || null,
-          text: (el.innerText || el.textContent || '').trim().slice(0, 2000),
-          value: 'value' in el ? el.value : null,
-          required: Boolean(el.hasAttribute && (el.hasAttribute('required') || el.getAttribute('aria-required') === 'true')),
-          options: el.tagName === 'SELECT' ? Array.from(el.options).map((/** @type {any} */ opt) => String(opt.textContent).trim()) : null,
-        })));
-      }
-      try {
-        await page.waitForSelector(sel, { timeout: timeoutMs, state });
-      } catch (err) {
-        if (o.optional) return null;
-        throw new JobSearchError('UNRECOGNIZED_PAGE', `waitFor timed out: ${String(selector).slice(0, 200)}`, { details: { selector: String(selector).slice(0, 200) } });
-      }
-      return page.$eval(sel, (el) => ({
-        tagName: el.tagName.toLowerCase(),
-        type: el.getAttribute ? el.getAttribute('type') : null,
-        name: el.getAttribute ? el.getAttribute('name') : null,
-        id: el.id || null,
-        text: (el.innerText || el.textContent || '').trim().slice(0, 2000),
-        value: 'value' in el ? el.value : null,
-        required: Boolean(el.hasAttribute && (el.hasAttribute('required') || el.getAttribute('aria-required') === 'true')),
-        options: el.tagName === 'SELECT' ? Array.from(/** @type {any} */ (el).options).map((/** @type {any} */ opt) => String(opt.textContent).trim()) : null,
-      }));
+      return waitForOn(page, checkAbort, selector, o);
+    },
+    scopedTo(urlIncludes) {
+      const where = async (/** @type {string} */ selector) => resolveApplyFrame(page, urlIncludes, selector);
+      return Object.freeze({
+        ...cap,
+        async fill(selector, value) {
+          checkAbort();
+          await (await where(selector)).fill(selector, String(value ?? ''));
+        },
+        async select(selector, value) {
+          checkAbort();
+          await (await where(selector)).selectOption(selector, value);
+        },
+        async click(selector) {
+          checkAbort();
+          await (await where(selector)).click(selector);
+        },
+        async press(selector, key) {
+          checkAbort();
+          await (await where(selector)).press(selector, key);
+        },
+        async upload(selector, relPath) {
+          checkAbort();
+          const resolved = resolveOutputPath(outputRoot, relPath);
+          if (!resolved.ok) throw new JobSearchError('VALIDATION', `cannot upload: ${resolved.reason}`, { details: { reason: resolved.reason } });
+          await (await where(selector)).setInputFiles(selector, resolved.absPath, { timeout: FRAME_UPLOAD_TIMEOUT_MS });
+          // Success is the file name the page shows: the input's own files entry, or (when the form
+          // replaces the input after it parses the resume) the name appearing in the frame's text. The frame
+          // is re-resolved on every poll.
+          const base = String(resolved.absPath).split(/[\\/]/).pop() ?? '';
+          const deadline = Date.now() + FRAME_UPLOAD_CONFIRM_MS;
+          for (;;) {
+            checkAbort();
+            const fr = await where(selector);
+            const fromInput = await fr.$eval(selector, (/** @type {any} */ el) => (el.files && el.files.length ? el.files[0].name : null)).catch(() => null);
+            if (fromInput) return fromInput;
+            // The input may be gone (replaced after the resume parse): read the form frame's own text instead.
+            const formFrame = await resolveApplyFrame(page, urlIncludes);
+            const text = await formFrame.$eval('body', (/** @type {any} */ el) => String(el.innerText || el.textContent || '')).catch(() => '');
+            if (base && text.includes(base)) return base;
+            if (Date.now() >= deadline) return null;
+            await page.waitForTimeout(500);
+          }
+        },
+        async waitFor(selector, o = {}) {
+          checkAbort();
+          const timeoutMs = o.timeoutMs ?? 15000;
+          const deadline = Date.now() + timeoutMs;
+          for (;;) {
+            checkAbort();
+            const fr = await where(selector);
+            const left = Math.max(300, Math.min(1000, deadline - Date.now()));
+            const hit = await waitForOn(fr, checkAbort, selector, { ...o, timeoutMs: left, optional: true });
+            if (o.all ? (Array.isArray(hit) && hit.length > 0) : hit) return hit;
+            if (Date.now() >= deadline) {
+              if (o.all) return [];
+              if (o.optional) return null;
+              throw new JobSearchError('UNRECOGNIZED_PAGE', `waitFor timed out: ${String(selector).slice(0, 200)}`, { details: { selector: String(selector).slice(0, 200) } });
+            }
+            await page.waitForTimeout(100);
+          }
+        },
+      });
     },
     async pageState(req = {}) {
       checkAbort();
