@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { JobSearchError } from '../core/errors.js';
 import { normalizeCompany, normalizeTitle } from '../core/normalize.js';
+import { normalizeTargetKey } from '../core/ready-link.js';
 
 /** Built-in blocked companies (spec: "Built-ins can never be removed by config"). */
 export const BUILT_IN_BLOCKED = Object.freeze(['Immunotec', 'Advisicon']);
@@ -31,15 +32,15 @@ export const BUILT_IN_BLOCKED = Object.freeze(['Immunotec', 'Advisicon']);
 /** The closed, total branch enum, in evaluation/precedence order (spec amendment: previously_withdrawn
  * sits between already_applied_listing and already_applied_history). */
 export const EXCLUSION_BRANCHES = Object.freeze([
-  'blocked_company', 'already_applied_listing', 'previously_withdrawn', 'already_applied_history',
-  'applied_company_other_role', 'blocked_company_suspect', 'unknown_company', 'eligible',
+  'blocked_company', 'already_applied_listing', 'previously_withdrawn', 'already_applied_same_role', 'applied_url_variant',
+  'exclusion_check_failed', 'already_applied_history', 'applied_company_other_role', 'blocked_company_suspect', 'unknown_company', 'eligible',
 ]);
 
 /** Branches that must never be auto-applied and are never overridable from the dashboard. */
-export const HARD_BRANCHES = Object.freeze(['blocked_company', 'already_applied_listing', 'already_applied_history']);
+export const HARD_BRANCHES = Object.freeze(['blocked_company', 'already_applied_listing', 'already_applied_same_role', 'exclusion_check_failed', 'already_applied_history']);
 
 /** Branches that are not auto-applied but accept an explicit one-click-Apply override. */
-export const NEEDS_HUMAN_BRANCHES = Object.freeze(['previously_withdrawn', 'applied_company_other_role', 'blocked_company_suspect', 'unknown_company']);
+export const NEEDS_HUMAN_BRANCHES = Object.freeze(['previously_withdrawn', 'applied_url_variant', 'applied_company_other_role', 'blocked_company_suspect', 'unknown_company']);
 
 /** Company strings that never identify a real employer (spec branch f). */
 const UNKNOWN_COMPANY_STOPLIST = new Set(['n/a', 'na', 'tbd', 'none', 'unknown', 'confidential', 'undisclosed']);
@@ -321,6 +322,95 @@ export async function batchTitleMatches(client, titleNorm, candidateTitles, thre
 }
 
 // ---------------------------------------------------------------------------
+// Applied set + repost check (already_applied_same_role)
+// ---------------------------------------------------------------------------
+
+/** Listing statuses that mean "applied" for repost dedup. `passed` is deliberately absent. */
+export const APPLIED_LISTING_STATUSES = Object.freeze(['applied', 'interviewing', 'offer', 'accepted', 'lost']);
+
+const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
+
+/**
+ * The one title comparison key for repost dedup: NFKC, zero-width characters stripped, then the shared
+ * normalizeTitle (case/whitespace/location folding). Equality is exact string equality of this key.
+ * @param {string|null|undefined} raw
+ * @returns {string}
+ */
+export function repostTitleKey(raw) {
+  const cleaned = String(raw ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, '');
+  return normalizeTitle(cleaned).title_norm.normalize('NFKC').trim();
+}
+
+/**
+ * The one company comparison key for repost dedup: normalizeCompany's company_norm (suffix stripping and
+ * alias map), exact equality only -- never token-subset. Empty and confidential:* values never match.
+ * @param {string|null|undefined} raw
+ * @returns {string}
+ */
+export function repostCompanyKey(raw) {
+  const cleaned = String(raw ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, '');
+  const n = normalizeCompany(cleaned).company_norm ?? '';
+  return n.startsWith('confidential:') ? '' : n.trim();
+}
+
+/**
+ * The applied set: URLs plus (company, title) of every application not withdrawn and every listing whose
+ * status is in APPLIED_LISTING_STATUSES, excluding the candidate's own dedup tree and own application.
+ * @param {import('pg').ClientBase} client
+ * @param {{ excludeListingIds?: number[], excludeApplicationId?: number|null }} [opts]
+ * @returns {Promise<Array<{ urls: string[], company: string|null, title: string|null }>>}
+ */
+export async function loadAppliedSet(client, opts = {}) {
+  const ex = opts.excludeListingIds ?? [];
+  const exApp = opts.excludeApplicationId ?? null;
+  const apps = await client.query(
+    `SELECT a.apply_url, l.apply_url AS l_apply_url, l.manual_apply_url, COALESCE(NULLIF(l.company_norm, ''), l.company) AS company, COALESCE(NULLIF(l.title_norm, ''), l.title) AS title
+       FROM ic_job_applications a JOIN ic_job_listings l ON l.id = a.listing_id
+      WHERE a.state <> 'withdrawn' AND l.id <> ALL($1::int[]) AND ($2::int IS NULL OR a.id <> $2::int)`,
+    [ex, exApp],
+  );
+  const lists = await client.query(
+    `SELECT apply_url, manual_apply_url, COALESCE(NULLIF(company_norm, ''), company) AS company, COALESCE(NULLIF(title_norm, ''), title) AS title FROM ic_job_listings
+      WHERE status = ANY($1::text[]) AND id <> ALL($2::int[])`,
+    [APPLIED_LISTING_STATUSES, ex],
+  );
+  return [...apps.rows, ...lists.rows].map((r) => ({
+    urls: [r.apply_url, r.l_apply_url, r.manual_apply_url].filter((u) => typeof u === 'string' && u),
+    company: r.company ?? null, title: r.title ?? null,
+  }));
+}
+
+/**
+ * Repost check. 'same_role' when a candidate URL has the same normalizeTargetKey as an applied URL, or the
+ * company keys AND title keys are both exactly equal. 'url_variant' when only host+path match (query
+ * differs). Otherwise null.
+ * @param {{ urls: string[], company: string|null, title: string|null }} cand
+ * @param {Array<{ urls: string[], company: string|null, title: string|null }>} applied
+ * @returns {{ kind: 'same_role'|'url_variant', via: string }|null}
+ */
+export function matchAppliedSet(cand, applied) {
+  const candKeys = cand.urls.map((u) => normalizeTargetKey(u)).filter((k) => k !== null);
+  const candCo = repostCompanyKey(cand.company);
+  const candTitle = repostTitleKey(cand.title);
+  /** @type {{ kind: 'url_variant', via: string }|null} */
+  let variant = null;
+  for (const a of applied) {
+    for (const u of a.urls) {
+      const k = normalizeTargetKey(u);
+      if (k === null) continue;
+      for (const ck of candKeys) {
+        if (ck === k) return { kind: 'same_role', via: 'url' };
+        if (ck.split('?')[0] === k.split('?')[0]) variant = { kind: 'url_variant', via: 'url' };
+      }
+    }
+    if (candCo && candTitle && repostCompanyKey(a.company) === candCo && repostTitleKey(a.title) === candTitle) {
+      return { kind: 'same_role', via: 'company_title' };
+    }
+  }
+  return variant;
+}
+
+// ---------------------------------------------------------------------------
 // classifyExclusion
 // ---------------------------------------------------------------------------
 
@@ -332,6 +422,7 @@ export async function batchTitleMatches(client, titleNorm, candidateTitles, thre
  * @property {string|null} title raw title string
  * @property {string|null} [titleNorm] pre-computed title_norm; recomputed from `title` when absent
  * @property {string|null} [applyUrl]
+ * @property {string|null} [manualApplyUrl]
  * @property {string|null} [sourceUrl]
  * @property {string|null} [description]
  */
@@ -395,6 +486,23 @@ export async function classifyExclusion(listing, ctx) {
   const hasWithdrawn = await anyApplicationWithState(client, treeIds, "= 'withdrawn'", excludeApplicationId);
   if (hasWithdrawn) {
     return result('previously_withdrawn', 'a previously withdrawn application exists for this listing or a listing it duplicates', { root_id: rootId, tree_ids: treeIds });
+  }
+
+  // (b3) repost dedup against the applied set. Any failure blocks (exclusion_check_failed), never passes.
+  try {
+    const own = await client.query('SELECT apply_url, manual_apply_url FROM ic_job_listings WHERE id = $1', [listing.id]);
+    const urls = [listing.applyUrl, listing.manualApplyUrl, own.rows[0]?.apply_url, own.rows[0]?.manual_apply_url]
+      .filter((u) => typeof u === 'string' && u);
+    const applied = await loadAppliedSet(client, { excludeListingIds: treeIds, excludeApplicationId });
+    const hit = matchAppliedSet({ urls, company: listing.companyNorm || listing.company || null, title: listing.titleNorm || listing.title || null }, applied);
+    if (hit?.kind === 'same_role') {
+      return result('already_applied_same_role', `the same role was already applied to (matched by ${hit.via === 'url' ? 'apply URL' : 'company and title'})`, { via: hit.via });
+    }
+    if (hit?.kind === 'url_variant') {
+      return result('applied_url_variant', 'an applied URL has the same host and path but a different query; needs a human look', { via: hit.via });
+    }
+  } catch (err) {
+    return result('exclusion_check_failed', `repost check failed: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}`, {});
   }
 
   // (c)/(d): company + title match against config applied_history or other listings with a non-withdrawn

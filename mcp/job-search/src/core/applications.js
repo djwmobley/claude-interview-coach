@@ -608,11 +608,19 @@ async function partialDraftGateLocked(c, id, policy, acknowledged) {
  * check runs under the row lock, and an acknowledged retry records it in the event's note and meta.
  * @param {import('pg').ClientBase} client
  * @param {number} id
- * @param {{ actor?: string, note?: string|null, meta?: unknown, partialDraftPolicy?: 'refuse'|'require_ack', acknowledgePartialDraft?: boolean }} [opts]
+ * @param {{ actor?: string, note?: string|null, meta?: unknown, partialDraftPolicy?: 'refuse'|'require_ack', acknowledgePartialDraft?: boolean, exclusionConfig?: import('../apply/exclusions.js').ExclusionConfig, configDir?: string }} [opts]
  */
 export async function retry(client, id, opts = {}) {
-  const { partialDraftPolicy, acknowledgePartialDraft, ...transitionOpts } = opts;
+  const { partialDraftPolicy, acknowledgePartialDraft, exclusionConfig, configDir, ...transitionOpts } = opts;
   return withTransaction(client, async (c) => {
+    // Same blocker check approve() runs: a repost, applied listing or blocked employer refuses the retry.
+    const cur = await c.query('SELECT listing_id FROM ic_job_applications WHERE id = $1', [id]);
+    if (cur.rowCount > 0) {
+      const blockers = await checkApplicationBlockers(c, { id, listing_id: cur.rows[0].listing_id }, { config: exclusionConfig, configDir });
+      if (blockers.blocked) {
+        throw new JobSearchError('VALIDATION', `retry() blocked: ${blockers.blockedReason}`, { details: { application_id: id, reason: blockers.blockedReason } });
+      }
+    }
     const ack = acknowledgePartialDraft === true;
     const marked = await partialDraftGateLocked(c, id, partialDraftPolicy, ack);
     const withAck = marked && partialDraftPolicy === 'require_ack'

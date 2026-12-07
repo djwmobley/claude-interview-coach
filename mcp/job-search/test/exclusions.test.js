@@ -86,13 +86,13 @@ function cfg(o = {}) {
 describe('EXCLUSION_BRANCHES: total, ordered, amendment applied', () => {
   test('order matches the spec (with previously_withdrawn between b and c)', () => {
     assert.deepEqual(EXCLUSION_BRANCHES, [
-      'blocked_company', 'already_applied_listing', 'previously_withdrawn', 'already_applied_history',
-      'applied_company_other_role', 'blocked_company_suspect', 'unknown_company', 'eligible',
+      'blocked_company', 'already_applied_listing', 'previously_withdrawn', 'already_applied_same_role', 'applied_url_variant',
+      'exclusion_check_failed', 'already_applied_history', 'applied_company_other_role', 'blocked_company_suspect', 'unknown_company', 'eligible',
     ]);
   });
   test('HARD_BRANCHES and NEEDS_HUMAN_BRANCHES partition every non-eligible branch, no overlap', () => {
     const nonEligible = EXCLUSION_BRANCHES.filter((b) => b !== 'eligible');
-    assert.deepEqual([...HARD_BRANCHES].sort(), ['already_applied_history', 'already_applied_listing', 'blocked_company'].sort());
+    assert.deepEqual([...HARD_BRANCHES].sort(), ['already_applied_history', 'already_applied_listing', 'already_applied_same_role', 'blocked_company', 'exclusion_check_failed'].sort());
     assert.deepEqual([...NEEDS_HUMAN_BRANCHES].sort(), [...nonEligible].filter((b) => !HARD_BRANCHES.includes(b)).sort());
     for (const b of HARD_BRANCHES) assert.equal(NEEDS_HUMAN_BRANCHES.includes(b), false);
   });
@@ -315,7 +315,7 @@ describe('classifyExclusion: already_applied_history / applied_company_other_rol
     );
     assert.equal(v.branch, 'applied_company_other_role');
   });
-  test('a DB listing with a non-withdrawn application, same company + similar title, hits already_applied_history', async () => {
+  test('a DB listing with a non-withdrawn application, same company + same title, hits already_applied_same_role (checked before history)', async () => {
     const other = await insertListing({ company: 'Beta Industries', companyNorm: 'beta industries', title: 'VP Engineering', titleNorm: 'vice president engineering' });
     await insertApplication(other, 'submitted');
     const id = await insertListing({ company: 'Beta Industries', companyNorm: 'beta industries' });
@@ -323,7 +323,7 @@ describe('classifyExclusion: already_applied_history / applied_company_other_rol
       { id, company: 'Beta Industries', companyNorm: 'beta industries', title: 'VP Engineering', titleNorm: 'vice president engineering' },
       { client, config: cfg() },
     );
-    assert.equal(v.branch, 'already_applied_history');
+    assert.equal(v.branch, 'already_applied_same_role');
   });
   test('company matches bidirectionally (listing is a superset of the history entry)', async () => {
     const id = await insertListing({ company: 'Gamma Holdings International', companyNorm: 'gamma holdings international' });
