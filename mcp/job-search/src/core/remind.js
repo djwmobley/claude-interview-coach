@@ -15,11 +15,12 @@ import { buildRegistry } from './urlguard.js';
 import {
   buildScanReport, buildReportSubject, renderReportText, renderReportHtml, renderReportMarkdown, writeReportFile,
   stampReportSent, escapeHtml, homeLocationNormsFor, dashboardHealthLineText, collectAutoApply,
-  renderAutoApplyText, renderAutoApplyHtml, renderAutoApplyMarkdown,
+  renderAutoApplyText, renderAutoApplyHtml, renderAutoApplyMarkdown, collectAutoApplyRuns,
   collectReadyToApply, renderReadyToApplyText, renderReadyToApplyHtml, renderReadyToApplyMarkdown,
 } from './report.js';
 import { readWatchdogState, ackWatchdogRestarts } from './watchdog-state.js';
-import { readAutoApplySummary } from './auto-apply-state.js';
+import path from 'node:path';
+import { readAutoApplySummary, readAutoApplyRunsSince } from './auto-apply-state.js';
 import { cleanupWithdrawnNudgeCalendar } from './applications.js';
 import { outcomesFromTokenState, recordCapabilityOutcomes, collectGoogleCapability, capabilityBannerLine } from './google-capability.js';
 import { markSurfaced } from './mail-intake-store.js';
@@ -155,7 +156,9 @@ export async function runRemind(opts) {
   // on a quiet watchdog day.
   // Auto-recorded rejections: a rejection the confirm job just marked lost is reported the same day.
   const markedRejections = /** @type {any} */ (report).rejections?.marked?.length ?? 0;
-  const shouldReport = rows.length > 0 || report.runs.length > 0 || report.noScan || Boolean(dashboardHealthLine) || markedRejections > 0;
+  // Run report: every auto-apply run JSON written since the last digest. Any run at all is a reason to send.
+  const autoApplyRunFiles = opts.autoApplySummaryFile ? readAutoApplyRunsSince(path.dirname(opts.autoApplySummaryFile), new Date(report.since)) : [];
+  const shouldReport = rows.length > 0 || report.runs.length > 0 || report.noScan || Boolean(dashboardHealthLine) || markedRejections > 0 || autoApplyRunFiles.length > 0;
   if (!shouldReport && !opts.dryRun) {
     // The token layer is not even consulted here (unchanged from before the auth-health hardening): the
     // single Google auth attempt below only runs once shouldReport (or dryRun) is confirmed.
@@ -222,6 +225,7 @@ export async function runRemind(opts) {
   // Unblock-auto-apply Item 6: the auto-apply section opens with the same SOURCE DISABLED headline as the
   // scan report (buildScanReport already collected it), every run until the source is re-enabled.
   /** @type {any} */ (autoApplyData).latchedSources = report.latchedSources ?? [];
+  /** @type {any} */ (autoApplyData).runReport = await collectAutoApplyRuns(opts.client, autoApplyRunFiles);
 
   // Ready to apply list (spec section 8): classified live at send time, ALWAYS rendered (an error renders
   // as [READY LIST ERROR], never an omitted section), above the auto-apply section. A real send is a
