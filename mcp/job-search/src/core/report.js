@@ -23,6 +23,7 @@ import { collectDisabledSourceStates } from './source-state.js';
 import { closedReason } from '../targets/coverage.js';
 import { collectMailIntakeReport, mailIntakeLines, mailIntakeHtml, DEFAULT_REVIEW_CAP } from './mail-intake-report.js';
 import { collectGoogleCapability, capabilityBannerLine } from './google-capability.js';
+import { clip, runEntries, reasonFromRow } from './run-reasons.js';
 
 // Ready to apply section (spec-ready-to-apply-v1 section 8): lives in its own module, re-exported here.
 export { collectReadyToApply, readyView, renderReadyToApplyText, renderReadyToApplyHtml, renderReadyToApplyMarkdown } from './report-ready.js';
@@ -2005,6 +2006,7 @@ function withLatchedHeadline(data, rendered, format) {
  * @property {string|null} company
  * @property {'submitted'|'parked'|'failed'|'skipped-needs-human'|'other'} outcome
  * @property {string|null} detail the reason, or for 'other' the raw value
+ * @property {boolean} [fromRun] the detail was recorded in the run JSON itself (not read from the database now)
  */
 
 /**
@@ -2046,11 +2048,6 @@ export function classifyRunEntry(entry, src) {
   return { outcome: 'other', detail: reason ? `${raw}:${reason}` : raw };
 }
 
-/** @param {unknown} s @param {number} [n] */
-function clip(s, n = 160) {
-  const t = typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '';
-  return t.length > n ? `${t.slice(0, n)}...` : t;
-}
 
 /**
  * Shape the run JSONs read since the last digest into rows. App titles, companies and the real park or
@@ -2068,12 +2065,7 @@ export async function collectAutoApplyRuns(client, runs) {
     if (summary.outcome === 'error') { out.push({ file, kind: 'error', message: clip(summary.error?.message) || 'unknown error', rows: [] }); continue; }
     if (summary.ok === false && summary.no_apply) { out.push({ file, kind: 'no_apply', message: clip(summary.no_apply.message), rows: [] }); continue; }
     if (typeof summary.phase === 'string' && summary.phase !== 'done') { out.push({ file, kind: 'unfinished', message: summary.phase, rows: [] }); continue; }
-    /** @type {Array<{ entry: any, src: 'applied'|'approved_driver'|'easy_apply' }>} */
-    const entries = [
-      ...(Array.isArray(summary.applied) ? summary.applied : []).map((/** @type {any} */ entry) => ({ entry, src: /** @type {const} */ ('applied') })),
-      ...(Array.isArray(summary.approved_driver?.results) ? summary.approved_driver.results : []).map((/** @type {any} */ entry) => ({ entry, src: /** @type {const} */ ('approved_driver') })),
-      ...(Array.isArray(summary.easy_apply?.results) ? summary.easy_apply.results : []).map((/** @type {any} */ entry) => ({ entry, src: /** @type {const} */ ('easy_apply') })),
-    ].filter((e) => e.entry && typeof e.entry === 'object');
+    const entries = runEntries(summary);
     /** @type {Set<number>} */
     const seen = new Set();
     /** @type {RunReportRow[]} */
@@ -2082,9 +2074,13 @@ export async function collectAutoApplyRuns(client, runs) {
       const appId = Number.isInteger(Number(entry.applicationId)) && Number(entry.applicationId) > 0 ? Number(entry.applicationId) : null;
       if (appId !== null) { if (seen.has(appId)) continue; seen.add(appId); }
       const c = classifyRunEntry(entry, src);
+      // The reason as it was at run time: recorded by createFinish (at_run), else the entry's own reason.
+      const atRun = typeof entry.at_run?.reason === 'string' && entry.at_run.reason ? entry.at_run.reason : null;
+      const fromRun = atRun !== null || (typeof entry.reason === 'string' && entry.reason !== '');
       rows.push({
+        fromRun,
         applicationId: appId, listingId: Number.isInteger(Number(entry.listingId)) && Number(entry.listingId) > 0 ? Number(entry.listingId) : null,
-        title: null, company: null, outcome: c.outcome, detail: c.detail,
+        title: null, company: null, outcome: c.outcome, detail: atRun ?? c.detail,
       });
     }
     try {
@@ -2106,12 +2102,11 @@ export async function collectAutoApplyRuns(client, runs) {
         const a = row.applicationId !== null ? byApp.get(row.applicationId) : null;
         const l = a ?? (row.listingId !== null ? byListing.get(row.listingId) : null);
         if (l) { row.title = l.title ?? null; row.company = l.company ?? null; if (row.listingId === null && a) row.listingId = Number(a.listing_id); }
-        if (a && row.outcome === 'parked' && a.pending_question && typeof a.pending_question === 'object') {
-          const pq = a.pending_question;
-          const why = [pq.kind, pq.reason].filter((v) => typeof v === 'string' && v).join(': ');
-          if (why) row.detail = clip(why);
+        // Only when the run JSON has no reason: the application's CURRENT state, labeled as such.
+        if (a && !row.fromRun && (row.outcome === 'parked' || row.outcome === 'failed')) {
+          const cur = reasonFromRow(a);
+          if (cur) row.detail = `${cur} (current)`;
         }
-        if (a && row.outcome === 'failed' && a.error) row.detail = clip(a.error);
       }
     } catch {
       /* rows keep what the run JSON carried */

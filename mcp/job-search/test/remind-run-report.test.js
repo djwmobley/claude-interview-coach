@@ -15,6 +15,7 @@ import { ensureAuxSchema } from '../src/core/schema.js';
 import { createApplication } from '../src/core/applications.js';
 import { runRemind } from '../src/core/remind.js';
 import { classifyRunEntry } from '../src/core/report.js';
+import { recordRunReasons } from '../src/core/run-reasons.js';
 import { createFinish } from '../bin/auto-apply.js';
 
 const CO = `ZZ-TEST-RUNREPORT-${process.pid}`;
@@ -63,7 +64,7 @@ async function listingAndApp(title) {
  * @param {string} dir
  * @param {any} summary
  */
-async function writeRun(dir, summary) {
+async function writeRun(dir, summary, record = true) {
   const origLog = console.log;
   console.log = () => {};
   try {
@@ -71,6 +72,7 @@ async function writeRun(dir, summary) {
       summary, summaryFile: path.join(dir, 'auto-apply-latest.json'), logDir: dir,
       now: new Date(Date.UTC(2026, 11, 7, 15, minute++, 0)), timezone: 'UTC', jsonArg: undefined, log: () => {},
       closePoolFn: async () => {}, exitFn: () => {},
+      ...(record ? { recordReasonsFn: (s) => recordRunReasons(client, s) } : {}),
     });
     await finish(0);
   } finally {
@@ -173,6 +175,33 @@ describe('digest run report', () => {
     const body = String(r.body);
     assert.equal((body.match(new RegExp(`app ${a.applicationId} \\|`, 'g')) ?? []).length, 1);
     assert.match(body, /: 0 apps/);
+  });
+
+  test('an app parked in the run but submitted later still shows as parked, with its run-time reason', async () => {
+    const dir = freshDir();
+    const a = await listingAndApp('Report Later Role');
+    await client.query(`UPDATE ic_job_applications SET state = 'needs_human', pending_question = $2::jsonb WHERE id = $1`, [a.applicationId, JSON.stringify({ kind: 'upload_failed', reason: 'The file input timed out registering the upload' })]);
+    await writeRun(dir, {
+      phase: 'running', ok: true, outcome: 'ok', select: { results: [] },
+      applied: [{ outcome: 'apply_failed', listingId: a.listingId, applicationId: a.applicationId, workerStatus: 'needs_human' }],
+    });
+    // After the run: a human applies by hand. The database no longer says parked.
+    await client.query(`UPDATE ic_job_applications SET state = 'submitted', pending_question = NULL WHERE id = $1`, [a.applicationId]);
+    const r = await digest(dir, true);
+    assert.match(String(r.body), new RegExp(`app ${a.applicationId} \\|.*Report Later Role.*\\| parked \\(upload_failed: The file input timed out registering the upload\\)`));
+    assert.doesNotMatch(String(r.body), new RegExp(`app ${a.applicationId} \\|[^\\n]*\\(current\\)`));
+  });
+
+  test('a run JSON with no recorded reason falls back to the current database reason, labeled (current)', async () => {
+    const dir = freshDir();
+    const a = await listingAndApp('Report Fallback Role');
+    await client.query(`UPDATE ic_job_applications SET state = 'needs_human', pending_question = $2::jsonb WHERE id = $1`, [a.applicationId, JSON.stringify({ kind: 'upload_failed', reason: 'timed out' })]);
+    await writeRun(dir, {
+      phase: 'running', ok: true, outcome: 'ok', select: { results: [] },
+      applied: [{ outcome: 'apply_failed', listingId: a.listingId, applicationId: a.applicationId, workerStatus: 'needs_human' }],
+    }, false);
+    const r = await digest(dir, true);
+    assert.match(String(r.body), new RegExp(`app ${a.applicationId} \\|.*\\| parked \\(upload_failed: timed out \\(current\\)\\)`));
   });
 
   test('classifyRunEntry gives every entry exactly one outcome', () => {

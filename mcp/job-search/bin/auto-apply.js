@@ -117,6 +117,7 @@ import { createLivenessChecker } from '../src/core/posting-liveness.js';
 import { runApplyWorker } from '../src/apply/worker.js';
 import { connectSession as defaultConnectSession } from '../src/browser/session.js';
 import { defaultAutoApplySummaryFile, writeAutoApplySummary } from '../src/core/auto-apply-state.js';
+import { recordRunReasons } from '../src/core/run-reasons.js';
 import { waitForScan, localDeadline, defaultQueryLatestScanRun } from '../src/core/scan-wait.js';
 import { launchChrome } from './scan.js';
 import { ensureScanChrome as sharedEnsureScanChrome } from '../src/core/ensure-scan-chrome.js';
@@ -158,6 +159,7 @@ export class AutoApplyLockedError extends Error {
  *   writeSummaryFn?: typeof writeAutoApplySummary, writeDatedFn?: typeof writeRunJsonNoOverwrite,
  *   datedPathFn?: typeof datedRunJsonPath, closePoolFn?: () => Promise<void>, exitFn?: (code: number) => void,
  *   deleteMarkerFn?: typeof deleteRunningMarker,
+ *   recordReasonsFn?: (summary: any) => Promise<void> records each app's reason onto its entry (src/core/run-reasons.js) before the JSON is written; omitted is a no-op,
  * }} opts
  * @returns {(code: number) => Promise<void>}
  */
@@ -178,6 +180,14 @@ export function createFinish(opts) {
   return async (code) => {
     if (opts.markerFile) deleteMarkerFn(opts.markerFile);
     opts.summary.phase = 'done';
+    // Record each app's park or failure reason as it stands as the run ends, so the digest shows the run, not today.
+    if (opts.recordReasonsFn) {
+      try {
+        await opts.recordReasonsFn(opts.summary);
+      } catch (err) {
+        opts.log({ evt: 'auto_apply_run_reasons_failed', ...errFields(err) });
+      }
+    }
     persist();
     try {
       const dated = writeDatedFn(datedPathFn(opts.logDir, opts.now, opts.timezone), opts.summary);
@@ -1287,7 +1297,7 @@ async function main() {
     log({ evt: 'auto_apply_running_marker_write_failed', ...errFields(err) });
   }
 
-  const rawFinish = createFinish({ summary, summaryFile, logDir: env.JOBSEARCH_LOG_DIR, now, timezone, jsonArg: args.json, log, markerFile });
+  const rawFinish = createFinish({ summary, summaryFile, logDir: env.JOBSEARCH_LOG_DIR, now, timezone, jsonArg: args.json, log, markerFile, recordReasonsFn: (s) => withClient((c) => recordRunReasons(c, s)) });
   // `finished`/`inFlight` back the loop-drained guard installed just below: `finished` marks the ONE point
   // (this wrapper) every terminal exit passes through, and `inFlight` is updated at the two places this
   // file actually starts work on a specific application (the --application path, and applyOneCandidate's
