@@ -55,7 +55,7 @@ async function seedListing() {
   const n = Math.floor(Math.random() * 1e9);
   const r = await verifyClient.query(
     `INSERT INTO ic_job_listings (title, company, source, external_id, record_kind, company_norm, title_norm, location_norm, dedup_hash, last_seen)
-     VALUES ('App Route 5 Test', $1, $2, $3, 'listing', 'app route 5 test co', 'app route 5 test', 'legacy-unknown', $4, now()) RETURNING id`,
+     VALUES ('App Route 5 Test', $1, $2, $3, 'listing', 'app route 5 test co ' || $1::text || '-' || $3::text, 'app route 5 test ' || $3::text, 'legacy-unknown', $4, now()) RETURNING id`,
     [CO, `zz-test-approute5-${process.pid}`, `zz-test-approute5-${process.pid}:${n}`, `zz-approute5-hash-${n}`],
   );
   const id = Number(r.rows[0].id);

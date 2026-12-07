@@ -22,6 +22,7 @@
  */
 import { answerCustomFields, fillAndRecord, uploadAndRecord, uploadParkQuestion } from './form-fill.js';
 import { CAPTCHA_SELECTOR, detectCaptcha, captchaPark } from '../captcha.js';
+import { ICIMS_FRAME_URLS } from '../apply-capability.js';
 
 /** Settle time before the pre-upload captcha look (a late hCaptcha frame). */
 const PRE_UPLOAD_SETTLE_MS = 1500;
@@ -44,6 +45,8 @@ export const SELECTORS = Object.freeze({
   phone: '#phone, input[name="phone"], input[name="phoneNumber"]',
   resumeUpload: '#resume, input[name="resume"], input[type="file"][name*="resume" i]',
   coverLetterUpload: '#coverLetter, input[name="coverLetter"]',
+  // Fallback when none of the named resume inputs exist: the form's file input (the live iCIMS form has one).
+  anyFileInput: 'input[type="file"]',
   customFields: '[data-testid="question-field"], .iCIMS_MainWrapper .question-field, [data-field-type]',
   submit: '#icims_submit_button, button[type="submit"]',
 });
@@ -96,7 +99,10 @@ async function uploadDocumentsIfPresent(cap, ctx, ledger) {
     if (late) return { ok: false, pendingQuestion: late.pendingQuestion };
   }
   if (ctx.documents.resumePath) {
-    const up = await uploadAndRecord(cap, ledger, { key: 'resume', selector: SELECTORS.resumeUpload, label: 'Resume', relPath: ctx.documents.resumePath });
+    // A named resume input when the form has one, else the form's file input. State 'attached': file inputs are often hidden.
+    const named = await cap.waitFor(SELECTORS.resumeUpload, { optional: true, state: 'attached', timeoutMs: 3000 });
+    const selector = named ? SELECTORS.resumeUpload : SELECTORS.anyFileInput;
+    const up = await uploadAndRecord(cap, ledger, { key: 'resume', selector, label: 'Resume', relPath: ctx.documents.resumePath });
     if (!up.name) {
       return { ok: false, pendingQuestion: uploadParkQuestion(ctx, up.reason) };
     }
@@ -116,10 +122,14 @@ export const icims = {
    * @param {import('../apply-capability.js').ApplyCapability} cap
    * @param {any} ctx
    */
-  async run(cap, ctx) {
+  async run(baseCap, ctx) {
+    // The form lives in an iframe (in_iframe=1) and a later step swaps it for a /forms?module=Forms frame, so
+    // every form action below resolves its frame fresh by URL on each call. The gate probe and captcha look
+    // stay page-level. A capability without scopedTo (a test double) acts on the page as before.
+    const cap = typeof baseCap.scopedTo === 'function' ? baseCap.scopedTo(ICIMS_FRAME_URLS) : baseCap;
     // (1) One gate probe, then the captcha check -- the
     // workday.js checkCaptcha(cap, ctx) single-probe pattern, run before the auth-gate check.
-    const gate = await cap.waitFor(SELECTORS.pageProbe, { optional: true, timeoutMs: 15000 });
+    const gate = await baseCap.waitFor(SELECTORS.pageProbe, { optional: true, timeoutMs: 15000 });
     if (!gate) {
       return { outcome: 'needs_human', pendingQuestion: { kind: 'unrecognized_page', label: 'Could not find the iCIMS apply page on this URL.', page_url: ctx.applyUrl } };
     }
@@ -129,7 +139,7 @@ export const icims = {
     // (2) Mandatory-auth-panel probe. A dismissible "Sign In" header link never matches SELECTORS.authGate
     // (see its own doc comment), so it never trips this park. This adapter has no designed sign-in flow:
     // it never reads a stored credential and never calls credential write/generatePassword.
-    const authPanel = await cap.waitFor(SELECTORS.authGate, { optional: true, timeoutMs: 3000 });
+    const authPanel = await baseCap.waitFor(SELECTORS.authGate, { optional: true, timeoutMs: 3000 });
     if (authPanel) {
       return {
         outcome: 'needs_human',
@@ -141,12 +151,13 @@ export const icims = {
       };
     }
 
-    // (3) Profile fields, (4) document uploads (refuse submit if unconfirmed).
+    // (3) Document uploads first (refuse submit if unconfirmed): iCIMS parses the resume on upload and rewrites
+    // the profile fields, so (4) the profile fill and its read-back must run AFTER the parser has finished.
     /** @type {any[]} the fill ledger the click-time audit re-reads */
     const ledger = [];
-    await fillProfileFieldsIfPresent(cap, ctx, ledger);
     const uploadResult = await uploadDocumentsIfPresent(cap, ctx, ledger);
     if (!uploadResult.ok) return { outcome: 'needs_human', pendingQuestion: uploadResult.pendingQuestion };
+    await fillProfileFieldsIfPresent(cap, ctx, ledger);
 
     // (5) Screening questions via the bank; a compensation-family label is routed through
     // classifyCompensationLabel (src/apply/adapters/form-fill.js answerCustomFields) before the generic matcher ever runs.
@@ -157,6 +168,6 @@ export const icims = {
 
     // (6) The click-time gate, the submit marker, the single click, and the confirmation check all live in
     // ctx.submit (src/apply/unattended-submit.js); a missing submit control parks there (review check).
-    return ctx.submit({ submitSelector: SELECTORS.submit, scopeSelector: SELECTORS.pageProbe, ledger });
+    return ctx.submit({ submitSelector: SELECTORS.submit, scopeSelector: SELECTORS.pageProbe, ledger, cap });
   },
 };

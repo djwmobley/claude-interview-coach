@@ -25,7 +25,7 @@
  * (A7): src/core/normalize.js's normalizeUrl (canonical LinkedIn/Indeed job ids, tracking params dropped,
  * case and trailing slash folded) without its scheme.
  */
-import { normalizeUrl } from './normalize.js';
+import { normalizeTargetKey } from './target-key.js';
 import { TRACKER_HOSTS } from './gmail-detail.js';
 import { decodeLinkedInSafetyGo } from '../apply/apply-target.js';
 
@@ -98,23 +98,5 @@ export function readyLinkCheck(input) {
   return { ok: true, url: raw, host };
 }
 
-/**
- * Shared URL identity (scheme dropped). Null for anything that does not parse as http(s).
- * @param {unknown} input
- * @returns {string|null}
- */
-export function normalizeTargetKey(input) {
-  if (typeof input !== 'string' || !input.trim()) return null;
-  const n = normalizeUrl(input.trim());
-  if (!n.url_normalized) {
-    try {
-      const u = new URL(input.trim());
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-      const host = u.hostname.toLowerCase().replace(/^www\./, '');
-      return `${host}${u.pathname.toLowerCase().replace(/\/+$/, '')}`;
-    } catch {
-      return null;
-    }
-  }
-  return n.url_normalized.replace(/^https?:\/\//i, '').replace(/^www\./, '').toLowerCase();
-}
+// normalizeTargetKey lives in target-key.js (a leaf module); re-exported here unchanged.
+export { normalizeTargetKey };

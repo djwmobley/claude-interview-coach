@@ -22,7 +22,7 @@ import { US_ABBRS } from './normalize.js';
 import { resolveFloor } from './salary-floor.js';
 import { ABSENT_LOCATION, LEGACY_UNKNOWN_LOCATION } from './normalize.js';
 import { HOURLY_RE } from '../apply/answers.js';
-import { classifyExclusion, EXCLUSION_BRANCHES, loadExclusionConfig } from '../apply/exclusions.js';
+import { classifyExclusion, EXCLUSION_BRANCHES, loadExclusionConfig, loadAppliedSet } from '../apply/exclusions.js';
 import { loadConfig } from './config.js';
 import { isExactTarget } from '../apply/apply-target.js';
 import { classifyTitle } from './title-gate.js';
@@ -35,8 +35,9 @@ import { normalizeTargetKey } from './ready-link.js';
  * @returns {Promise<string[]>}
  */
 export async function loadApplicationTargetUrls(client) {
-  const r = await client.query(`SELECT apply_url FROM ic_job_applications WHERE apply_url IS NOT NULL AND state <> 'withdrawn'`);
-  return r.rows.map((x) => String(x.apply_url));
+  // The shared applied set (src/apply/exclusions.js): non-withdrawn applications plus applied-status listings.
+  const set = await loadAppliedSet(client);
+  return set.flatMap((e) => e.urls);
 }
 
 /**

@@ -784,8 +784,9 @@ export async function runApplyWorker(applicationId, deps = {}) {
       // Unattended submit (spec items 1-4, v2 C1-C6): the ONLY way a form adapter reaches its final Submit.
       // There is no other submit hook in ctx: the gate, the atomic marker, the single click, and the
       // confirmation check cannot be skipped by an adapter.
-      submit: (/** @type {{ submitSelector: string, scopeSelector: string, ledger: any[], onPostClick?: import('./unattended-submit.js').PostClickHook }} */ o) => runGuardedSubmit({
-        client: c, app, cap, mode: 'form', submitSelector: o.submitSelector, scopeSelector: o.scopeSelector, ledger: o.ledger, onPostClick: o.onPostClick,
+      submit: (/** @type {{ submitSelector: string, scopeSelector: string, ledger: any[], onPostClick?: import('./unattended-submit.js').PostClickHook, cap?: any }} */ o) => runGuardedSubmit({
+        // o.cap: an adapter whose form lives in a frame passes its frame-scoped capability (same per-call frame resolution as its field steps).
+        client: c, app, cap: o.cap ?? cap, mode: 'form', submitSelector: o.submitSelector, scopeSelector: o.scopeSelector, ledger: o.ledger, onPostClick: o.onPostClick,
         loadConfig: p.loadFreshConfig, exclusionCheck: p.clickTimeExclusionCheck,
         resumeHash: () => hashLinkedFile(outRoot, documents.resumePath),
         resumeContent: () => checkLinkedResume(outRoot, documents.resumePath),

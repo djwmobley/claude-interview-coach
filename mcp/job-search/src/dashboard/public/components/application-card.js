@@ -23,7 +23,7 @@ import { withdrawButtonVisible, resumeButtonVisible, ledgerLineText, pendingChoi
 import { postingLink } from './posting-link.js';
 
 /** Apply exclusion gate (src/apply/exclusions.js): branches that are never overridable from the dashboard. */
-const HARD_EXCLUSION_BRANCHES = new Set(['blocked_company', 'already_applied_listing', 'already_applied_history']);
+const HARD_EXCLUSION_BRANCHES = new Set(['blocked_company', 'already_applied_listing', 'already_applied_same_role', 'exclusion_check_failed', 'already_applied_history']);
 
 /** "/write-resume <id>" style command with a Copy button (clipboard failure falls back to a select-and-copy toast). @param {string} command */
 function commandCopyRow(command) {

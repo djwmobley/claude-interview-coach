@@ -45,6 +45,42 @@ export function readAutoApplySummary(file) {
   return parsed;
 }
 
+/** The never-overwritten per-run files bin/auto-apply.js writes at every terminal exit (datedRunJsonPath). */
+export const AUTO_APPLY_RUN_FILE_RE = /^auto-apply-\d{4}-\d{2}-\d{2}-\d{4}(?:-\d+)?\.json$/;
+
+/**
+ * Every per-run JSON in `logDir` written after `since`, oldest first. An unreadable or non-object file is
+ * skipped (never thrown): this feeds the digest, which must still send. The --json files
+ * (auto-apply-<ISO>.json) never match AUTO_APPLY_RUN_FILE_RE, so no run is listed twice.
+ * @param {string} logDir
+ * @param {Date} since
+ * @returns {Array<{ file: string, mtime: Date, summary: import('./report.js').AutoApplySummary }>}
+ */
+export function readAutoApplyRunsSince(logDir, since) {
+  /** @type {string[]} */
+  let names;
+  try {
+    names = fs.readdirSync(logDir);
+  } catch {
+    return [];
+  }
+  /** @type {Array<{ file: string, mtime: Date, summary: any }>} */
+  const out = [];
+  for (const name of names) {
+    if (!AUTO_APPLY_RUN_FILE_RE.test(name)) continue;
+    try {
+      const full = path.join(logDir, name);
+      const mtime = fs.statSync(full).mtime;
+      if (mtime.getTime() <= since.getTime()) continue;
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) out.push({ file: name, mtime, summary: parsed });
+    } catch {
+      /* skipped */
+    }
+  }
+  return out.sort((a, b) => a.mtime.getTime() - b.mtime.getTime() || (a.file < b.file ? -1 : 1));
+}
+
 /**
  * Write the summary file (bin/auto-apply.js calls this at the end of every run, dry run included, so the
  * digest always reflects the most recent attempt regardless of whether `--json` was also passed).

@@ -1075,7 +1075,7 @@ describe('runSingleApplication: --application re-drive (submit-on-resume spec se
         o.companyNorm ?? `zzautoapplysingleco${n}`, `zzautoapplysinglerole${n}`, o.locationNorm ?? 'country-us',
         `zz-autoapplysingle-hash-${n}`, o.description === undefined ? LONG_DESCRIPTION : o.description,
         o.fitScore === undefined ? 90 : o.fitScore, o.salaryMax ?? null, o.salaryPeriod ?? null, o.salaryRaw ?? null,
-        'https://boards.greenhouse.io/acme/jobs/1', o.applyAts ?? 'greenhouse', o.applyConfidence ?? 'exact',
+        `https://boards.greenhouse.io/acme/jobs/${n}`, o.applyAts ?? 'greenhouse', o.applyConfidence ?? 'exact',
         o.applyEasyOnly ?? false, o.status ?? null,
       ],
     );

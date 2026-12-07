@@ -42,7 +42,7 @@ describe('normalization', () => {
 describe('SIGNAL_EXCLUSION_MAP: every classifyExclusion branch is mapped, none falls through to target', () => {
   test('the map keys are exactly the EXCLUSION_BRANCHES enum', () => {
     assert.deepEqual([...MAPPED_BRANCHES].sort(), [...EXCLUSION_BRANCHES].sort());
-    assert.equal(EXCLUSION_BRANCHES.length, 8);
+    assert.equal(EXCLUSION_BRANCHES.length, 11);
   });
   test('each branch maps to a registered rule with the same class, or is the single eligible pass', () => {
     const registry = new Map(RULES.verdict_rules.map((r) => [r.rule, r.class]));

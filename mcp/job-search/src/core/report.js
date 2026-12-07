@@ -23,6 +23,7 @@ import { collectDisabledSourceStates } from './source-state.js';
 import { closedReason } from '../targets/coverage.js';
 import { collectMailIntakeReport, mailIntakeLines, mailIntakeHtml, DEFAULT_REVIEW_CAP } from './mail-intake-report.js';
 import { collectGoogleCapability, capabilityBannerLine } from './google-capability.js';
+import { clip, runEntries, reasonFromRow } from './run-reasons.js';
 
 // Ready to apply section (spec-ready-to-apply-v1 section 8): lives in its own module, re-exported here.
 export { collectReadyToApply, readyView, renderReadyToApplyText, renderReadyToApplyHtml, renderReadyToApplyMarkdown } from './report-ready.js';
@@ -1992,6 +1993,174 @@ function withLatchedHeadline(data, rendered, format) {
   return `${lines.join('\n')}\n${rendered}`;
 }
 
+// ---------------------------------------------------------------------------
+// Run report: every app from every auto-apply run JSON written since the last digest, one row per app,
+// exactly one outcome each. One line builder (runReportLines) feeds the text, HTML and markdown renderers.
+// ---------------------------------------------------------------------------
+
+/**
+ * @typedef {Object} RunReportRow
+ * @property {number|null} applicationId
+ * @property {number|null} listingId
+ * @property {string|null} title
+ * @property {string|null} company
+ * @property {'submitted'|'parked'|'failed'|'skipped-needs-human'|'other'} outcome
+ * @property {string|null} detail the reason, or for 'other' the raw value
+ * @property {boolean} [fromRun] the detail was recorded in the run JSON itself (not read from the database now)
+ */
+
+/**
+ * @typedef {Object} RunReport
+ * @property {string} file
+ * @property {'apps'|'zero'|'locked'|'error'|'unfinished'|'no_apply'} kind
+ * @property {string|null} message
+ * @property {RunReportRow[]} rows
+ */
+
+/**
+ * Map one raw result entry of a run JSON to exactly one outcome. src is the JSON path the entry came from.
+ * Unknown values are never dropped: they come back as 'other' carrying the raw value.
+ * @param {any} entry
+ * @param {'applied'|'approved_driver'|'easy_apply'} src
+ * @returns {{ outcome: RunReportRow['outcome'], detail: string|null }}
+ */
+export function classifyRunEntry(entry, src) {
+  const raw = String(entry?.outcome ?? entry?.status ?? 'unknown');
+  const reason = typeof entry?.reason === 'string' && entry.reason ? entry.reason : null;
+  const ws = typeof entry?.workerStatus === 'string' ? entry.workerStatus : null;
+  const PARKED_STATUS = ['needs_human', 'awaiting_submit'];
+  if (src === 'applied') {
+    if (raw === 'applied') return { outcome: 'submitted', detail: null };
+    if (raw === 'apply_failed') return PARKED_STATUS.includes(ws ?? '') ? { outcome: 'parked', detail: reason ?? ws } : { outcome: 'failed', detail: reason ?? ws ?? raw };
+    if (['create_failed', 'resume_failed', 'approve_failed', 'retry_failed'].includes(raw)) return { outcome: 'failed', detail: reason ? `${raw}: ${reason}` : raw };
+    if (raw === 'refused') return { outcome: 'skipped-needs-human', detail: reason };
+    return { outcome: 'other', detail: reason ? `${raw}:${reason}` : raw };
+  }
+  if (src === 'approved_driver') {
+    if (raw === 'drove_ok') return { outcome: 'submitted', detail: null };
+    if (raw === 'drove_parked' || raw === 'parked') return { outcome: 'parked', detail: reason };
+    if (raw === 'drove_failed') return { outcome: 'failed', detail: reason };
+    return { outcome: 'other', detail: reason ? `${raw}:${reason}` : raw };
+  }
+  if (raw === 'submitted' || raw === 'applied') return { outcome: 'submitted', detail: null };
+  if (raw === 'needs_human' || raw === 'parked_unverified' || raw === 'awaiting_submit') return { outcome: 'parked', detail: reason ?? entry?.branch ?? null };
+  if (['failed', 'create_failed', 'resume_failed'].includes(raw)) return { outcome: 'failed', detail: reason ? `${raw}: ${reason}` : raw };
+  return { outcome: 'other', detail: reason ? `${raw}:${reason}` : raw };
+}
+
+
+/**
+ * Shape the run JSONs read since the last digest into rows. App titles, companies and the real park or
+ * failure reason come from the database when the entry names an application (the run JSON itself carries
+ * only worker statuses); a failed lookup leaves the row with what the JSON had, never drops it.
+ * @param {import('pg').ClientBase} client
+ * @param {Array<{ file: string, summary: any }>} runs
+ * @returns {Promise<RunReport[]>}
+ */
+export async function collectAutoApplyRuns(client, runs) {
+  /** @type {RunReport[]} */
+  const out = [];
+  for (const { file, summary } of runs) {
+    if (summary.outcome === 'locked') { out.push({ file, kind: 'locked', message: null, rows: [] }); continue; }
+    if (summary.outcome === 'error') { out.push({ file, kind: 'error', message: clip(summary.error?.message) || 'unknown error', rows: [] }); continue; }
+    if (summary.ok === false && summary.no_apply) { out.push({ file, kind: 'no_apply', message: clip(summary.no_apply.message), rows: [] }); continue; }
+    if (typeof summary.phase === 'string' && summary.phase !== 'done') { out.push({ file, kind: 'unfinished', message: summary.phase, rows: [] }); continue; }
+    const entries = runEntries(summary);
+    /** @type {Set<number>} */
+    const seen = new Set();
+    /** @type {RunReportRow[]} */
+    const rows = [];
+    for (const { entry, src } of entries) {
+      const appId = Number.isInteger(Number(entry.applicationId)) && Number(entry.applicationId) > 0 ? Number(entry.applicationId) : null;
+      if (appId !== null) { if (seen.has(appId)) continue; seen.add(appId); }
+      const c = classifyRunEntry(entry, src);
+      // The reason as it was at run time: recorded by createFinish (at_run), else the entry's own reason.
+      const atRun = typeof entry.at_run?.reason === 'string' && entry.at_run.reason ? entry.at_run.reason : null;
+      const fromRun = atRun !== null || (typeof entry.reason === 'string' && entry.reason !== '');
+      rows.push({
+        fromRun,
+        applicationId: appId, listingId: Number.isInteger(Number(entry.listingId)) && Number(entry.listingId) > 0 ? Number(entry.listingId) : null,
+        title: null, company: null, outcome: c.outcome, detail: atRun ?? c.detail,
+      });
+    }
+    try {
+      const appIds = rows.map((r) => r.applicationId).filter((x) => x !== null);
+      const listingIds = rows.filter((r) => r.applicationId === null).map((r) => r.listingId).filter((x) => x !== null);
+      const byApp = new Map();
+      const byListing = new Map();
+      if (appIds.length) {
+        const r = await client.query(
+          `SELECT a.id, a.state, a.error, a.pending_question, a.listing_id, l.title, l.company
+             FROM ic_job_applications a JOIN ic_job_listings l ON l.id = a.listing_id WHERE a.id = ANY($1::int[])`, [appIds]);
+        for (const x of r.rows) byApp.set(Number(x.id), x);
+      }
+      if (listingIds.length) {
+        const r = await client.query('SELECT id, title, company FROM ic_job_listings WHERE id = ANY($1::int[])', [listingIds]);
+        for (const x of r.rows) byListing.set(Number(x.id), x);
+      }
+      for (const row of rows) {
+        const a = row.applicationId !== null ? byApp.get(row.applicationId) : null;
+        const l = a ?? (row.listingId !== null ? byListing.get(row.listingId) : null);
+        if (l) { row.title = l.title ?? null; row.company = l.company ?? null; if (row.listingId === null && a) row.listingId = Number(a.listing_id); }
+        // Only when the run JSON has no reason: the application's CURRENT state, labeled as such.
+        if (a && !row.fromRun && (row.outcome === 'parked' || row.outcome === 'failed')) {
+          const cur = reasonFromRow(a);
+          if (cur) row.detail = `${cur} (current)`;
+        }
+      }
+    } catch {
+      /* rows keep what the run JSON carried */
+    }
+    out.push({ file, kind: rows.length ? 'apps' : 'zero', message: null, rows });
+  }
+  return out;
+}
+
+/**
+ * The run report as plain lines (one builder for all three renderers). A run with no apps, a locked run
+ * and an errored run each get exactly one line.
+ * @param {RunReport[]|undefined|null} runs
+ * @returns {Array<{ text: string, indent: boolean }>}
+ */
+export function runReportLines(runs) {
+  /** @type {Array<{ text: string, indent: boolean }>} */
+  const lines = [];
+  for (const run of runs ?? []) {
+    const stamp = run.file.replace(/^auto-apply-/, '').replace(/\.json$/, '');
+    if (run.kind === 'locked') { lines.push({ text: `run ${stamp}: LOCKED, could not acquire the advisory lock`, indent: false }); continue; }
+    if (run.kind === 'error') { lines.push({ text: `run ${stamp}: ERROR, ${run.message}`, indent: false }); continue; }
+    if (run.kind === 'no_apply') { lines.push({ text: `run ${stamp}: NO APPLY, ${run.message}`, indent: false }); continue; }
+    if (run.kind === 'unfinished') { lines.push({ text: `run ${stamp}: did not finish (phase ${run.message})`, indent: false }); continue; }
+    if (run.kind === 'zero') { lines.push({ text: `run ${stamp}: 0 apps`, indent: false }); continue; }
+    lines.push({ text: `run ${stamp}: ${run.rows.length} app${run.rows.length === 1 ? '' : 's'}`, indent: false });
+    for (const r of run.rows) {
+      const outcome = r.outcome === 'other' ? `other (${r.detail ?? 'unknown'})`
+        : (r.detail && r.outcome !== 'submitted' ? `${r.outcome} (${r.detail})` : r.outcome);
+      lines.push({ text: `app ${r.applicationId ?? 'n/a'} | #${r.listingId ?? 'n/a'} | ${r.title ?? 'n/a'} | ${r.company ?? 'n/a'} | ${outcome}`, indent: true });
+    }
+  }
+  return lines;
+}
+
+/** @param {any} data */
+function runReportText(data) {
+  const lines = runReportLines(data?.runReport);
+  return lines.length ? `\nrun report (since the last digest):\n${lines.map((l) => (l.indent ? '  ' : '') + l.text).join('\n')}` : '';
+}
+
+/** @param {any} data */
+function runReportHtml(data) {
+  const lines = runReportLines(data?.runReport);
+  if (!lines.length) return '';
+  return `\n<p>run report (since the last digest):</p><ul>${lines.map((l) => `<li>${l.indent ? '&nbsp;&nbsp;' : ''}${escapeHtml(l.text)}</li>`).join('')}</ul>`;
+}
+
+/** @param {any} data */
+function runReportMarkdown(data) {
+  const lines = runReportLines(data?.runReport);
+  return lines.length ? `\n\nrun report (since the last digest):\n\n${lines.map((l) => (l.indent ? '  - ' : '- ') + l.text).join('\n')}` : '';
+}
+
 /**
  * Plain-text auto-apply section, opened by any SOURCE DISABLED headline (Item 6). See
  * renderAutoApplyTextBody for the section itself.
@@ -2000,7 +2169,7 @@ function withLatchedHeadline(data, rendered, format) {
  * @returns {string}
  */
 export function renderAutoApplyText(data, registry) {
-  return withLatchedHeadline(data, renderAutoApplyTextBody(data, registry), 'text');
+  return withLatchedHeadline(data, renderAutoApplyTextBody(data, registry) + runReportText(data), 'text');
 }
 
 /**
@@ -2010,7 +2179,7 @@ export function renderAutoApplyText(data, registry) {
  * @returns {string}
  */
 export function renderAutoApplyHtml(data, registry) {
-  return withLatchedHeadline(data, renderAutoApplyHtmlBody(data, registry), 'html');
+  return withLatchedHeadline(data, renderAutoApplyHtmlBody(data, registry) + runReportHtml(data), 'html');
 }
 
 /**
@@ -2020,7 +2189,7 @@ export function renderAutoApplyHtml(data, registry) {
  * @returns {string}
  */
 export function renderAutoApplyMarkdown(data, registry) {
-  return withLatchedHeadline(data, renderAutoApplyMarkdownBody(data, registry), 'markdown');
+  return withLatchedHeadline(data, renderAutoApplyMarkdownBody(data, registry) + runReportMarkdown(data), 'markdown');
 }
 
 /**
