@@ -75,6 +75,7 @@ export async function uploadAndRecord(cap, ledger, e) {
  */
 function uploadFailureReason(err) {
   if (!(err instanceof Error) || err instanceof JobSearchError) return null;
+  if (err.name === 'UploadFrameError') return err.message.split('\n')[0].replace(/\s+/g, ' ').trim().slice(0, 200);
   const timeout = err.name === 'TimeoutError';
   const detached = /not attached to the dom|element is not attached/i.test(err.message);
   if (!timeout && !detached) return null;

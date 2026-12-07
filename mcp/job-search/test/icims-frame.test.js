@@ -27,7 +27,7 @@ test.afterEach(() => {
  * A fake Playwright Frame (or Page): `has` lists the selectors it holds; `files` is the registered file
  * name (null until an upload); `body` is its visible text.
  * @param {string} url
- * @param {{ has?: string[], timeoutOnUpload?: boolean, replaceInputOnUpload?: boolean }} [o]
+ * @param {{ has?: string[], timeoutOnUpload?: boolean, noRegister?: boolean, visible?: boolean }} [o]
  */
 function fakeFrame(url, o = {}) {
   const has = new Set(o.has ?? []);
@@ -38,6 +38,7 @@ function fakeFrame(url, o = {}) {
     files: /** @type {string|null} */ (null),
     body: '',
     async $(sel) { return holds(sel) ? {} : null; },
+    async frameElement() { return { isVisible: async () => o.visible !== false }; },
     async fill(sel, v) { f.calls.push(['fill', sel, v]); },
     async selectOption(sel, v) { f.calls.push(['selectOption', sel, v]); },
     async click(sel) { f.calls.push(['click', sel]); },
@@ -45,8 +46,7 @@ function fakeFrame(url, o = {}) {
     async setInputFiles(sel, p, opts) {
       f.calls.push(['setInputFiles', sel, path.basename(p), opts?.timeout ?? null]);
       if (o.timeoutOnUpload) { const e = new Error('locator.setInputFiles: Timeout 60000ms exceeded.'); e.name = 'TimeoutError'; throw e; }
-      f.files = path.basename(p);
-      if (o.replaceInputOnUpload) { has.delete(sel); f.body = `Uploaded: ${path.basename(p)}`; }
+      if (!o.noRegister) f.files = path.basename(p);
     },
     async waitForSelector(sel, opts) {
       f.calls.push(['waitForSelector', sel]);
@@ -118,11 +118,38 @@ describe('frame-scoped upload', () => {
     assert.equal(main.calls.some((c) => c[0] === 'setInputFiles'), true);
   });
 
-  test('success is confirmed by the file name shown in the frame when the form replaces the input', async () => {
-    const inner = fakeFrame('https://careers.example.icims.com/jobs/1/job?in_iframe=1', { has: ['input[type="file"]'], replaceInputOnUpload: true });
+  test('a hidden stale /forms?module=Forms frame holding a file input is skipped for the live in_iframe=1 frame', async () => {
+    const stale = fakeFrame('https://careers.example.icims.com/forms?module=Forms&old=1', { has: ['input[type="file"]'], visible: false });
+    const live = fakeFrame('https://careers.example.icims.com/jobs/1/job?in_iframe=1', { has: ['input[type="file"]'] });
     const main = fakeFrame('https://careers.example.icims.com/jobs/1/job');
-    const cap = capFor(fakePage(main, [inner])).scopedTo(ICIMS_FRAME_URLS);
+    const cap = capFor(fakePage(main, [stale, live])).scopedTo(ICIMS_FRAME_URLS);
     assert.equal(await cap.upload('input[type="file"]', 'resumes/sample-resume.docx'), 'sample-resume.docx');
+    assert.equal(live.calls.some((c) => c[0] === 'setInputFiles'), true);
+    assert.equal(stale.calls.some((c) => c[0] === 'setInputFiles'), false);
+  });
+
+  test('two live frames holding the file input is ambiguous: upload_failed, nothing uploaded', async () => {
+    const a = fakeFrame('https://careers.example.icims.com/forms?module=Forms&a=1', { has: ['input[type="file"]'] });
+    const b = fakeFrame('https://careers.example.icims.com/jobs/1/job?in_iframe=1', { has: ['input[type="file"]'] });
+    const main = fakeFrame('https://careers.example.icims.com/jobs/1/job');
+    const cap = capFor(fakePage(main, [a, b])).scopedTo(ICIMS_FRAME_URLS);
+    await assert.rejects(() => cap.upload('input[type="file"]', 'resumes/sample-resume.docx'), /More than one live frame/);
+    assert.equal(a.calls.some((c) => c[0] === 'setInputFiles') || b.calls.some((c) => c[0] === 'setInputFiles'), false);
+  });
+
+  test('a frame already showing the file name, with an input that received nothing, gives upload_failed through the adapter', async () => {
+    const inner = fakeFrame('https://careers.example.icims.com/jobs/1/job?in_iframe=1', { has: ['input[type="file"]'], noRegister: true });
+    inner.body = 'Resume on file: sample-resume.docx';
+    const main = fakeFrame('https://careers.example.icims.com/jobs/1/job', { has: ['.iCIMS_MainWrapper'] });
+    const cap = makeApplyCapability(fakePage(main, [inner]), { signal: new AbortController().signal, applicationId: 1, outputRoot, uploadConfirmMs: 50 });
+    const ctx = {
+      applyUrl: 'https://careers.example.icims.com/jobs/1/job', profile: {}, documents: { resumePath: 'resumes/sample-resume.docx', coverletterPath: null },
+      sleep: async () => {}, answers: { lookup: () => null }, submit: async () => ({ outcome: 'submitted' }),
+    };
+    const result = /** @type {any} */ (await icims.run(cap, /** @type {any} */ (ctx)));
+    assert.equal(result.outcome, 'needs_human');
+    assert.equal(result.pendingQuestion.kind, 'upload_failed');
+    assert.match(result.pendingQuestion.reason, /did not register the file/);
   });
 
   test('waitFor and fill follow a frame swap between steps', async () => {
